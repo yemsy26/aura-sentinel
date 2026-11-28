@@ -5,6 +5,27 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.26] — 2026-11-28 (abrir o consultar un repositorio ya no ejecuta lo que trae en .git)
+
+Cambian el motor y el programa de escritorio.
+
+- **Seguridad: abrir una carpeta que traía su propio `.git` ejecutaba los programas que nombrara su configuración.** Pasaba con una carpeta copiada o descomprimida, y con una subcarpeta con forma de repositorio (esta sí viaja con `git clone`): corrían sus hooks y programas con solo abrirla en la aplicación o al pedir estado, diff o log. Afecta a la 4.13.25 y anteriores.
+  Ahora esas lecturas no ejecutan lo que trae el repositorio, tampoco sus hooks por configuración (git 2.54 en adelante) ni los programas de sus submódulos con las órdenes habituales. Una subcarpeta con forma de repositorio no se usa, ni para leer ni para escribir.
+- **Seguridad: el commit automático del modo grande ejecutaba los hooks, filtros, firma y demás programas del repositorio,** y `git init` podía pisar un `.git` incompleto. Afecta a la 4.13.25 y anteriores (desde la 4.7.0).
+  Ahora, si el repositorio trae programas propios, el modo grande trabaja sin commits y avisa; lo comprueba antes de cada commit.
+- **Cambia la conducta:**
+  - Un proyecto tuyo con `pre-commit` o git-lfs (instala hooks por su cuenta) se queda sin commits automáticos en el modo grande.
+  - Los filtros configurados solo en el repositorio (git-crypt, nbstripout) no se aplican al leer: estado y diff pueden mostrar cambios que no son.
+  - Estado y diff no miran dentro de los submódulos: lo que haya allí sin confirmar no aparece.
+  - Tus hooks por configuración no saltan al leer; al confirmar, sí.
+  - En un repositorio con submódulos, `describe --dirty` y `--broken` se rechazan.
+  - En un clon parcial, una lectura que necesite descargar objetos falla en vez de descargarlos.
+- Sin cubrir: una orden que pida `--submodule=diff` o `--ignore-submodules=none` (corren programas del submódulo); git lanzado con `ejecutar` o desde la terminal; commit, rama y las demás órdenes de escritura del modelo, que siguen ejecutando lo del repositorio; los alias; `difftool`, `mergetool`, `archive` y `help`.
+- Medido: 1122 pruebas pasan, 7 omitidas (16 nuevas); 24 pruebas del programa de escritorio pasan, 1 omitida; ruff limpio. Las 3 que piden git 2.54 o posterior, omitidas con el git 2.47 del equipo, se pasaron aparte con git 2.56.1.
+  **No medido:** no se ha probado con el modelo real ni desde la aplicación, ni con git 2.54, 2.55 o versiones antiguas.
+
+---
+
 ## [4.13.25] — 2026-11-28 (el .bat que crea Aura ya no activa un .venv que llegó con el proyecto)
 
 Cambia solo el motor; el programa de escritorio es el de la 4.13.10.
