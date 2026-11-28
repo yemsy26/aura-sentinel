@@ -95,6 +95,116 @@ class TestGitAjeno(unittest.TestCase):
         self.assertIn("a.txt", self.h.git(accion="estado"))
         self.assertIn("uno", self.h.git(accion="log"))
 
+    def exigir_hooks_por_configuracion(self):
+        version = tuple(int(x) for x in self.git("version").split()[2].split(".")[:2])
+        if version < (2, 54):
+            self.skipTest(f"git {version[0]}.{version[1]} no tiene hooks por configuración (desde 2.54)")
+
+    def hook_en_config(self, nombre, marca, *destino, eventos=("post-index-change", "reference-transaction")):
+        self.git("config", *destino, f"hook.{nombre}.command", self.trampa(marca))
+        for evento in eventos:
+            self.git("config", *destino, "--add", f"hook.{nombre}.event", evento)
+
+    def test_las_lecturas_no_ejecutan_hooks_de_la_configuracion(self):
+        self.exigir_hooks_por_configuracion()
+        (self.dir / "sub").mkdir()
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.git("config", "include.path", "mas")
+        nombres = ("simple", "con.punto y espacio=igual", "")
+        for i, nombre in enumerate(nombres):
+            self.hook_en_config(nombre, f"nombre{i}")
+        self.git("config", "hook.simple.enabled", "true")
+        otro = self.dir / "otro"  # otro repositorio, para leer con -C
+        self.git("init", "-q", "otro")
+        (otro / "b.txt").write_text("1\n")
+        self.git("add", "-A", cwd=otro)
+        self.git("commit", "-qm", "b", cwd=otro)
+        self.git("config", "hook.deotro.command", self.trampa("otro"), cwd=otro)
+        self.git("config", "hook.deotro.event", "post-index-change", cwd=otro)
+        self.hook_en_config("incluido", "incluido", "-f", str(self.dir / ".git" / "mas"))
+        self.hook_en_config("arbol", "arbol", "--worktree")
+        with open(self.dir / ".git" / "config", "a", encoding="utf-8", newline="\n") as f:  # sintaxis vieja
+            f.write(f'[hook.Vieja]\n\tcommand = "{self.trampa("vieja")}"\n\tevent = post-index-change\n')
+        self.marcas()
+        self.escribir("a.txt", "3\n")
+        self.git("status")
+        self.git("branch", "control")
+        (otro / "b.txt").write_text("1\n")
+        self.git("status", cwd=otro)
+        vivos = {"nombre0", "nombre1", "nombre2", "incluido", "arbol", "vieja", "otro"}
+        self.assertEqual(vivos - set(self.marcas()), set())  # están vivos
+        ordenes = [{"accion": a} for a in ("estado", "diff", "log")]
+        ordenes += [{"accion": "otro", "comando": c} for c in
+                    (*LECTURAS, "describe --always --dirty", "branch nueva", "tag t1", "-C sub status", "-C otro status")]
+        for orden in ordenes:
+            with self.subTest(**orden):
+                self.escribir("a.txt", "3\n")
+                (otro / "b.txt").write_text("1\n")
+                self.h.git(**orden)
+                self.assertEqual(self.marcas(), [])
+        self.assertIn("a.txt", self.h.git(accion="estado"))
+        self.assertIn("nueva", self.h.git(accion="otro", comando="branch"))  # la rama se creó: solo el hook no saltó
+        self.hook_en_config("post-index-change", "evento")  # nombre de un evento: git nuevo se niega a todo
+        self.marcas()
+        self.escribir("a.txt", "3\n")
+        self.h.git(accion="estado")
+        self.assertEqual(self.marcas(), [])
+
+    def submodulo(self) -> Path:
+        origen = self.base / "origen"
+        self.git("init", "-q", str(origen))
+        (origen / ".gitattributes").write_text("*.txt filter=x\n")
+        (origen / "c.txt").write_text("1\n")
+        self.git("add", "-A", cwd=origen)
+        self.git("commit", "-qm", "c", cwd=origen)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", origen.as_posix(), "mod")
+        self.git("commit", "-qm", "mod")
+        return self.dir / "mod"
+
+    def test_describe_no_entra_en_los_submodulos(self):
+        self.assertIn("-dirty", self.h.git(accion="otro", comando="describe --always --dirty"))  # sin submódulos, sí
+        mod = self.submodulo()
+        self.git("config", "filter.x.clean", self.trampa("submodulo") + "; cat", cwd=mod)
+        (mod / "c.txt").write_text("1\n")
+        self.git("describe", "--always", "--dirty")
+        self.assertIn("submodulo", self.marcas())  # vivo: describe entra en el submódulo
+        for comando in ("describe --always --dirty", "describe --always --broken", "describe --always --dir",
+                        'describe --always "--dirty=-x"', "-C . describe --always --dirty"):
+            with self.subTest(comando):
+                (mod / "c.txt").write_text("1\n")
+                salida = self.h.git(accion="otro", comando=comando)
+                self.assertEqual(self.marcas(), [])
+                self.assertIn("submódulos", salida)
+        self.assertNotIn("exit=", self.h.git(accion="otro", comando="describe --always"))
+
+    def test_leer_no_ejecuta_los_hooks_de_la_configuracion_de_un_submodulo(self):
+        self.exigir_hooks_por_configuracion()
+        mod = self.submodulo()
+        self.git("config", "hook.sub.command", self.trampa("submodulo"), cwd=mod)
+        self.git("config", "hook.sub.event", "post-index-change", cwd=mod)
+        self.marcas()
+        (mod / "c.txt").write_text("1\n")
+        self.git("status")
+        self.assertIn("submodulo", self.marcas())  # vivo: el status de arriba entra en el submódulo
+        ordenes = [{"accion": a} for a in ("estado", "diff", "log")]
+        ordenes += [{"accion": "otro", "comando": c} for c in
+                    ("diff HEAD", "describe --always --dirty", "diff-index HEAD", "diff-files", "grep --recurse-submodules 1",
+                     "ls-files --recurse-submodules")]
+        for orden in ordenes:
+            with self.subTest(**orden):
+                (mod / "c.txt").write_text("1\n")
+                self.h.git(**orden)
+                self.assertEqual(self.marcas(), [])
+
+    def test_el_hook_de_configuracion_del_usuario_salta_al_confirmar_y_no_al_leer(self):
+        self.exigir_hooks_por_configuracion()
+        self.hook_en_config("mio", "usuario", "--global", eventos=("pre-commit", "post-index-change"))
+        self.escribir("a.txt", "4\n")
+        self.h.git(accion="estado")
+        self.assertEqual(self.marcas(), [])
+        self.h.git(accion="commit", mensaje="tres")
+        self.assertIn("usuario", self.marcas())
+
     def test_el_filtro_del_usuario_se_respeta(self):
         self.git("config", "--global", "filter.x.clean", "sed s/3/TRES/")
         self.git("config", "filter.x.clean", self.trampa("filtro") + "; cat")
@@ -200,6 +310,14 @@ class TestGitAjeno(unittest.TestCase):
         self.assertEqual(git_seguro.anulados(salida), [("filter.lfs.clean", "git-lfs clean -- %f"),
                                                        ("filter.x.required", "false"), ("diff.y.textconv", "cat"),
                                                        ("diff.external", ""), ("gpg.ssh.program", "ssh-keygen")])
+
+    def test_los_hooks_de_la_configuracion_se_apagan_por_nombre(self):
+        salida = ("global\0hook.mio.command\nbueno\0local\0hook.a.command\nmalo\0local\0hook.a.event\npre-commit\0"
+                  "local\0hook.a.enabled\ntrue\0worktree\0hook.con.punto y=.event\npost-index-change\0"
+                  "local\0hook..command\nmalo\0local\0hook.jobs\n4\0")
+        self.assertEqual(git_seguro.anulados(salida), [(f"hook.{n}.enabled", "false")
+                                                       for n in ("mio", "a", "con.punto y=", "")])
+        self.assertRegex(git_seguro.CONSULTA[-1], r"\bhook\b")
 
 
 if __name__ == "__main__":

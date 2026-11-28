@@ -17,7 +17,7 @@ APAGADO = (("core.fsmonitor", "false"), ("log.showSignature", "false"), ("status
            ("core.hooksPath", "<sin-hooks>"))  # nombre imposible en Windows; /dev/null sería \dev\null de la unidad
 SIN_RED = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "ninguno"}  # un clon parcial descarga con la orden que diga
 # Programas que el repositorio puede nombrar y que no se apagan con una opción fija: hay que preguntar cuáles trae.
-CONSULTA = ("config", "--show-scope", "--null", "--get-regexp", r"^(filter|lfs\.extension|gpg|diff)\.")
+CONSULTA = ("config", "--show-scope", "--null", "--get-regexp", r"^(filter|lfs\.extension|gpg|diff|hook)\.")
 EJECUTABLE = re.compile(r"(filter\..*\.(clean|smudge|process|required)|lfs\.extension\..*\.(clean|smudge)|"
                         r"diff\.external|diff\..*\.(command|textconv)|gpg\.(.*\.)?program)", re.DOTALL)
 # textconv: status -v, reflog -p y range-diff no obedecen --no-textconv; vacío no vale (git intenta lanzarlo y falla).
@@ -29,6 +29,8 @@ SIN_SUBMODULOS = "--ignore-submodules=dirty"  # mirar dentro lanza git con la co
 BANDERAS = {"status": (SIN_SUBMODULOS,), "diff": (*SIN_DRIVERS, SIN_SUBMODULOS), "log": SIN_DRIVERS, "show": SIN_DRIVERS,
             "whatchanged": SIN_DRIVERS, "range-diff": SIN_DRIVERS, "diff-index": (SIN_SUBMODULOS,),
             "diff-files": (SIN_SUBMODULOS,), "blame": ("--no-textconv",), "annotate": ("--no-textconv",)}
+# describe no admite --ignore-submodules: con estas opciones (o abreviadas) mira dentro de cada submódulo (m4212).
+DESCRIBE_ENTRA = re.compile(r"(?<!\S)--(di|b)[a-z]*(?![^\s=])")
 
 
 # Escribir sí ejecuta lo del repositorio. El modo grande confirma solo: si un commit fuera a ejecutar algo suyo, no los hace
@@ -85,16 +87,20 @@ def con_config(env: dict, pares) -> dict:
 
 def anulados(salida: str) -> list[tuple[str, str]]:
     """De la salida de CONSULTA: lo ejecutable que define el repositorio, devuelto a lo que digan el sistema y el usuario
-    (su git-lfs sigue funcionando) o apagado si ellos no dicen nada."""
+    (su git-lfs sigue funcionando) o apagado si ellos no dicen nada. Los hooks por configuración (git 2.54; core.hooksPath no
+    los apaga) se apagan todos por su nombre, también los del usuario: leer no los necesita (m4212)."""
     trozos = salida.split("\0")
-    usuario, repo = {}, []
+    usuario, repo, hooks = {}, [], {}
     for ambito, dato in zip(trozos[::2], trozos[1::2]):
         clave, _, valor = dato.partition("\n")
+        if clave.startswith("hook.") and clave.count(".") > 1:
+            hooks[clave[5:].rpartition(".")[0]] = None
         if ambito in ("system", "global", "command"):
             usuario[clave] = valor
         elif EJECUTABLE.fullmatch(clave):
             repo.append(clave)
-    return [(c, usuario.get(c, GPG.get(c, DEFECTO.get(c.rpartition(".")[2], "")))) for c in dict.fromkeys(repo)]
+    return ([(c, usuario.get(c, GPG.get(c, DEFECTO.get(c.rpartition(".")[2], "")))) for c in dict.fromkeys(repo)]
+            + [(f"hook.{n}.enabled", "false") for n in hooks])
 
 
 def subcomando(linea: str) -> tuple[str, int, int]:
@@ -130,9 +136,21 @@ def preparar(resto: list[str] | str, env: dict, correr):
     except UnicodeDecodeError:  # un nombre que no se puede devolver tal cual no se podría apagar
         return resto, env, subprocess.CompletedProcess(consulta, 128, b"", "fatal: la configuración del repositorio no es "
                                                        "UTF-8; Aura no lo lee".encode())
+    env = con_config(env, pares)
+    argumentos = resto[fin:] if isinstance(resto, str) else " ".join(resto[1:])
+    if orden == "describe" and DESCRIBE_ENTRA.search(argumentos.replace('"', "")):
+        listar = ["ls-files", "-s", "-z", "--", ":/"]
+        r = correr(resto[:inicio] + subprocess.list2cmdline(listar) if isinstance(resto, str) else listar, env)
+        if r.returncode:
+            return resto, env, r
+        if any(entrada.startswith(b"160000 ") for entrada in r.stdout.split(b"\0")):
+            return resto, env, subprocess.CompletedProcess(consulta, 128, b"", "fatal: con submódulos, describe --dirty y "
+                                                           "--broken pueden ejecutar programas que traen ellos; Aura no lo "
+                                                           "hace. Usa describe sin esa opción y mira los cambios con status."
+                                                           .encode())
     banderas = BANDERAS.get(orden, ())
     if isinstance(resto, str):
         resto = " ".join(x for x in (resto[:fin], *banderas, resto[fin:].strip()) if x)
     else:
         resto = [orden, *banderas, *resto[1:]]
-    return resto, con_config(env, pares), None
+    return resto, env, None

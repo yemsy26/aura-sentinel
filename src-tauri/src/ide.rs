@@ -100,12 +100,18 @@ fn is_program(key: &str) -> bool {
 }
 
 /// De `git config --show-scope --null`: lo que nombra el repositorio, devuelto a lo que digan el sistema y el usuario
-/// (su git-lfs sigue funcionando) o apagado si ellos no dicen nada.
+/// (su git-lfs sigue funcionando) o apagado si ellos no dicen nada. Los hooks por configuración (git 2.54;
+/// `core.hooksPath` no los apaga) se apagan todos por su nombre, también los del usuario.
 fn repo_programs(listing: &str) -> Vec<(String, String)> {
-    let (mut user, mut repo) = (HashMap::new(), Vec::new());
+    let (mut user, mut repo, mut hooks) = (HashMap::new(), Vec::new(), Vec::new());
     let mut fields = listing.split('\0');
     while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
         let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        if let Some((name, _)) = key.strip_prefix("hook.").and_then(|rest| rest.rsplit_once('.')) {
+            if !hooks.contains(&name) {
+                hooks.push(name);
+            }
+        }
         if matches!(scope, "system" | "global" | "command") {
             user.insert(key, value);
         } else if is_program(key) && !repo.contains(&key) {
@@ -122,6 +128,7 @@ fn repo_programs(listing: &str) -> Vec<(String, String)> {
     };
     repo.into_iter()
         .map(|key| (key.to_string(), user.get(key).copied().unwrap_or_else(|| fallback(key)).to_string()))
+        .chain(hooks.into_iter().map(|name| (format!("hook.{name}.enabled"), "false".to_string())))
         .collect()
 }
 
@@ -132,7 +139,7 @@ pub async fn get_git_info(workspace_path: String) -> Value {
     let none = json!({"branch": null, "root": null, "changes": [], "log": []});
     let dir = Path::new(&workspace_path);
     // Código 1: no hay ninguno. Si no se puede saber qué trae el repositorio, no se lee.
-    let query = ["config", "--show-scope", "--null", "--get-regexp", r"^(filter|lfs\.extension|gpg|diff)\."];
+    let query = ["config", "--show-scope", "--null", "--get-regexp", r"^(filter|lfs\.extension|gpg|diff|hook)\."];
     let Some((0 | 1, listing)) = git(&query, dir, &[], 10).await else { return none };
     let Ok(listing) = String::from_utf8(listing) else { return none };
     let off = repo_programs(&listing);
@@ -405,12 +412,15 @@ mod tests {
         git(&["config", "core.fsmonitor", &monitor]).unwrap();
         let hook = format!("#!/bin/sh\necho m >> '{marks}/hook'\n");
         std::fs::write(repo.join(".git").join("hooks").join("post-index-change"), hook).unwrap();
+        // Hook por configuración (git ≥2.54; los anteriores no lo miran): core.hooksPath no lo apaga.
+        git(&["config", "hook.x.command", &format!("echo m >> '{marks}/hook_config'")]).unwrap();
+        git(&["config", "hook.x.event", "post-index-change"]).unwrap();
         std::fs::write(repo.join("a.txt"), "1\n").unwrap(); // mismo contenido: status tiene que releerlo
         std::fs::write(repo.join("nuevo.md"), "x").unwrap();
 
         let path = repo.display().to_string();
         let info = tokio::runtime::Runtime::new().unwrap().block_on(get_git_info(path));
-        for mark in ["filtro", "monitor", "hook"] {
+        for mark in ["filtro", "monitor", "hook", "hook_config"] {
             assert!(!base.join(mark).exists(), "se ejecutó: {mark}");
         }
         assert_eq!(info["changes"], json!([{"status": "??", "path": "nuevo.md"}]));
@@ -431,6 +441,15 @@ mod tests {
             ("gpg.ssh.program", "ssh-keygen"),
         ];
         assert_eq!(repo_programs(listing), expected.map(|(k, v)| (k.to_string(), v.to_string())));
+    }
+
+    #[test]
+    fn config_hooks_are_disabled_by_name_whoever_defines_them() {
+        let listing = "global\0hook.mio.command\nbueno\0local\0hook.a.command\nmalo\0local\0hook.a.event\npre-commit\0\
+                       local\0hook.a.enabled\ntrue\0worktree\0hook.con.punto y=.event\npost-index-change\0\
+                       local\0hook..command\nmalo\0local\0hook.jobs\n4\0";
+        let expected = ["mio", "a", "con.punto y=", ""];
+        assert_eq!(repo_programs(listing), expected.map(|n| (format!("hook.{n}.enabled"), "false".to_string())));
     }
 
     #[test]
