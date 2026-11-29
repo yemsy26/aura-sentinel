@@ -1,6 +1,7 @@
 """Lo común a quienes miran o comprueban un proyecto: qué archivos cuentan como código, el informe de calidad y cómo
 correr un comando sin colgarse. No depende de ningún otro módulo del agente salvo procesos."""
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -80,6 +81,19 @@ def relativa(p: Path, raiz: Path) -> str:
         return str(p.resolve().relative_to(raiz))
     except ValueError:
         return str(p)
+
+
+def carpeta_vacia(carpeta: Path) -> Path:
+    """Carpeta sin nada dentro donde ejecutar: la pedida y, si no queda vacía (solo lectura que el borrado deja, un
+    enlace a otro sitio), una nueva al lado. Nada de lo que ya estaba se ejecuta ni se fuerza su borrado."""
+    shutil.rmtree(carpeta, ignore_errors=True)
+    try:
+        carpeta.mkdir(parents=True, exist_ok=True)  # en Windows el borrado puede tardar: mkdir fallaba a veces
+        if carpeta.resolve() == carpeta.parent.resolve() / carpeta.name and not any(carpeta.iterdir()):
+            return carpeta
+    except OSError:
+        pass  # un archivo con ese nombre, o un enlace roto
+    return Path(tempfile.mkdtemp(prefix=f"{carpeta.name}_", dir=carpeta.parent))
 
 
 def correr(cmd, cwd, timeout, entorno=None, quedan: list | None = None) -> tuple[int | None, bytes]:

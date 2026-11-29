@@ -46,7 +46,7 @@ from .permisos import (
     externo,
     transaccion,
 )
-from .proyecto import IGNORAR, VIEJOS, archivos, correr, es_codigo, ignorado, normalizar, relativa
+from .proyecto import IGNORAR, VIEJOS, archivos, carpeta_vacia, correr, es_codigo, ignorado, normalizar, relativa
 from .verificacion import (
     LANZADOR,
     borrados_fuera,
@@ -710,9 +710,11 @@ class Herramientas:
             return "Lenguajes de experimentar: python, node, powershell, bat. Para otros, usa un proyecto temporal."
         if (bloqueo := bloqueo_estado(codigo)):
             return bloqueo
-        carpeta = self.dir_agente / "experimento"
-        shutil.rmtree(carpeta, ignore_errors=True)
-        carpeta.mkdir(parents=True, exist_ok=True)  # en Windows el borrado puede tardar: mkdir fallaba a veces
+        for nombre in ("node_modules", "package.json"):  # Aura no los crea y Node los busca subiendo carpetas
+            if os.path.lexists(self.dir_agente / nombre):
+                return (f"BLOQUEADO: .agente\\{nombre} no lo crea Aura y Node cargaría código de ahí. No se ha "
+                        "ejecutado nada: dile al usuario que lo borre.")
+        carpeta = carpeta_vacia(self.dir_agente / "experimento")
         archivo = carpeta / f"prueba{extension}"
         archivo.write_text(codigo, encoding="utf-8")
         if extension in (".ps1", ".bat"):
@@ -730,7 +732,7 @@ class Herramientas:
             return f"TIMEOUT tras {limite} s (¿espera datos o no termina?):\n{recortar(decodificar(salida), 2000)}"
         texto = decodificar(salida).strip() or "(sin salida)"
         self._anotar(f"experimentar {lenguaje}", f"exit={codigo}", texto)
-        return (f"exit={codigo} (experimento en .agente\\experimento, fuera del proyecto)\n"
+        return (f"exit={codigo} (experimento en .agente\\{carpeta.name}, fuera del proyecto)\n"
                 f"{recortar(texto, self.max_chars)}")
 
     def _scripts(self, comando: str) -> list[tuple[str, str]]:
