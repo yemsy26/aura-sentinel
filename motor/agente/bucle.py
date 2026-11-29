@@ -96,6 +96,7 @@ class Agente:
         self.revisiones = 0
         self._revision_real: dict | None = None  # la última que escribió el motor: revision.json no se falsifica (m4185)
         self._tam_registro = 0
+        self._sin_registro = False  # ya se avisó de que registro.log no se puede escribir
         self.h.revisar_cb = self._revisar
         self.h.preguntar_cb = self._preguntar if interactivo else None
         self.emitir = None  # modo --json: emitir(tipo, **datos) publica un evento para el IDE
@@ -164,8 +165,15 @@ class Agente:
         # m4185: el modelo vació el registro con `echo [] > registro.log`; no se puede restaurar, pero queda dicho.
         aviso = (f"[{hora}] MANIPULACIÓN: este registro tenía {self._tam_registro} bytes y ahora {tam}: se vació o se recortó "
                  "fuera del motor.\n") if tam < self._tam_registro else ""
-        with open(self.registro, "a", encoding="utf-8") as f:
-            f.write(f"{aviso}[{hora}] {texto}\n")
+        try:
+            with open(self.registro, "a", encoding="utf-8") as f:
+                f.write(f"{aviso}[{hora}] {texto}\n")
+        except OSError as e:  # una carpeta con ese nombre traída con el proyecto, o solo lectura: la orden sigue
+            if not self._sin_registro:  # el registro es el rastro de lo hecho: su falta se dice, una vez
+                self._sin_registro = True
+                self._salida("aviso", f"No puedo escribir .agente/registro.log ({type(e).__name__}): sigo, pero lo que haga "
+                             "no queda registrado.", "rojo")
+            return
         try:
             self._tam_registro = self.registro.stat().st_size
         except OSError:
