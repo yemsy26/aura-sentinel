@@ -2,6 +2,7 @@
 
 Caché en .agente/mapa.json: solo se vuelve a analizar lo que cambió (mtime o tamaño). Pensado para repos grandes, donde
 listar y leer archivo a archivo gasta pasos y contexto.
+La caché lleva el sello de equipo y carpeta: la que llegue con una carpeta ajena no se cree (m4214).
 """
 import ast
 import json
@@ -10,6 +11,7 @@ import re
 import threading
 from pathlib import Path
 
+from .en_curso import sello
 from .proyecto import IGNORAR, es_codigo
 
 PATRONES_MAPA = {
@@ -89,9 +91,11 @@ def actualizar(raiz: Path) -> dict:
     raiz = Path(raiz)
     cache = raiz / ".agente" / "mapa.json"
     with _CERROJO:
+        marca = sello(cache.parent)
         try:
-            previo = json.loads(cache.read_text(encoding="utf-8")).get("archivos", {})
-        except (OSError, ValueError, AttributeError):
+            datos = json.loads(cache.read_text(encoding="utf-8"))
+            previo = datos["archivos"] if datos["sello"] == marca else {}
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             previo = {}
         actual, cambios = {}, 0
         for rel, e in _recorrer(raiz):
@@ -116,7 +120,7 @@ def actualizar(raiz: Path) -> dict:
         if cambios or len(actual) != len(previo):
             try:
                 cache.parent.mkdir(exist_ok=True)
-                cache.write_text(json.dumps({"version": 1, "archivos": actual}, ensure_ascii=False), encoding="utf-8")
+                cache.write_text(json.dumps({"version": 1, "sello": marca, "archivos": actual}, ensure_ascii=False), encoding="utf-8")
             except OSError:
                 pass
         return actual
