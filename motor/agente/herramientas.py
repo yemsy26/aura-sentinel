@@ -323,6 +323,8 @@ class Herramientas:
         self.checkpoints: list[dict] = []   # estados que pasaron verificar sin errores
         self._sin_checkpoints = False       # checkpoints.json no se puede escribir: los puntos están solo en memoria
         self._sin_plan_anterior = False     # plan_anterior.md no se puede escribir: el plan viejo se borra sin guardarlo
+        self._sin_plan = False              # plan.md no se puede escribir (ya avisado)
+        self._plan_en_memoria: list[str] | None = None  # None: manda plan.md
         self.avisar_cb = None               # avisar_cb(texto): aviso para el usuario; lo conecta el bucle
         self.fallos_desde_verde = 0
         self.evidencia: list[str] = []      # comandos ejecutados en la tarea y su resultado (para revisar)
@@ -1617,8 +1619,10 @@ class Herramientas:
         return f"<!-- sello {sello(self.dir_agente)} -->"
 
     def _lineas_plan(self) -> list[str]:
-        """plan.md, solo si lo escribió el motor en este equipo y carpeta."""
+        """plan.md, solo si lo escribió el motor en este equipo y carpeta. Si no se pudo escribir, manda la memoria."""
         # m4214: el que llega con una carpeta ajena iba al modelo como pasos pendientes, también con rol de usuario
+        if self._plan_en_memoria is not None:
+            return list(self._plan_en_memoria)
         try:
             lineas = self.archivo_plan.read_text(encoding="utf-8").splitlines()
         except (OSError, ValueError):
@@ -1627,18 +1631,38 @@ class Herramientas:
 
     def escribir_plan(self, pasos: list[str]) -> None:
         """plan.md con las líneas «- [ ] 1. …» que leen el motor y la tarjeta del IDE."""
-        self.dir_agente.mkdir(exist_ok=True)
-        self.archivo_plan.write_text("\n".join(["# Plan", self._marca_plan(), *pasos]) + "\n", encoding="utf-8")
+        self._guardar_plan(["# Plan", self._marca_plan(), *pasos])
+
+    def _guardar_plan(self, lineas: list[str]) -> None:
+        # m4214: plan.md como carpeta o de solo lectura dejaba sin plan, o con pasos que ya no se podían marcar
+        try:
+            self.dir_agente.mkdir(exist_ok=True)
+            self.archivo_plan.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+        except OSError as e:
+            if not self._sin_plan and self.avisar_cb:
+                self.avisar_cb(f"No puedo escribir .agente/plan.md ({type(e).__name__}): sigo con el plan en memoria, "
+                               "que no queda guardado ni se ve en el IDE.")
+            self._sin_plan, self._plan_en_memoria = True, lineas
+            return
+        self._sin_plan, self._plan_en_memoria = False, None
 
     def archivar_plan(self) -> None:
         """La próxima tarea o parte empieza con plan limpio."""
-        if not self.archivo_plan.exists():
+        self._plan_en_memoria = None
+        if not self.archivo_plan.is_file():  # una carpeta con ese nombre no es nuestra: no se mueve
             return
         error = mover_plan(self.dir_agente)
+        if self.archivo_plan.is_file():  # ni movido ni borrado: lo que tiene dentro ya no manda
+            self._plan_en_memoria = []
         if error and not self._sin_plan_anterior and self.avisar_cb:
             self.avisar_cb(f"No puedo escribir .agente/plan_anterior.md ({error}): sigo, pero el plan anterior no se "
                            "guarda.")
         self._sin_plan_anterior = bool(error)
+
+    def archivar_plan_de_partes(self) -> None:
+        """La lista de partes del modo grande no debe frenar al mandato nuevo."""
+        if ". Parte: " in self.plan_texto():
+            self.archivar_plan()
 
     def plan(self, pasos: list) -> str:
         if isinstance(pasos, str):
@@ -1675,7 +1699,7 @@ class Herramientas:
                     verificado = " (verificado ahora: 0 errores)"
                 base = re.sub(r" — .*$", "", l[6:])
                 lineas[i] = f"- [x] {base}" + (f" — {nota.strip()[:150]}" if nota.strip() else "")
-                self.archivo_plan.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+                self._guardar_plan(lineas)
                 pendientes = [l for l in lineas if l.startswith("- [ ]")]
                 sig = f"Siguiente: {pendientes[0][6:]}" if pendientes else "Todos los pasos hechos: verifica y usa terminar."
                 return f"Paso {numero} marcado como hecho{verificado}. {sig}"

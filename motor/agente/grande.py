@@ -80,7 +80,7 @@ def guardar(dir_agente: Path, estado: dict) -> None:
     tmp.replace(archivo_estado(dir_agente))
 
 
-def modo(texto: str, repo_grande: bool, dir_agente: Path, archivar=None) -> str:
+def modo(texto: str, repo_grande: bool, dir_agente: Path, archivar_partes=None) -> str:
     """'reanudar', 'nuevo' o '' (camino normal). Un mandato normal aparca el modo grande en curso."""
     estado = cargar(dir_agente)
     if estado and REANUDAR.match(texto):
@@ -94,11 +94,10 @@ def modo(texto: str, repo_grande: bool, dir_agente: Path, archivar=None) -> str:
         estado["estado"] = "aparcado"
         guardar(dir_agente, estado)
         plan = dir_agente / "plan.md"  # la lista de partes no debe frenar al mandato nuevo
-        if plan.exists() and ". Parte: " in plan.read_text(encoding="utf-8"):
-            if archivar:
-                archivar()
-            else:
-                mover_plan(dir_agente)
+        if archivar_partes:  # con el motor en marcha la lista puede estar solo en memoria (plan.md no se pudo escribir)
+            archivar_partes()
+        elif plan.is_file() and ". Parte: " in plan.read_text(encoding="utf-8"):
+            mover_plan(dir_agente)
     return ""
 
 

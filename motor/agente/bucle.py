@@ -220,7 +220,7 @@ class Agente:
               etiqueta: str = "") -> str:
         """Un mandato del usuario. Con max_pasos es una parte del modo grande (no se vuelve a enrutar)."""
         if max_pasos is None and (como := grande.modo(texto, self._repo_grande(), self.h.dir_agente,
-                                                      self.h.archivar_plan)):
+                                                      self.h.archivar_plan_de_partes)):
             return grande.ejecutar(self, texto, como)
         respuesta = self._tarea(texto, max_pasos, requeridos, etiqueta)
         if max_pasos is None and grande.INCOMPLETA.match(respuesta):
