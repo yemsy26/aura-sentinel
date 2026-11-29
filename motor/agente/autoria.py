@@ -51,7 +51,10 @@ class Autoria:
         self.archivo.parent.mkdir(exist_ok=True)
         datos = {"sello": sello(self.archivo.parent), "escritos": sorted(self.escritos), "tarea_cambia": self.tarea_cambia,
                  "antes": None if self.antes is None else sorted(self.antes)}
-        self.archivo.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        try:
+            self.archivo.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        except OSError:  # una carpeta con ese nombre, traída con el proyecto: vale lo de memoria, no se recuerda
+            pass
 
     def anotar(self, p: Path) -> None:
         """Aura acaba de crear o cambiar p (escribir, editar, crear_bat)."""
