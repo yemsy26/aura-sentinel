@@ -68,6 +68,17 @@ class VerificarCmdLanzaExcepcion(unittest.TestCase):
             r = a._rescatar()
         self.assertEqual(r, "\nLa verificación final falló: RuntimeError: boom.")
 
+    def test_rescatar_devuelve_la_version_guardada_aqui(self):
+        """Control de m4214: sellar los puntos no puede dejar sin rescate al proyecto que Aura sí guardó."""
+        from agente.bucle import Agente
+        a = Agente(config.cargar(), self.dir, interactivo=False)
+        a.h.escribir("main.py", "print('hola')\n")
+        self.assertIn("checkpoint #1", a.h.verificar_cmd())
+        a.h.escribir("main.py", "def roto(:\n")
+        otra = Agente(config.cargar(), self.dir, interactivo=False)  # reabierta: lee el punto del archivo
+        self.assertIn("OK restaurado el checkpoint #1", otra._rescatar())
+        self.assertEqual((self.dir / "main.py").read_text(encoding="utf-8"), "print('hola')\n")
+
 
 if __name__ == "__main__":
     unittest.main()

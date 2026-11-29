@@ -18,6 +18,7 @@ from . import android, conocimiento, git_seguro, inversa, lecciones, matematicas
 from . import mapa as mapa_repo
 from .autoria import Autoria, es_ejecutable
 from .borrados import aviso, peligrosos
+from .en_curso import sello
 from .estado_motor import MENSAJE as BLOQUEO_ESTADO
 from .estado_motor import bloqueo as bloqueo_estado
 from .estado_motor import bloqueo_argumentos, es_estado
@@ -1406,18 +1407,24 @@ class Herramientas:
         return self.dir_agente / "checkpoints.json"
 
     def _cargar_checkpoints(self) -> None:
-        if not self.checkpoints and self.archivo_checkpoints.exists():
+        """Solo los guardados en esta carpeta de este equipo: con los que llegan en una carpeta ajena, restaurar (o el
+        rescate del final) escribiría lo que quiso quien la preparó (m4214). El archivo sigue siendo una lista: la lee el IDE."""
+        if not self.checkpoints:
             try:
-                self.checkpoints = json.loads(self.archivo_checkpoints.read_text(encoding="utf-8"))
-            except ValueError:
-                self.checkpoints = []
+                datos = json.loads(self.archivo_checkpoints.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return
+            if isinstance(datos, list):
+                marca = sello(self.dir_agente)
+                self.checkpoints = [cp for cp in datos if isinstance(cp, dict) and cp.get("sello") == marca]
 
     def _checkpoint(self) -> int:
         self._cargar_checkpoints()
         archivos = {self.rel(p): p.read_text(encoding="utf-8", errors="replace") for p in self._fuentes()}
         if self.checkpoints and self.checkpoints[-1]["archivos"] == archivos:
             return len(self.checkpoints)
-        self.checkpoints.append({"paso": self.paso, "fecha": time.strftime("%Y-%m-%d %H:%M"), "archivos": archivos})
+        self.checkpoints.append({"paso": self.paso, "fecha": time.strftime("%Y-%m-%d %H:%M"), "archivos": archivos,
+                                 "sello": sello(self.dir_agente)})
         self.checkpoints = self.checkpoints[-3:]
         self.fallos_desde_verde = 0
         self.dir_agente.mkdir(exist_ok=True)
@@ -1454,19 +1461,30 @@ class Herramientas:
     def restaurar(self, checkpoint: int = 0) -> str:
         self._cargar_checkpoints()
         if not self.checkpoints:
+            if self.archivo_checkpoints.exists():
+                return ("No hay checkpoints: los de .agente no se guardaron en esta carpeta de este equipo (venían con ella, "
+                        "se movió o son de una versión anterior de Aura) y no se usan.")
             return "No hay checkpoints: aún no ha habido ninguna verificación sin errores."
         n = checkpoint if 0 < checkpoint <= len(self.checkpoints) else len(self.checkpoints)
         cp = self.checkpoints[n - 1]
+        fuera = []
         for rel, texto in cp["archivos"].items():
-            self._guardar(self.raiz / rel, texto)
+            destino = (self.raiz / rel).resolve()
+            if self.raiz not in destino.parents:  # aun en un punto propio: un enlace del proyecto puede salir de él
+                fuera.append(rel)
+                continue
+            self._guardar(destino, texto)
         nuevos = sorted({self.rel(p) for p in self._fuentes()} - set(cp["archivos"]))
         self.reescrituras.clear()
         self.fallos_desde_verde = 0
         self.verificacion = {"paso": self.paso, "errores": 0, "informe": f"restaurado checkpoint #{n}"}
         self.paso_prueba = self.paso
         extra = f" Archivos creados después (no se tocaron): {', '.join(nuevos)}." if nuevos else ""
+        if fuera:
+            extra += f" NO se tocaron, quedan fuera del proyecto: {', '.join(fuera)}."
         return (f"OK restaurado el checkpoint #{n} (pasó verificar sin errores, {cp.get('fecha', 'paso ' + str(cp['paso']))}): "
-                f"{len(cp['archivos'])} archivos.{extra}{self._dijo_despues(cp)} Haz cambios pequeños y verifica tras cada uno.")
+                f"{len(cp['archivos']) - len(fuera)} archivos.{extra}{self._dijo_despues(cp)} "
+                "Haz cambios pequeños y verifica tras cada uno.")
 
     def ver_pantalla(self, ruta: str = "", pregunta: str = "", segundos: int = 2) -> str:
         return self._sin_borrados() or pantalla.ver(self, ruta, pregunta, segundos)  # abre juegos y apps del proyecto
