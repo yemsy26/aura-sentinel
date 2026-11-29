@@ -137,7 +137,7 @@ def revisar(llm, raiz: Path, tarea: str, informe: str, enfoque: str = "", eviden
         usado += len(bloque)
         if usado >= cupo:
             break
-    usuario = (f"PETICIÓN DEL USUARIO:\n{tarea[:3000]}\n\n"
+    usuario = (f"PETICIÓN DEL USUARIO:\n{tarea[:5200]}\n\n"  # 3000 de la tarea y lo añadido al pedir que siguiera
                + (f"PRÁCTICAS ACTUALES (de las guías, para la versión que usa el proyecto):\n{guia}\n\n" if guia else "")
                + f"RESULTADO DE LA VERIFICACIÓN AUTOMÁTICA:\n{informe[:2500] or '(no ejecutada)'}\n\n"
                + (f"COMANDOS EJECUTADOS EN ESTA TAREA (con su resultado):\n{evidencia}\n\n" if evidencia else "")

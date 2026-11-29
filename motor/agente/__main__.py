@@ -98,7 +98,7 @@ def _protocolo(cfg: dict, carpeta: str, canal) -> int:
                     respuesta = agente.tarea(texto)
                     estado = "incompleta" if INCOMPLETA.match(respuesta) else "ok"
                 elif tipo == "nuevo":
-                    agente.ctx.mensajes = agente.ctx.mensajes[:1]
+                    agente.ctx.vaciar()
                     respuesta = "Historial borrado (los archivos y el plan se conservan)."
                 elif tipo == "regla":
                     respuesta = agente.nueva_regla(texto)
@@ -203,7 +203,7 @@ def main() -> int:
             elif texto == "/verificar":
                 print(agente.h.verificar_cmd())
             elif texto == "/nuevo":
-                agente.ctx.mensajes = agente.ctx.mensajes[:1]
+                agente.ctx.vaciar()
                 print("Historial borrado (los archivos y el plan se conservan).")
             elif texto.startswith("/") and not texto.startswith("/grande "):
                 print(AYUDA)

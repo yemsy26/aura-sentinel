@@ -16,11 +16,11 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import git_seguro, mapa
+from . import en_curso, git_seguro, mapa
 from .autoria import es_ejecutable
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, ESQUEMAS
-from .herramientas import NO_VERSIONAR, despachar, recortar
+from .herramientas import NO_VERSIONAR, archivos_pedidos, despachar, recortar
 from .llamadas import coaccionar, llamadas_en_texto, sin_llamadas
 from .llm import ErrorLLM
 from .proyecto import normalizar
@@ -411,6 +411,7 @@ def ejecutar(agente, texto: str, como: str) -> str:
         previo = archivo_estado(h.dir_agente)
         if previo.exists():
             previo.replace(h.dir_agente / "grande_anterior.json")
+        en_curso.guardar(h.dir_agente, tarea, [], archivos_pedidos(tarea), "")  # también si se cancela al planificar
         agente._salida("aviso", "Modo grande: primero un plan por partes (contexto limpio, solo lectura).")
         t0, pasos0 = time.time(), agente.pasos_totales
         estado = planificar(agente, tarea)

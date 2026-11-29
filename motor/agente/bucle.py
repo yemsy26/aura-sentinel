@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import grande, lecciones, metricas
+from . import en_curso, grande, lecciones, metricas
 from . import llm as cliente
 from . import mapa as mapa_repo
 from .contexto import Contexto
@@ -31,6 +31,8 @@ ES_ERROR = (r"(exit=[1-9-]|ERROR|TIMEOUT|RECHAZADO|Argumentos|VERIFICACIÓN \([^
 # Tras estas herramientas el IDE refresca el editor y el árbol de archivos (modo --json).
 CAMBIAN_ARCHIVOS = {"escribir", "editar", "crear_bat", "restaurar", "ejecutar", "git", "mcp_usar"}
 AVISO_MAPA = "\n\n(Repositorio grande: mira mapa() antes de listar o leer archivos.)"
+RETOMA = ("\n\nTAREA EN CURSO (la pidió el usuario antes y esta conversación empieza de nuevo):\n{tarea}\n\n"
+          "PLAN Y ESTADO:\n{plan}\n\nMira primero lo que ya hay en la carpeta y sigue desde ahí; no rehagas lo hecho.")
 # Importar una herramienta desde un script: sin este aviso, el modelo acaba programando su propio resolvedor.
 MODULO_ES_HERRAMIENTA = re.compile(r"No module named '(resolver_sat|calcular)'")
 
@@ -256,7 +258,18 @@ class Agente:
 
     def _preparar(self, texto: str, max_pasos: int | None, requeridos: set[str] | None, etiqueta: str) -> _Marcha:
         """Deja el contexto y las herramientas listos para una tarea nueva o para seguir la anterior."""
-        self.ctx.usuario(texto)
+        anadido = en_curso.seguimiento(texto)
+        sigue = anadido is not None
+        conocida = bool(self.ctx.tarea) and en_curso.seguimiento(self.ctx.tarea) != ""
+        previa = en_curso.cargar(self.h.dir_agente) if sigue and not conocida and max_pasos is None else None
+        if previa:  # proceso nuevo o «nueva conversación»: lo pedido se recupera
+            self.ctx.tarea, self.ctx.anadidos = previa["tarea"], previa["anadidos"]
+            self.ctx.lecciones, self.requeridos = previa["lecciones"], previa["requeridos"]
+        retoma = self.ctx.peticion(8000) if previa else ""
+        nueva = not (sigue and (conocida or previa))
+        self.ctx.usuario(texto, nueva)
+        if anadido and not nueva and anadido not in self.ctx.anadidos:
+            self.ctx.anadidos.append(anadido)
         if self.con_mapa and max_pasos is None:
             self.ctx.mensajes[-1]["content"] += AVISO_MAPA
         self._log(etiqueta or f"USUARIO: {texto}")
@@ -266,7 +279,6 @@ class Agente:
         if self.h.mcp.nombres and not self.con_mcp:
             self._ofrecer_mcp()
         nuevos = archivos_pedidos(texto)
-        sigue = bool(re.match(r"\s*(contin|sigue|segu|finaliza|termina)", texto, re.IGNORECASE))
         # Las lecciones que tocan van con la tarea, no en el prompt de sistema: así este no cambia entre tareas
         # (su prefijo sigue en la caché del servidor) y no ocupan sitio las que no tienen que ver.
         if not sigue:
@@ -274,10 +286,19 @@ class Agente:
             self.ctx.mensajes[-1]["content"] += self.ctx.lecciones
         if requeridos is not None:
             self.requeridos = set(requeridos)
-        elif nuevos or not sigue:
-            self.requeridos = nuevos  # 'continúa' conserva los de la tarea en curso
+        elif sigue:
+            self.requeridos |= nuevos  # 'continúa' conserva los de la tarea en curso
+        else:
+            self.requeridos = nuevos
+        if max_pasos is None and en_curso.seguimiento(self.ctx.tarea) != "":
+            en_curso.guardar(self.h.dir_agente, self.ctx.tarea, self.ctx.anadidos, self.requeridos, self.ctx.lecciones)
         por_aprobar = self.revisar_plan and max_pasos is None and self.responder is not None and not sigue
         self.h.nueva_tarea(self.pasos_totales + 1, texto if max_pasos is None and not sigue else "")
+        if previa:
+            self.ctx.mensajes[-1]["content"] += self.ctx.lecciones + RETOMA.format(
+                tarea=retoma, plan=self.h.plan_texto() or "(sin plan)")
+            inicio = " ".join(previa["tarea"].split())
+            self._salida("aviso", f"Retomo la tarea que pediste antes: {inicio[:150]}{'…' if len(inicio) > 150 else ''}")
         self.inicio_tarea, self.revisiones = self.pasos_totales + 1, 0
         metricas.anotar(self.h.dir_agente, tipo="tarea", paso=self.pasos_totales + 1,  # sin esto no se sabía el modelo
                         modelo=getattr(self.llm, "modelo", None), ventana=getattr(self.llm, "contexto", None))
@@ -475,7 +496,7 @@ class Agente:
     def _revisar(self, requisitos: str = "", enfoque: str = "") -> tuple[str, bool]:
         self.revisiones += 1
         self._salida("nota", "(revisión independiente del código en curso...)", "gris")
-        texto, ok = revisar(self.llm, self.h.raiz, requisitos or self.requisitos_parte or self.ctx.tarea,
+        texto, ok = revisar(self.llm, self.h.raiz, requisitos or self.requisitos_parte or self.ctx.peticion(),
                             self.h.verificacion["informe"], enfoque, self.h.evidencia_texto())
         self.h.dir_agente.mkdir(exist_ok=True)
         self._revision_real = {"aprobado": ok, "fecha": time.time(), "texto": texto[:5000]}
@@ -625,7 +646,7 @@ class Agente:
 
     def _guardar_resumen(self, resumen: str) -> None:
         f = self.h.dir_agente / "resumen.md"
-        f.write_text(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{self.ctx.tarea}\n\n"
+        f.write_text(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{self.ctx.peticion(100_000)}\n\n"
                      f"## Resultado\n{resumen}\n\n## Plan\n{self.h.plan_texto()}\n", encoding="utf-8")
         if self.h.archivo_plan.exists():  # la próxima tarea empieza con plan limpio
             self.h.archivo_plan.replace(self.h.dir_agente / "plan_anterior.md")

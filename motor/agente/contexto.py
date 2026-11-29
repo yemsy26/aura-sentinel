@@ -40,6 +40,7 @@ class Contexto:
         self.fijos = tokens_herramientas  # esquemas de herramientas + plantilla
         self.chars_por_token = 3.0         # se calibra con el uso real
         self.tarea = ""
+        self.anadidos: list[str] = []  # lo que el usuario añadió al pedir que siguiera
         self.lecciones = ""  # las de la tarea (lecciones.para_tarea): van en su mensaje y sobreviven al resumen
         self.tras_compactar = 0
 
@@ -62,9 +63,20 @@ class Contexto:
         return f"{t}/{self.ventana} tokens ({100 * t // self.ventana}%)"
 
     # ---- historial ----
-    def usuario(self, texto: str) -> None:
-        self.tarea = texto
+    def usuario(self, texto: str, nueva: bool = True) -> None:
+        """Con nueva=False («continúa») la tarea sigue siendo la que era."""
+        if nueva:
+            self.tarea, self.anadidos = texto, []
         self.mensajes.append({"role": "user", "content": texto})
+
+    def peticion(self, tope: int = 3000) -> str:
+        """Lo que el usuario pidió: la tarea (hasta `tope`) y lo que añadió después."""
+        return self.tarea[:tope] + "".join(f"\n\nDESPUÉS EL USUARIO AÑADIÓ: {a[:700]}" for a in self.anadidos[-3:])
+
+    def vaciar(self) -> None:
+        """Nueva conversación: se olvidan el historial y la tarea (el prompt de sistema se queda)."""
+        self.mensajes, self.tarea, self.anadidos, self.lecciones = self.mensajes[:1], "", [], ""
+        self.tras_compactar = 0
 
     def asistente(self, contenido: str, llamadas: list) -> None:
         m = {"role": "assistant", "content": contenido or ""}
@@ -152,7 +164,7 @@ class Contexto:
             resumen = r["content"].strip() or transcripcion[-1500:]
         except Exception:  # sin modelo: conservar el final de la transcripción
             resumen = transcripcion[-1500:]
-        nuevo = {"role": "user", "content": (f"TAREA: {self.tarea[:3000]}{self.lecciones}"
+        nuevo = {"role": "user", "content": (f"TAREA: {self.peticion()}{self.lecciones}"
                                              f"\n\nPROGRESO HASTA AHORA (resumen):\n{resumen}"
                                              f"\n\nPLAN Y ESTADO:\n{plan or '(sin plan)'}\n\nContinúa desde donde quedaste.")}
         self.mensajes = [self.mensajes[0], nuevo] + self.mensajes[corte:]
