@@ -98,6 +98,7 @@ class Agente:
         self._sin_revision = False  # revision.json no se puede escribir: la revisión está solo en memoria
         self._tam_registro = 0
         self._sin_registro = False  # ya se avisó de que registro.log no se puede escribir
+        self._sin_resumen = False  # ya se avisó de que resumen.md no se puede escribir
         self.h.revisar_cb = self._revisar
         self.h.avisar_cb = lambda texto: self._salida("aviso", texto, "rojo")
         self.h.preguntar_cb = self._preguntar if interactivo else None
@@ -671,10 +672,21 @@ class Agente:
     def _existe(self, nombre: str) -> bool:
         return self.h.existe(nombre)
 
+    def _escribir_resumen(self, texto: str) -> None:
+        """resumen.md solo lo lee el usuario: si no se puede escribir, se avisa y la tarea termina igual."""
+        try:
+            (self.h.dir_agente / "resumen.md").write_text(texto, encoding="utf-8")
+        except OSError as e:  # una carpeta con ese nombre traída con el proyecto, o solo lectura
+            if not self._sin_resumen:
+                self._salida("aviso", f"No puedo escribir .agente/resumen.md ({type(e).__name__}): la tarea termina igual, "
+                             "pero el resumen no queda guardado.", "rojo")
+            self._sin_resumen = True
+            return
+        self._sin_resumen = False
+
     def _guardar_resumen(self, resumen: str) -> None:
-        f = self.h.dir_agente / "resumen.md"
-        f.write_text(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{self.ctx.peticion(100_000)}\n\n"
-                     f"## Resultado\n{resumen}\n\n## Plan\n{self.h.plan_texto()}\n", encoding="utf-8")
+        self._escribir_resumen(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{self.ctx.peticion(100_000)}\n\n"
+                               f"## Resultado\n{resumen}\n\n## Plan\n{self.h.plan_texto()}\n")
         if self.h.archivo_plan.exists():  # la próxima tarea empieza con plan limpio
             self.h.archivo_plan.replace(self.h.dir_agente / "plan_anterior.md")
 

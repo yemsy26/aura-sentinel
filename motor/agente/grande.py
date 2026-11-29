@@ -526,8 +526,8 @@ def _final(agente, estado: dict) -> str:
     guardar(h.dir_agente, estado)
     if h.archivo_plan.exists():
         h.archivo_plan.replace(h.dir_agente / "plan_anterior.md")
-    (h.dir_agente / "resumen.md").write_text(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{estado['tarea']}"
-                                             f"\n\n## Resultado\n{resumen}\n", encoding="utf-8")
+    agente._escribir_resumen(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{estado['tarea']}"
+                             f"\n\n## Resultado\n{resumen}\n")
     _seguir_conversacion(agente, estado, resumen)
     agente._decir(resumen)
     agente._log(f"FIN: {resumen}")
