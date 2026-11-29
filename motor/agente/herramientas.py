@@ -306,6 +306,8 @@ class Herramientas:
         self.leidos: dict[Path, tuple] = {}  # leído desde la línea 1 en la tarea: (mtime, tamaño, última línea)
         self.inicio_tarea = 0
         self.checkpoints: list[dict] = []   # estados que pasaron verificar sin errores
+        self._sin_checkpoints = False       # checkpoints.json no se puede escribir: los puntos están solo en memoria
+        self.avisar_cb = None               # avisar_cb(texto): aviso para el usuario; lo conecta el bucle
         self.fallos_desde_verde = 0
         self.evidencia: list[str] = []      # comandos ejecutados en la tarea y su resultado (para revisar)
         self.preguntar_cb = None            # preguntar_cb(pregunta, opciones) -> respuesta; lo conecta el bucle
@@ -1409,8 +1411,10 @@ class Herramientas:
         elif errores == 0:
             self.paso_prueba = self.paso
             n = self._checkpoint()
-            informe += (f"\nSIN ERRORES: guardado checkpoint #{n} (sin errores de verificar). Los avisos son secundarios: "
-                        "atiende solo los de lógica sin conectar y no toques lo que ya funciona. Sigue con el plan.")
+            efimero = " (solo dura mientras Aura siga abierta)" if self._sin_checkpoints else ""
+            informe += (f"\nSIN ERRORES: guardado checkpoint #{n} (sin errores de verificar){efimero}. Los avisos son "
+                        "secundarios: atiende solo los de lógica sin conectar y no toques lo que ya funciona. Sigue con "
+                        "el plan.")
         else:
             self.fallos_desde_verde += 1
             informe += "\nCorrige los ERRORES (empieza por el primero), usa editar y vuelve a llamar a verificar."
@@ -1446,9 +1450,21 @@ class Herramientas:
                                  "sello": sello(self.dir_agente)})
         self.checkpoints = self.checkpoints[-3:]
         self.fallos_desde_verde = 0
-        self.dir_agente.mkdir(exist_ok=True)
-        self.archivo_checkpoints.write_text(json.dumps(self.checkpoints, ensure_ascii=False), encoding="utf-8")
+        self._guardar_checkpoints()
         return len(self.checkpoints)
+
+    def _guardar_checkpoints(self) -> None:
+        """Si no se puede (una carpeta con ese nombre traída con el proyecto, o solo lectura), valen los de memoria."""
+        try:
+            self.dir_agente.mkdir(exist_ok=True)
+            self.archivo_checkpoints.write_text(json.dumps(self.checkpoints, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            if not self._sin_checkpoints and self.avisar_cb:  # se pierden puntos a los que volver: se dice, una vez
+                self.avisar_cb(f"No puedo escribir .agente/checkpoints.json ({type(e).__name__}): sigo, pero los puntos "
+                               "de restauración se perderán al cerrar Aura.")
+            self._sin_checkpoints = True
+            return
+        self._sin_checkpoints = False
 
     def _anotar_checkpoints(self, texto: str) -> None:
         """Lo que escribió el usuario DESPUÉS de cada versión guardada: si avisaba de un fallo, esa versión lo tiene
@@ -1459,7 +1475,7 @@ class Herramientas:
         nota = " ".join(texto.split())[:240]
         for cp in self.checkpoints:
             cp["despues"] = [*cp.get("despues", []), nota][-2:]
-        self.archivo_checkpoints.write_text(json.dumps(self.checkpoints, ensure_ascii=False), encoding="utf-8")
+        self._guardar_checkpoints()
 
     @staticmethod
     def _dijo_despues(cp: dict) -> str:

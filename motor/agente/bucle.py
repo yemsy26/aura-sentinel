@@ -98,6 +98,7 @@ class Agente:
         self._tam_registro = 0
         self._sin_registro = False  # ya se avisó de que registro.log no se puede escribir
         self.h.revisar_cb = self._revisar
+        self.h.avisar_cb = lambda texto: self._salida("aviso", texto, "rojo")
         self.h.preguntar_cb = self._preguntar if interactivo else None
         self.emitir = None  # modo --json: emitir(tipo, **datos) publica un evento para el IDE
         self.responder = None  # modo --json: responder(tipo, **datos) espera la respuesta del usuario
