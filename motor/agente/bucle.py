@@ -499,7 +499,8 @@ class Agente:
         texto, ok = revisar(self.llm, self.h.raiz, requisitos or self.requisitos_parte or self.ctx.peticion(),
                             self.h.verificacion["informe"], enfoque, self.h.evidencia_texto())
         self.h.dir_agente.mkdir(exist_ok=True)
-        self._revision_real = {"aprobado": ok, "fecha": time.time(), "texto": texto[:5000]}
+        self._revision_real = {"aprobado": ok, "fecha": time.time(), "texto": texto[:5000],
+                               "sello": en_curso.sello(self.h.dir_agente)}
         (self.h.dir_agente / "revision.json").write_text(json.dumps(self._revision_real, ensure_ascii=False), encoding="utf-8")
         self._log(f"REVISIÓN ({'aprobada' if ok else 'cambios'}): {texto[:1500]}")
         return texto, ok
@@ -633,7 +634,11 @@ class Agente:
             except OSError:
                 pass
             return real
-        return leida
+        # m4214: sin revisión propia en memoria, solo vale la que se escribió en este equipo y carpeta. Una que llega con
+        # una carpeta ajena iba al modelo como corrección pedida por Aura.
+        if isinstance(leida, dict) and leida.get("sello") == en_curso.sello(self.h.dir_agente):
+            return leida
+        return None
 
     def nueva_regla(self, texto: str) -> str:
         previo = REGLAS_USUARIO.read_text(encoding="utf-8") if REGLAS_USUARIO.exists() else "# Reglas del usuario\n"

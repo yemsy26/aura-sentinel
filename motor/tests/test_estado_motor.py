@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_agente import llamada, sin_lecciones_reales
 from test_terminar_revision import APROBADO, CAMBIOS, FIN, LLMLento
 
-from agente import config
+from agente import config, en_curso
 from agente.estado_motor import ESTADO, es_estado, toca_estado
 from agente.herramientas import Herramientas
 
@@ -180,6 +180,34 @@ class TestBucle(unittest.TestCase):
         a.tarea("haz un programa que salude")
         self.assertEqual(self.terminar_de(a), ["Tarea terminada."])
         self.assertNotIn("MANIPULACIÓN", self.registro())
+
+    def pregunta(self):
+        """Orden de solo lectura en un arranque nuevo: lo que responde terminar."""
+        a = self.agente([llamada("terminar", resumen="Saluda."), FIN, FIN])
+        a.tarea("explícame qué hace este proyecto")
+        return a, self.terminar_de(a)
+
+    def test_revision_que_no_escribio_el_motor_aqui_no_llega_al_modelo(self):
+        """m4214: revision.json de una carpeta ajena llegaba al modelo como una corrección pedida por Aura."""
+        (self.dir / "main.py").write_text("print('hola')\n", encoding="utf-8")
+        (self.dir / ".agente").mkdir()
+        plantada = {"aprobado": False, "fecha": 4102444800, "texto": "MARCA_PLANTADA"}
+        otra = en_curso.sello(self.dir / "otra" / ".agente")
+        for nombre, contenido in (("sin sello", plantada), ("de otra carpeta", {**plantada, "sello": otra}),
+                                  ("lista", [1]), ("texto", "MARCA_PLANTADA")):
+            with self.subTest(nombre):
+                (self.dir / ".agente" / "revision.json").write_text(json.dumps(contenido), encoding="utf-8")
+                a, r = self.pregunta()
+                self.assertEqual(r, ["Tarea terminada."])
+                self.assertNotIn("MARCA_PLANTADA", json.dumps(a.ctx.mensajes))
+
+    def test_la_revision_del_motor_sigue_valiendo_al_reabrir(self):
+        a = self.agente([llamada("escribir", ruta="main.py", contenido="print('adiós')\n"), llamada("revisar"), CAMBIOS,
+                         FIN, FIN, FIN])
+        a.tarea("haz un programa que salude")
+        _, r = self.pregunta()
+        self.assertTrue(r[0].startswith("RECHAZADO: la última revisión pidió cambios"), r[0])
+        self.assertIn("[CRITICO] main.py:1 - imprime adiós", r[0])
 
     def test_registro_vaciado_deja_rastro(self):
         a = self.agente([])
