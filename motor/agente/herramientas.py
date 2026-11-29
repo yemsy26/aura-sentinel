@@ -329,12 +329,17 @@ class Herramientas:
             (self.dir_agente / pantalla.SESION).unlink(missing_ok=True)  # «continúa» conserva la sesión del navegador
             self._anotar_checkpoints(texto)
             self.conocidos = set(self.autoria.ajenos(archivos(self.raiz, ".py")))
-            self.muertos_previos = muertos_ahora(self.raiz) - set(self._foto().get("sin_conectar", []))
+            self.muertos_previos = muertos_ahora(self.raiz) - set((self._foto() or {}).get("sin_conectar", []))
             self._guardar_foto(foto=sorted(self.muertos_previos))
         elif not self.muertos_previos:  # 'continúa' tras reabrir Aura sigue con la foto de la tarea que continúa
             foto = self._foto()
-            self.muertos_previos = set(foto.get("foto", []))
-            self.conocidos = set(foto["archivos"]) if "archivos" in foto else None
+            if foto is None:  # de otra carpeta, de otra versión o roto: lo que hay ahora no se exige tocar
+                self.muertos_previos = muertos_ahora(self.raiz)
+                self.conocidos = set(self.autoria.ajenos(archivos(self.raiz, ".py")))
+                self._guardar_foto(foto=sorted(self.muertos_previos))
+            else:
+                self.muertos_previos = set(foto.get("foto", []))
+                self.conocidos = set(foto["archivos"]) if "archivos" in foto else None
 
     def tarea_interrumpida(self) -> None:
         """Lo que queda sin conectar es trabajo a medias de la tarea: la siguiente no debe tomarlo por código previo."""
@@ -353,19 +358,28 @@ class Herramientas:
         prefijos = tuple(normalizar(relativa(p, self.raiz)) + ":N " for p in llegados.values())
         self.muertos_previos |= {e for e in muertos_ahora(self.raiz) if e.startswith(prefijos)}
         self.conocidos |= llegados.keys()
-        self._guardar_foto(**{**self._foto(), "foto": sorted(self.muertos_previos)})
+        self._guardar_foto(**{**(self._foto() or {}), "foto": sorted(self.muertos_previos)})
 
-    def _foto(self) -> dict:
+    def _foto(self) -> dict | None:
+        """{} si no hay archivo; None si lo hay y no lo guardó el motor en esta carpeta (m4214)."""
+        archivo = self.dir_agente / "sin_usar.json"
         try:
-            return json.loads((self.dir_agente / "sin_usar.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+            datos = json.loads(archivo.read_text(encoding="utf-8"))
+            if datos["sello"] == sello(self.dir_agente):
+                return datos
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            pass
+        return None if archivo.exists() else {}
 
     def _guardar_foto(self, **datos) -> None:
         if self.conocidos is not None:
             datos["archivos"] = sorted(self.conocidos)
         self.dir_agente.mkdir(exist_ok=True)
-        (self.dir_agente / "sin_usar.json").write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        datos["sello"] = sello(self.dir_agente)
+        try:
+            (self.dir_agente / "sin_usar.json").write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        except OSError:  # una carpeta con ese nombre, traída con el proyecto: sin foto, pero la orden sigue
+            pass
 
     def _venv(self) -> Path | None:
         """El .venv del proyecto, solo si se creó en esta carpeta: su activate.bat la nombra (venv y uv). Uno que llegó
