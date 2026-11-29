@@ -271,7 +271,11 @@ def capturar_web(raiz: Path, objetivo: str, png: Path, espera: float, sesion: Pa
                 raise RuntimeError("no se pudo abrir Edge/Chrome sin ventana")
             try:
                 previa = str(sesion) if sesion and sesion.is_file() else None
-                contexto = nav.new_context(viewport={"width": 1024, "height": 768}, storage_state=previa)
+                vista = {"width": 1024, "height": 768}
+                try:
+                    contexto = nav.new_context(viewport=vista, storage_state=previa)
+                except Exception:  # lo que hay no es una sesión del navegador (m4214): se empieza sin ella
+                    contexto = nav.new_context(viewport=vista)
                 pag = contexto.new_page()
                 errores = []
                 pag.on("pageerror", lambda e: errores.append(f"excepción JS: {str(e)[:160]}"))
@@ -282,7 +286,10 @@ def capturar_web(raiz: Path, objetivo: str, png: Path, espera: float, sesion: Pa
                 png.write_bytes(datos)
                 problemas = pag.evaluate(JS_PROBLEMAS) + fondo + errores[:2]
                 if sesion is not None:
-                    contexto.storage_state(path=str(sesion))
+                    try:
+                        contexto.storage_state(path=str(sesion))
+                    except OSError:  # una carpeta con ese nombre, traída con el proyecto: la captura vale igual
+                        pass
                 return problemas + _pixeles(aux.evaluate(JS_PIXELES, base64.b64encode(datos).decode()))
             finally:
                 nav.close()
@@ -461,9 +468,9 @@ SESION = "sesion_navegador.json"  # se borra al empezar cada tarea (Herramientas
 
 
 def _cookies(sesion: Path | None) -> list:
-    """Las cookies guardadas (nombre, valor y dominio), o [] si no hay sesión."""
+    """Las cookies guardadas (nombre, valor y dominio), o [] si no hay sesión o no se entiende."""
     try:
         datos = json.loads(sesion.read_text(encoding="utf-8")) if sesion and sesion.is_file() else {}
-    except (OSError, ValueError):
+        return sorted((c.get("name"), c.get("value"), c.get("domain")) for c in datos.get("cookies", []))
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
         return []
-    return sorted((c.get("name"), c.get("value"), c.get("domain")) for c in datos.get("cookies", []))

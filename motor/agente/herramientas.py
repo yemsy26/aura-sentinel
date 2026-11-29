@@ -326,7 +326,10 @@ class Herramientas:
         self.inicio_tarea = paso_inicio
         if texto.strip():
             self.autoria.nueva()  # «continúa» conserva que la tarea ya cambió código y su foto de errores
-            (self.dir_agente / pantalla.SESION).unlink(missing_ok=True)  # «continúa» conserva la sesión del navegador
+            try:
+                (self.dir_agente / pantalla.SESION).unlink(missing_ok=True)  # «continúa» conserva la sesión del navegador
+            except OSError:  # una carpeta con ese nombre, traída con el proyecto: las capturas irán sin sesión
+                pass
             self._anotar_checkpoints(texto)
             self.conocidos = set(self.autoria.ajenos(archivos(self.raiz, ".py")))
             self.muertos_previos = muertos_ahora(self.raiz) - set((self._foto() or {}).get("sin_conectar", []))
