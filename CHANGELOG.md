@@ -5,6 +5,28 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.27] — 2026-11-28 («continúa» ya no sustituye la tarea en curso)
+
+Cambia solo el motor.
+
+- **Escribir «continúa» sustituía lo que habías pedido.** La revisión independiente, el resumen y la compactación recibían esa palabra en lugar de tu petición. Y tras Cancelar o volver a abrir, el modelo no sabía qué se había pedido y podía terminar sin los archivos pedidos.
+  Ahora la tarea se conserva y lo que añadas al pedir que siga se suma a ella. Se guarda en `.agente/tarea.json`: tras Cancelar o reabrir, «continúa» la recupera y avisa «Retomo la tarea que pediste antes: …».
+- **Cambia la conducta:**
+  - Para seguir, el mensaje tiene que empezar por una forma entera de continuar, seguir, retomar, reanudar, terminar o finalizar (una sola palabra vale aunque tenga una errata). Antes bastaba el principio: «Segundo…», «Seguridad: …» o «Terminal de ventas…» ya no cuentan como seguir.
+  - Una orden nueva sigue sustituyendo la tarea.
+  - Tras «nueva conversación», «continúa» recupera la última tarea de la carpeta.
+  - La revisión admite hasta 5200 caracteres de petición (antes 3000).
+- Sin cubrir:
+  - Una pregunta intermedia («¿cómo vas?») cuenta como tarea nueva y reemplaza la guardada.
+  - Un encargo que empiece como «Sigue estas instrucciones: …» cuenta como seguir: el modelo lo lee entero, la revisión solo 700 caracteres.
+  - La revisión y el resumen ven los 3 últimos añadidos.
+  - En la aplicación, tras Cancelar o reabrir, con «ok, sigue», «reanuda» o «termina lo que falta» el perfil que añade la aplicación queda apuntado como si lo hubieras escrito tú; y ahí una errata como «contiua» reemplaza la tarea. Con «continúa», «sigue», «retoma» o «resume» no pasa.
+  - No se recupera si moviste la carpeta, en otro equipo, ni las tareas pedidas con versiones anteriores.
+- Medido: 1143 pruebas pasan, 7 omitidas (14 nuevas); ruff limpio.
+  **No medido:** no se ha probado con el modelo real ni desde la aplicación.
+
+---
+
 ## [4.13.26] — 2026-11-28 (abrir o consultar un repositorio ya no ejecuta lo que trae en .git)
 
 Cambian el motor y el programa de escritorio.
