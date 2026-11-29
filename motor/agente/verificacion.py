@@ -31,7 +31,7 @@ from . import ecosistemas
 from .borrados import aviso, peligrosos
 from .esquemas import ESQUEMAS
 from .idiomas import verificar_idiomas
-from .proyecto import IGNORAR, Informe, archivos, cola, correr_texto, ignorado, normalizar, relativa
+from .proyecto import IGNORAR, Informe, archivos, carpeta_vacia, cola, correr_texto, ignorado, normalizar, relativa
 from .recorrido_web import (
     campos_sin_formulario,
     plantillas_sin_sustituir,
@@ -1421,11 +1421,10 @@ def java(raiz: Path, fuentes: list[Path], inf: Informe, segundos: int) -> None:
     if not shutil.which("javac"):
         inf.errores.append("No hay JDK (javac). Instala uno: scoop install openjdk  (o choco install temurin).")
         return
-    salida_dir = raiz / ".agente" / "java_out"
-    shutil.rmtree(salida_dir, ignore_errors=True)
-    salida_dir.mkdir(parents=True, exist_ok=True)
+    # vacía: es el classpath con el que se ejecuta, y .agente puede venir ya con clases dentro (m4214)
+    salida_dir = carpeta_vacia(raiz / ".agente" / "java_out")
     principales = [f for f in fuentes if "src\\test" not in str(f) and "/test/" not in f.as_posix()]
-    lista = raiz / ".agente" / "java_fuentes.txt"
+    lista = salida_dir / "java_fuentes.txt"
     lista.write_text("\n".join(f'"{f.as_posix()}"' for f in principales), encoding="utf-8")
     codigo, salida = correr_texto(["javac", "-encoding", "UTF-8", "-Xlint:all", "-d", str(salida_dir), f"@{lista}"], raiz, 180)
     for m in re.finditer(r"^(.+?\.java):(\d+): (error|warning): (.+)$", salida, re.MULTILINE):
