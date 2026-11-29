@@ -219,7 +219,8 @@ class Agente:
     def tarea(self, texto: str, max_pasos: int | None = None, requeridos: set[str] | None = None,
               etiqueta: str = "") -> str:
         """Un mandato del usuario. Con max_pasos es una parte del modo grande (no se vuelve a enrutar)."""
-        if max_pasos is None and (como := grande.modo(texto, self._repo_grande(), self.h.dir_agente)):
+        if max_pasos is None and (como := grande.modo(texto, self._repo_grande(), self.h.dir_agente,
+                                                      self.h.archivar_plan)):
             return grande.ejecutar(self, texto, como)
         respuesta = self._tarea(texto, max_pasos, requeridos, etiqueta)
         if max_pasos is None and grande.INCOMPLETA.match(respuesta):
@@ -687,8 +688,7 @@ class Agente:
     def _guardar_resumen(self, resumen: str) -> None:
         self._escribir_resumen(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{self.ctx.peticion(100_000)}\n\n"
                                f"## Resultado\n{resumen}\n\n## Plan\n{self.h.plan_texto()}\n")
-        if self.h.archivo_plan.exists():  # la próxima tarea empieza con plan limpio
-            self.h.archivo_plan.replace(self.h.dir_agente / "plan_anterior.md")
+        self.h.archivar_plan()  # la próxima tarea empieza con plan limpio
 
     def cerrar(self) -> None:
         self.h.detener_todos()

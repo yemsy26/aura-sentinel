@@ -286,6 +286,21 @@ class _HtmlATexto(html.parser.HTMLParser):
         return re.sub(r"\n\s*\n+", "\n\n", t).strip()
 
 
+def mover_plan(dir_agente: Path) -> str:
+    """plan.md pasa a plan_anterior.md. Si no se puede (carpeta con ese nombre o solo lectura), plan.md se borra igual:
+    el plan viejo no puede frenar a lo siguiente. Devuelve el tipo de error, o ''."""
+    plan = dir_agente / "plan.md"
+    try:
+        plan.replace(dir_agente / "plan_anterior.md")
+    except OSError as e:
+        try:
+            plan.unlink()
+        except OSError:
+            pass
+        return type(e).__name__
+    return ""
+
+
 class Herramientas:
     def __init__(self, raiz: str | Path, max_chars: int = 6000, timeout: int = 120, confirmar=None):
         """confirmar(comando) -> bool. None = rechazar comandos peligrosos."""
@@ -307,6 +322,7 @@ class Herramientas:
         self.inicio_tarea = 0
         self.checkpoints: list[dict] = []   # estados que pasaron verificar sin errores
         self._sin_checkpoints = False       # checkpoints.json no se puede escribir: los puntos están solo en memoria
+        self._sin_plan_anterior = False     # plan_anterior.md no se puede escribir: el plan viejo se borra sin guardarlo
         self.avisar_cb = None               # avisar_cb(texto): aviso para el usuario; lo conecta el bucle
         self.fallos_desde_verde = 0
         self.evidencia: list[str] = []      # comandos ejecutados en la tarea y su resultado (para revisar)
@@ -1613,6 +1629,16 @@ class Herramientas:
         """plan.md con las líneas «- [ ] 1. …» que leen el motor y la tarjeta del IDE."""
         self.dir_agente.mkdir(exist_ok=True)
         self.archivo_plan.write_text("\n".join(["# Plan", self._marca_plan(), *pasos]) + "\n", encoding="utf-8")
+
+    def archivar_plan(self) -> None:
+        """La próxima tarea o parte empieza con plan limpio."""
+        if not self.archivo_plan.exists():
+            return
+        error = mover_plan(self.dir_agente)
+        if error and not self._sin_plan_anterior and self.avisar_cb:
+            self.avisar_cb(f"No puedo escribir .agente/plan_anterior.md ({error}): sigo, pero el plan anterior no se "
+                           "guarda.")
+        self._sin_plan_anterior = bool(error)
 
     def plan(self, pasos: list) -> str:
         if isinstance(pasos, str):

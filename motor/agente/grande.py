@@ -20,7 +20,7 @@ from . import en_curso, git_seguro, mapa
 from .autoria import es_ejecutable
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, ESQUEMAS
-from .herramientas import NO_VERSIONAR, archivos_pedidos, despachar, recortar
+from .herramientas import NO_VERSIONAR, archivos_pedidos, despachar, mover_plan, recortar
 from .llamadas import coaccionar, llamadas_en_texto, sin_llamadas
 from .llm import ErrorLLM
 from .proyecto import normalizar
@@ -80,7 +80,7 @@ def guardar(dir_agente: Path, estado: dict) -> None:
     tmp.replace(archivo_estado(dir_agente))
 
 
-def modo(texto: str, repo_grande: bool, dir_agente: Path) -> str:
+def modo(texto: str, repo_grande: bool, dir_agente: Path, archivar=None) -> str:
     """'reanudar', 'nuevo' o '' (camino normal). Un mandato normal aparca el modo grande en curso."""
     estado = cargar(dir_agente)
     if estado and REANUDAR.match(texto):
@@ -95,7 +95,10 @@ def modo(texto: str, repo_grande: bool, dir_agente: Path) -> str:
         guardar(dir_agente, estado)
         plan = dir_agente / "plan.md"  # la lista de partes no debe frenar al mandato nuevo
         if plan.exists() and ". Parte: " in plan.read_text(encoding="utf-8"):
-            plan.replace(dir_agente / "plan_anterior.md")
+            if archivar:
+                archivar()
+            else:
+                mover_plan(dir_agente)
     return ""
 
 
@@ -364,8 +367,7 @@ def _una_parte(agente, estado: dict, k: int) -> tuple[bool, str]:
     quedan_despues = any(p["estado"] != "hecha" for p in estado["partes"][k:])
     h.errores_previos = set(estado.get("errores_previos", []))
     h.idiomas_parcial = parte["archivos"] if quedan_despues else None
-    if h.archivo_plan.exists():  # el plan de la parte empieza limpio (el de otra parte no debe frenarla)
-        h.archivo_plan.replace(h.dir_agente / "plan_anterior.md")
+    h.archivar_plan()  # el plan de la parte empieza limpio (el de otra parte no debe frenarla)
     if "sucios_antes" not in parte:
         parte["sucios_antes"] = _sucios(h) if estado.get("git") in ("repo", "init") else {}
         guardar(h.dir_agente, estado)
@@ -524,8 +526,7 @@ def _final(agente, estado: dict) -> str:
     resumen = "\n".join(lineas)
     estado["estado"] = "terminado"
     guardar(h.dir_agente, estado)
-    if h.archivo_plan.exists():
-        h.archivo_plan.replace(h.dir_agente / "plan_anterior.md")
+    h.archivar_plan()
     agente._escribir_resumen(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{estado['tarea']}"
                              f"\n\n## Resultado\n{resumen}\n")
     _seguir_conversacion(agente, estado, resumen)
