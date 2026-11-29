@@ -34,12 +34,13 @@ def seguimiento(texto: str) -> str | None:
     return "" if _SIN_CONTENIDO.fullmatch(texto, m.end()) else texto.strip()
 
 
-def _sello(dir_agente: Path) -> str:
+def sello(dir_agente: Path) -> str:
+    """Marca de equipo y carpeta: el estado de .agente que llega con una carpeta ajena no la trae (m4213, m4214)."""
     return hashlib.sha256(f"{uuid.getnode()}|{str(dir_agente.resolve()).casefold()}".encode()).hexdigest()
 
 
 def guardar(dir_agente: Path, tarea: str, anadidos: list[str], requeridos: set[str], lecciones: str) -> None:
-    datos = {"sello": _sello(dir_agente), "tarea": tarea, "anadidos": anadidos, "requeridos": sorted(requeridos),
+    datos = {"sello": sello(dir_agente), "tarea": tarea, "anadidos": anadidos, "requeridos": sorted(requeridos),
              "lecciones": lecciones}
     try:
         dir_agente.mkdir(exist_ok=True)
@@ -52,7 +53,7 @@ def cargar(dir_agente: Path) -> dict | None:
     """Lo guardado aquí por este equipo, o None."""
     try:
         d = json.loads((dir_agente / ARCHIVO).read_text(encoding="utf-8"))
-        if d["sello"] != _sello(dir_agente) or not isinstance(d["tarea"], str) or not d["tarea"].strip():
+        if d["sello"] != sello(dir_agente) or not isinstance(d["tarea"], str) or not d["tarea"].strip():
             return None
         return {"tarea": d["tarea"], "anadidos": [a for a in d["anadidos"] if isinstance(a, str)],
                 "requeridos": {r for r in d["requeridos"] if isinstance(r, str)}, "lecciones": str(d["lecciones"])}

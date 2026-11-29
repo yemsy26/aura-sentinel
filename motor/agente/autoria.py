@@ -6,6 +6,7 @@ pedía npm install. «La carpeta empezó vacía» no sirve para decidirlo: allí
 import json
 from pathlib import Path
 
+from .en_curso import sello
 from .proyecto import ignorado
 
 FUENTE = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte", ".html", ".htm", ".java", ".kt", ".kts", ".rs",
@@ -31,6 +32,8 @@ class Autoria:
         self.raiz, self.archivo = raiz, dir_agente / ARCHIVO
         try:
             datos = json.loads(self.archivo.read_text(encoding="utf-8"))
+            if datos["sello"] != sello(dir_agente):  # llegó con una carpeta ajena: no dice qué escribió Aura aquí (m4214)
+                datos = {}
             self.escritos, self.tarea_cambia = set(datos["escritos"]), bool(datos["tarea_cambia"])
             # Errores normalizados que tenía el código ajeno antes de la primera escritura de la tarea (None: sin foto).
             self.antes: set[str] | None = None if datos.get("antes") is None else set(datos["antes"])
@@ -46,7 +49,7 @@ class Autoria:
 
     def _guardar(self) -> None:
         self.archivo.parent.mkdir(exist_ok=True)
-        datos = {"escritos": sorted(self.escritos), "tarea_cambia": self.tarea_cambia,
+        datos = {"sello": sello(self.archivo.parent), "escritos": sorted(self.escritos), "tarea_cambia": self.tarea_cambia,
                  "antes": None if self.antes is None else sorted(self.antes)}
         self.archivo.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
 

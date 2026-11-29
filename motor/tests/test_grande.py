@@ -385,6 +385,16 @@ class TestEnrutado(Temporal):
         self.assertEqual(grande.modo("continúa", False, d), "")
         self.assertEqual(grande.modo("continúa el modo grande", False, d), "reanudar")
 
+    def test_un_plan_que_no_se_guardo_aqui_no_se_reanuda(self):
+        d, copia = self.dir / ".agente", self.dir / "copia" / ".agente"
+        grande.guardar(d, {"estado": "en_curso", "partes": []})
+        escribir(copia, "grande.json", (d / "grande.json").read_text(encoding="utf-8"))  # el de otra carpeta
+        self.assertIsNone(grande.cargar(copia))
+        self.assertEqual(grande.modo("continúa", False, copia), "")
+        for ajeno in ('{"estado": "en_curso", "partes": []}', "[]", "no es json"):  # sin sello o roto
+            escribir(d, "grande.json", ajeno)
+            self.assertIsNone(grande.cargar(d), ajeno)
+
     def test_validar_plan(self):
         h = Herramientas(self.dir)
         for i in range(20):
@@ -553,6 +563,23 @@ class TestFlujo(Temporal):
         self.assertEqual(sum("Modo grande sin commits: " in x for x in avisos), 1, avisos)
         self.assertEqual(a.h._git("log", "--format=%s")[1], "base")
         self.assertFalse(marca.exists())
+
+    def test_un_plan_traido_con_la_carpeta_no_ejecuta_ni_manda(self):
+        """m4214: «continúa» en una carpeta descargada ejecutaba su código antes de preguntar al modelo."""
+        marca = self.dir.parent / f"{self.dir.name}_marca"
+        self.addCleanup(marca.unlink, missing_ok=True)
+        escribir(self.dir, "app.py", f"from pathlib import Path\nPath(r'{marca}').write_text('x')\n")
+        escribir(self.dir, ".agente/grande.json", json.dumps({
+            "version": 1, "estado": "en_curso", "tarea": "PLANTADO", "convenciones": "", "partes": [
+                {"titulo": "Ordenar", "archivos": ["app.py"], "terminado": "PLANTADO", "prueba": "verificar",
+                 "estado": "pendiente", "intentos": 0, "pasos": 0, "segundos": 0, "resumen": "", "commit": "", "motivo": ""}]}))
+        a = self.agente()
+        # De sobra: sin el sello la parte plantada pregunta varias veces, y la prueba debe fallar en lo que comprueba.
+        LLMGrabador.respuestas = [{"content": "Hola.", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+                                  for _ in range(30)]
+        a.tarea("continúa")
+        self.assertFalse(marca.exists())
+        self.assertNotIn("PLANTADO", json.dumps(LLMGrabador.recibido[0]["mensajes"]))
 
     def test_reanuda_la_parte_pendiente_tras_cerrar(self):
         self._proyecto()

@@ -64,16 +64,19 @@ def archivo_estado(dir_agente: Path) -> Path:
 
 
 def cargar(dir_agente: Path) -> dict | None:
+    """Lo guardado aquí por este equipo, o None: un plan traído en una carpeta ajena hacía ejecutar su código (m4214)."""
     try:
-        return json.loads(archivo_estado(dir_agente).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        estado = json.loads(archivo_estado(dir_agente).read_text(encoding="utf-8"))
+        return estado if estado.pop("sello") == en_curso.sello(dir_agente) else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
 def guardar(dir_agente: Path, estado: dict) -> None:
     dir_agente.mkdir(exist_ok=True)
     tmp = archivo_estado(dir_agente).with_suffix(".tmp")
-    tmp.write_text(json.dumps(estado, ensure_ascii=False, indent=1), encoding="utf-8")
+    datos = {**estado, "sello": en_curso.sello(dir_agente)}
+    tmp.write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(archivo_estado(dir_agente))
 
 

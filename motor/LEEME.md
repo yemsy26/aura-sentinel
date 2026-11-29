@@ -130,8 +130,9 @@ ni encadene compactaciones. Los mandatos normales siguen el camino de siempre.
   «Parte k/N: ...» solo con lo que cambió en la parte y estado en `.agente\grande.json`. Si una parte falla, un
   reintento limpio; si vuelve a fallar se detiene y explica. Al final, verificación estricta y, si hace falta, una parte
   de cierre.
-- **Reanudar**: tras cerrar Aura, «continúa» retoma la primera parte pendiente. Sin repositorio git se crea uno local
-  (con un commit del estado inicial); dentro de otro repositorio no hace commits. Nunca hace `push`.
+- **Reanudar**: tras cerrar Aura, «continúa» retoma la primera parte pendiente (solo en el mismo equipo y carpeta: un
+  plan que llegue con una carpeta copiada o descargada no se usa). Sin repositorio git se crea uno local (con un commit
+  del estado inicial); dentro de otro repositorio no hace commits. Nunca hace `push`.
 
 ## Herramientas
 

@@ -183,6 +183,20 @@ class TestRegla(Base):
         self.poner("otro.py", "Y = 1\n")  # 4 de 6
         self.assertFalse(Autoria(self.dir, h.dir_agente).es_de_aura())
 
+    def test_una_lista_traida_con_la_carpeta_no_cuenta(self):
+        self.juguete()
+        self.poner(".agente/escritos.json",
+                   json.dumps({"escritos": ["app.py", "conftest.py", "tests/test_app.py"], "tarea_cambia": False}))
+        self.assert_solo_lectura(self.abrir().verificar_cmd())
+
+    def test_la_lista_copiada_a_otra_carpeta_no_cuenta(self):
+        h = self.abrir("crea un programa")
+        h.escribir("app.py", "print('hola')\n")
+        self.assertTrue(Autoria(self.dir, h.dir_agente).es_de_aura())
+        copia = self.tmp / "copia"
+        shutil.copytree(self.dir, copia)
+        self.assertFalse(Autoria(copia, copia / ".agente").puede_ejecutar())
+
     def test_el_modelo_no_puede_escribir_la_lista(self):
         h = self.abrir()
         lista = '{"escritos": ["app.py"], "tarea_cambia": true}'
