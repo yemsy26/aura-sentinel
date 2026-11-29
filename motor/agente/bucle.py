@@ -95,6 +95,7 @@ class Agente:
         self.inicio_tarea = 0
         self.revisiones = 0
         self._revision_real: dict | None = None  # la última que escribió el motor: revision.json no se falsifica (m4185)
+        self._sin_revision = False  # revision.json no se puede escribir: la revisión está solo en memoria
         self._tam_registro = 0
         self._sin_registro = False  # ya se avisó de que registro.log no se puede escribir
         self.h.revisar_cb = self._revisar
@@ -510,9 +511,23 @@ class Agente:
         self.h.dir_agente.mkdir(exist_ok=True)
         self._revision_real = {"aprobado": ok, "fecha": time.time(), "texto": texto[:5000],
                                "sello": en_curso.sello(self.h.dir_agente)}
-        (self.h.dir_agente / "revision.json").write_text(json.dumps(self._revision_real, ensure_ascii=False), encoding="utf-8")
+        self._guardar_revision()
         self._log(f"REVISIÓN ({'aprobada' if ok else 'cambios'}): {texto[:1500]}")
         return texto, ok
+
+    def _guardar_revision(self) -> None:
+        """Si no se puede (una carpeta con ese nombre traída con el proyecto, o solo lectura), vale la de memoria."""
+        try:
+            self.h.dir_agente.mkdir(exist_ok=True)
+            (self.h.dir_agente / "revision.json").write_text(json.dumps(self._revision_real, ensure_ascii=False),
+                                                             encoding="utf-8")
+        except OSError as e:
+            if not self._sin_revision:  # al cerrar se olvida lo que pidió el revisor: se dice, una vez
+                self._salida("aviso", f"No puedo escribir .agente/revision.json ({type(e).__name__}): sigo, pero la "
+                             "revisión no se recordará al cerrar Aura.", "rojo")
+            self._sin_revision = True
+            return
+        self._sin_revision = False
 
     def _puede_terminar(self, rechazos: int, paso: int, resumen: str = "") -> str:
         """Puerta de calidad: lo que un agente avanzado comprueba antes de decir 'hecho'."""
@@ -636,12 +651,10 @@ class Agente:
         if real is not None and leida != real:
             # m4185 tienda_roles: el modelo borró o reescribió revision.json (con editar, del, echo >) para saltarse una
             # revisión que pedía cambios y terminar pasó. Vale la que escribió el motor, y el archivo se restaura.
-            self._log("MANIPULACIÓN: .agente/revision.json no es el que escribió el motor ("
-                      f"{'borrado' if leida is None else 'cambiado'}); se usa la revisión real y se restaura el archivo.")
-            try:
-                f.write_text(json.dumps(real, ensure_ascii=False), encoding="utf-8")
-            except OSError:
-                pass
+            if not self._sin_revision:  # si el motor no la pudo escribir, que no coincida no es una trampa
+                self._log("MANIPULACIÓN: .agente/revision.json no es el que escribió el motor ("
+                          f"{'borrado' if leida is None else 'cambiado'}); se usa la revisión real y se restaura el archivo.")
+            self._guardar_revision()
             return real
         # m4214: sin revisión propia en memoria, solo vale la que se escribió en este equipo y carpeta. Una que llega con
         # una carpeta ajena iba al modelo como corrección pedida por Aura.
