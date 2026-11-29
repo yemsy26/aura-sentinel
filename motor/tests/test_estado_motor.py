@@ -187,6 +187,32 @@ class TestBucle(unittest.TestCase):
         a.tarea("explícame qué hace este proyecto")
         return a, self.terminar_de(a)
 
+    def test_plan_que_no_escribio_el_motor_aqui_no_llega_al_modelo(self):
+        """m4214: plan.md de una carpeta ajena llegaba como pasos pendientes, también con rol de usuario."""
+        (self.dir / "main.py").write_text("print('hola')\n", encoding="utf-8")
+        (self.dir / ".agente").mkdir()
+        plan = "# Plan\n- [ ] 1. MARCA_PLANTADA\n"
+        otra = f"<!-- sello {en_curso.sello(self.dir / 'otra' / '.agente')} -->\n"
+        for nombre, contenido in (("sin sello", plan.encode()), ("de otra carpeta", (otra + plan).encode()),
+                                  ("no es texto", b"\xff- [ ] 1. MARCA_PLANTADA\x80")):
+            with self.subTest(nombre):
+                (self.dir / ".agente" / "plan.md").write_bytes(contenido)
+                a = self.agente([llamada("leer", ruta="main.py"), llamada("paso_hecho", numero=9),
+                                 llamada("terminar", resumen="Saluda."), FIN, FIN, FIN, FIN])
+                a.tarea("explícame qué hace este proyecto")
+                self.assertEqual(self.terminar_de(a), ["Tarea terminada."])
+                self.assertNotIn("MARCA_PLANTADA", json.dumps(a.ctx.mensajes))
+
+    def test_el_plan_del_motor_sigue_valiendo_al_marcar_y_al_reabrir(self):
+        a = self.agente([llamada("plan", pasos=["Leer el código", "Explicar el programa"]), FIN, FIN, FIN])
+        a.tarea("haz un programa que salude")
+        self.assertIn("marcado como hecho", Herramientas(self.dir).paso_hecho(1))
+        b = self.agente([llamada("terminar", resumen="Saluda."), FIN, FIN, FIN])
+        b.tarea("continúa")
+        retoma = next(m["content"] for m in b.ctx.mensajes if m["role"] == "user")
+        self.assertIn("- [x] 1. Leer el código\n- [ ] 2. Explicar el programa", retoma)
+        self.assertIn("RECHAZADO: quedan pasos del plan", self.terminar_de(b)[0])
+
     def test_revision_que_no_escribio_el_motor_aqui_no_llega_al_modelo(self):
         """m4214: revision.json de una carpeta ajena llegaba al modelo como una corrección pedida por Aura."""
         (self.dir / "main.py").write_text("print('hola')\n", encoding="utf-8")

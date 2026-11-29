@@ -495,8 +495,8 @@ def _partes(agente, estado: dict) -> str:
 
 def _plan_global(h, estado: dict) -> None:
     """plan.md con las partes: el IDE lo muestra como misión pendiente y ofrece continuar."""
-    h.archivo_plan.write_text("# Plan\n" + "".join(f"- [{'x' if p['estado'] == 'hecha' else ' '}] {k}. Parte: {p['titulo']}\n"
-                                                   for k, p in enumerate(estado["partes"], 1)), encoding="utf-8")
+    h.escribir_plan([f"- [{'x' if p['estado'] == 'hecha' else ' '}] {k}. Parte: {p['titulo']}"
+                     for k, p in enumerate(estado["partes"], 1)])
 
 
 def _seguir_conversacion(agente, estado: dict, resultado: str) -> None:

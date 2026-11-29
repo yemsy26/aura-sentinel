@@ -616,6 +616,7 @@ class TestFlujo(Temporal):
         self.assertTrue(grande.INCOMPLETA.match(r))
         self.assertEqual(grande.cargar(a.h.dir_agente)["estado"], "detenido")
         self.assertIn("- [ ] 1. Parte: Ventas", a.h.archivo_plan.read_text(encoding="utf-8"))  # el IDE ofrece continuar
+        self.assertIn("- [ ] 1. Parte: Ventas", a.h.plan_texto())  # y el motor lo reconoce como suyo
         self.assertEqual(grande.modo("continúa", False, a.h.dir_agente), "reanudar")
         self.assertEqual(grande.modo("arregla otra cosa", False, a.h.dir_agente), "")
         self.assertFalse(a.h.archivo_plan.exists())  # aparcado: la lista de partes no frena al mandato nuevo

@@ -1562,21 +1562,36 @@ class Herramientas:
     def archivo_plan(self) -> Path:
         return self.dir_agente / "plan.md"
 
+    def _marca_plan(self) -> str:
+        return f"<!-- sello {sello(self.dir_agente)} -->"
+
+    def _lineas_plan(self) -> list[str]:
+        """plan.md, solo si lo escribió el motor en este equipo y carpeta."""
+        # m4214: el que llega con una carpeta ajena iba al modelo como pasos pendientes, también con rol de usuario
+        try:
+            lineas = self.archivo_plan.read_text(encoding="utf-8").splitlines()
+        except (OSError, ValueError):
+            return []
+        return lineas if self._marca_plan() in lineas else []
+
+    def escribir_plan(self, pasos: list[str]) -> None:
+        """plan.md con las líneas «- [ ] 1. …» que leen el motor y la tarjeta del IDE."""
+        self.dir_agente.mkdir(exist_ok=True)
+        self.archivo_plan.write_text("\n".join(["# Plan", self._marca_plan(), *pasos]) + "\n", encoding="utf-8")
+
     def plan(self, pasos: list) -> str:
         if isinstance(pasos, str):
             pasos = [p.strip(" -*0123456789.") for p in pasos.splitlines() if p.strip()]
         pasos = [re.sub(r"^\d+[.)]\s*", "", str(p).strip()) for p in pasos if str(p).strip()]  # sin "1. 1."
         if not pasos:
             return "El plan necesita al menos un paso."
-        self.dir_agente.mkdir(exist_ok=True)
-        self.archivo_plan.write_text("# Plan\n" + "".join(f"- [ ] {i}. {p}\n" for i, p in enumerate(pasos, 1)),
-                                     encoding="utf-8")
+        self.escribir_plan([f"- [ ] {i}. {p}" for i, p in enumerate(pasos, 1)])
         return f"Plan guardado ({len(pasos)} pasos). Empieza por el paso 1.\n{self.plan_texto()}"
 
     def paso_hecho(self, numero: int, nota: str = "") -> str:
-        if not self.archivo_plan.exists():
+        lineas = self._lineas_plan()
+        if not lineas:
             return "No hay plan. Crea uno con plan."
-        lineas = self.archivo_plan.read_text(encoding="utf-8").splitlines()
         patron = re.compile(rf"^- \[[ x!]\] {int(numero)}\. ")
         verificado = ""
         for i, l in enumerate(lineas):
@@ -1612,9 +1627,7 @@ class Herramientas:
         return any(not (LISTADO_IGNORA & set(p.parts)) for p in self.raiz.rglob(Path(nombre).name))
 
     def plan_texto(self) -> str:
-        if not self.archivo_plan.exists():
-            return ""
-        return "\n".join(l for l in self.archivo_plan.read_text(encoding="utf-8").splitlines() if l.startswith("- ["))
+        return "\n".join(l for l in self._lineas_plan() if l.startswith("- ["))
 
 
 def _llamada_mal_hecha(nombre: str, funcion, args: dict) -> str | None:
