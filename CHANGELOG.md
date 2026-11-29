@@ -5,6 +5,39 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.28] — 2026-11-29 (lo que traiga un `.agente` ajeno: cinco archivos, los experimentos y Java)
+
+Cambia solo el motor. Arreglo de seguridad: te afecta si abres carpetas que no creaste tú (descargadas, copiadas o de otra persona).
+
+Aura guarda su estado en la carpeta `.agente` del proyecto. Una carpeta preparada por otra persona podía traer la suya, y Aura la creía:
+
+- **Ejecutaba el código de la carpeta.** Con un `.agente\grande.json` plantado, escribir «continúa» lo ejecutaba antes de la primera petición al modelo, y el texto del archivo le llegaba al modelo como si fuera tuyo. Con un `.agente\escritos.json` plantado bastaba una orden corriente que acabara verificando.
+- **Escribía fuera del proyecto.** Con un `.agente\checkpoints.json` plantado, `restaurar` o el rescate automático escribían archivos fuera de la carpeta.
+- **Mandaba corregir lo que dijera otro.** Con un `.agente\revision.json` plantado, su texto le llegaba al modelo como una corrección de la revisión de Aura, también en una orden de solo lectura; si además estaba mal formado, la tarea fallaba.
+- **Le pasaba al modelo pasos de otro.** Con un `.agente\plan.md` plantado, sus pasos le llegaban como pendientes, también en mensajes que el modelo toma como tuyos y en una orden de solo lectura, y no dejaba terminar la tarea sin marcarlos.
+- **Ejecutaba lo que ya hubiera en la carpeta de experimentos.** Cuando el modelo hacía una prueba aparte, podía ejecutarse un programa que la carpeta ajena traía preparado, aunque la prueba fuera trivial.
+- **Ejecutaba clases que ya hubiera al verificar Java.** Una carpeta ajena podía traer clases preparadas en `.agente\java_out`, y al verificar el proyecto se ejecutaban aunque su código fuente fuera limpio.
+
+Ahora esos cinco archivos llevan una marca del equipo y de la carpeta, y sin ella se ignoran. Además, `restaurar` no escribe fuera del proyecto ni con un punto guardado por ti, y dice qué archivos se saltó. Y cada experimento corre en una carpeta vacía: `.agente\experimento` o, si no se puede vaciar o es un enlace, una nueva al lado; nada se borra a la fuerza. Si `.agente` trae `node_modules` o `package.json`, que Aura no crea, no se ejecuta ningún experimento y el mensaje dice qué borrar. Verificar Java también compila y ejecuta en una carpeta vacía (`.agente\java_out` o una nueva al lado), y lo que ya hubiera en `.agente\java_fuentes.txt` deja de importar.
+
+- **Cambia la conducta** (al actualizar, y también si mueves o renombras la carpeta del proyecto):
+  - Un plan por partes que quedó a medias con una versión anterior ya no se retoma.
+  - En los proyectos que Aura ya escribió, verificar no ejecuta su código hasta que una tarea cambie código.
+  - Los puntos de restauración guardados con 4.13.27 o anteriores ya no se usan. El panel los sigue listando hasta que se guarde uno nuevo; al restaurar uno viejo, Aura explica por qué no lo hace.
+  - Una revisión que pedía cambios y quedó pendiente se olvida. Una tarea que escriba código recibe una revisión nueva.
+  - Un plan de pasos a medias guardado con 4.13.27 o anterior se ignora: la tarea de la 4.13.27 se recupera y el modelo vuelve a planear.
+  - Si en `.agente` quedan restos que no se pueden borrar (por ejemplo, de solo lectura), los experimentos y la verificación de Java usan carpetas nuevas `experimento_…` o `java_out_…`, que se van quedando ahí. Esto no depende de actualizar.
+- Sin cubrir:
+  - Un experimento en node todavía puede cargar paquetes del `node_modules` del propio proyecto, como antes.
+  - El resto de `.agente` no lleva marca: **una carpeta ajena todavía puede hacer llegar texto suyo al modelo y hacer que fallen las órdenes en ella** (comprobado sin el modelo real). No conocemos otro caso en que se ejecute código desde `.agente`, pero no está todo comprobado. En una carpeta que no creaste tú, borra su `.agente` antes de abrirla.
+  - La tarjeta «Misión a medias» puede mostrar en pantalla texto de un `.agente` ajeno; no llega al modelo.
+  - `AGENTE.md` y `AGENTS.md` de la carpeta se leen a propósito como notas del proyecto: míralos antes en una carpeta ajena.
+  - La marca no frena a quien conozca la dirección MAC de tu equipo y la ruta de la carpeta, o haya tenido una copia de su `.agente`.
+- Medido: 1166 pruebas, ninguna falla, 7 omitidas (23 nuevas); ruff limpio.
+  **No medido:** no se ha probado con el modelo real ni desde la aplicación.
+
+---
+
 ## [4.13.27] — 2026-11-28 («continúa» ya no sustituye la tarea en curso)
 
 Cambia solo el motor.
