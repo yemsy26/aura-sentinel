@@ -31,6 +31,12 @@ BANDERAS = {"status": (SIN_SUBMODULOS,), "diff": (*SIN_DRIVERS, SIN_SUBMODULOS),
             "diff-files": (SIN_SUBMODULOS,), "blame": ("--no-textconv",), "annotate": ("--no-textconv",)}
 # describe no admite --ignore-submodules: con estas opciones (o abreviadas) mira dentro de cada submódulo (m4212).
 DESCRIBE_ENTRA = re.compile(r"(?<!\S)--(di|b)[a-z]*(?![^\s=])")
+# Pedir que entre en un submódulo ejecuta lo de su configuración, y lo que pide la orden gana a nuestras banderas (m4215):
+# --submodule=diff, o --ignore-submodules=none|untracked (status lo admite abreviado hasta --ignore-= y --no-ignore-).
+CON_SUBMODULOS = frozenset({"status", "diff", "log", "show", "whatchanged", "reflog", "range-diff", "diff-tree",
+                            "diff-index", "diff-files"})
+SUBMODULOS_ENTRA = re.compile(r"(?<!\S)(--submodule=diff(?!\S)|--ignore-(s(u[a-z]*)?)?=(?!(all|dirty)(?!\S))|"
+                              r"--no-ignore-(s(u[a-z]*)?)?(?![^\s=]))")
 
 
 # Escribir sí ejecuta lo del repositorio. El modo grande confirma solo: si un commit fuera a ejecutar algo suyo, no los hace
@@ -127,6 +133,13 @@ def preparar(resto: list[str] | str, env: dict, correr):
         orden, consulta = resto[0], list(CONSULTA)
     if orden not in LECTURAS:
         return resto, env, None
+    argumentos = resto[fin:] if isinstance(resto, str) else " ".join(resto[1:])
+    sin_comillas = argumentos.replace('"', "")
+    if orden in CON_SUBMODULOS and SUBMODULOS_ENTRA.search(sin_comillas):
+        return resto, env, subprocess.CompletedProcess(consulta, 128, b"", "fatal: entrar así en un submódulo puede ejecutar "
+                                                       "programas que trae él; Aura no lo hace. Quita --submodule=diff y "
+                                                       "--ignore-submodules; para ver sus cambios usa git -C <carpeta del "
+                                                       "submódulo> status o diff.".encode())
     env = con_config(dict(env, **SIN_RED), APAGADO)
     r = correr(consulta, env)
     if r.returncode not in (0, 1):  # 1: no hay ninguno
@@ -137,8 +150,7 @@ def preparar(resto: list[str] | str, env: dict, correr):
         return resto, env, subprocess.CompletedProcess(consulta, 128, b"", "fatal: la configuración del repositorio no es "
                                                        "UTF-8; Aura no lo lee".encode())
     env = con_config(env, pares)
-    argumentos = resto[fin:] if isinstance(resto, str) else " ".join(resto[1:])
-    if orden == "describe" and DESCRIBE_ENTRA.search(argumentos.replace('"', "")):
+    if orden == "describe" and DESCRIBE_ENTRA.search(sin_comillas):
         listar = ["ls-files", "-s", "-z", "--", ":/"]
         r = correr(resto[:inicio] + subprocess.list2cmdline(listar) if isinstance(resto, str) else listar, env)
         if r.returncode:
@@ -149,8 +161,11 @@ def preparar(resto: list[str] | str, env: dict, correr):
                                                            "hace. Usa describe sin esa opción y mira los cambios con status."
                                                            .encode())
     banderas = BANDERAS.get(orden, ())
+    # justo antes de la orden, detrás de los -c que traiga: gana el último (diff.submodule=diff entraría en el submódulo)
+    corto = ("-c", "diff.submodule=short")
     if isinstance(resto, str):
-        resto = " ".join(x for x in (resto[:fin], *banderas, resto[fin:].strip()) if x)
+        partes = (resto[:inicio].strip(), *corto, resto[inicio:fin], *banderas, resto[fin:].strip())
+        resto = " ".join(x for x in partes if x)
     else:
-        resto = [orden, *banderas, *resto[1:]]
+        resto = [*corto, orden, *banderas, *resto[1:]]
     return resto, env, None

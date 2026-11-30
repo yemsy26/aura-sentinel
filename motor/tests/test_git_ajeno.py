@@ -82,6 +82,7 @@ class TestGitAjeno(unittest.TestCase):
 
     def test_las_lecturas_no_ejecutan_nada(self):
         self.poner_trampas()
+        os.utime(self.dir / "a.txt", (1_600_000_000, 1_600_000_000))  # si no, status no siempre relee y el filtro no corre
         self.git("status")
         self.git("log", "-1", "-p", "--ext-diff")
         self.assertEqual({"monitor", "filtro", "hook", "gpg", "externo"} - set(self.marcas()), set())  # están vivas
@@ -194,6 +195,61 @@ class TestGitAjeno(unittest.TestCase):
             with self.subTest(**orden):
                 (mod / "c.txt").write_text("1\n")
                 self.h.git(**orden)
+                self.assertEqual(self.marcas(), [])
+
+    def submodulo_con_cambios(self) -> Path:
+        """Con un commit nuevo preparado arriba (hay diferencias que pintar) y trampas en su configuración."""
+        mod = self.submodulo()
+        (mod / "c.txt").write_text("2\n")
+        self.git("commit", "-qam", "c2", cwd=mod)
+        self.git("add", "mod")
+        for clave, valor in (("filter.x.clean", self.trampa("filtro") + "; cat"),
+                             ("diff.external", f'sh -c "{self.trampa("externo")}"')):
+            self.git("config", clave, valor, cwd=mod)
+        (mod / "c.txt").write_text("3\n")
+        self.marcas()
+        return mod
+
+    def test_no_se_entra_en_los_submodulos_aunque_la_orden_lo_pida(self):
+        mod = self.submodulo_con_cambios()
+        self.git("diff", "--submodule=diff", "--cached")
+        self.git("status", "--ignore-submodules=none")
+        self.assertEqual(self.marcas(), ["externo", "filtro"])  # vivos
+        (self.base / "incluido").write_text("[diff]\n\tsubmodule = diff\n")
+        rechazadas = ("diff --submodule=diff --cached", "log -p --submodule=diff", "show --submodule=diff HEAD",
+                      "diff-tree -p --submodule=diff HEAD~1 HEAD", "diff-index -p --submodule=diff --cached HEAD",
+                      "reflog -p --submodule=diff", 'diff --sub""module=diff --cached', "-C . log -p --submodule=diff",
+                      "status --ignore-submodules=none", "status --ignore-submodules=untracked", "status --ignore-=none",
+                      "status --no-ignore-submodules", "status --no-ignore-", 'status "--ignore-s=none"',
+                      "diff --ignore-submodules=none", "diff-index --ignore-submodules=none HEAD",
+                      "diff-files --ignore-submodules=untracked")
+        neutralizadas = ("-c diff.submodule=diff diff --cached", "-c Diff.Submodule=diff log -p",
+                         f"-c include.path={(self.base / 'incluido').as_posix()} show HEAD")
+        for comando in (*rechazadas, *neutralizadas):
+            with self.subTest(comando):
+                (mod / "c.txt").write_text("3\n")
+                salida = self.h.git(accion="otro", comando=comando)
+                self.assertEqual(self.marcas(), [])
+                if comando in rechazadas:
+                    self.assertIn("git -C <carpeta del submódulo>", salida)
+                else:
+                    self.assertIn("Subproject commit", salida)
+        (mod / "c.txt").write_text("3\n")
+        self.assertIn("c.txt", self.h.git(accion="otro", comando="-C mod status"))  # la alternativa que se le dice
+        self.assertEqual(self.marcas(), [])
+
+    def test_las_opciones_parecidas_no_se_rechazan(self):
+        self.submodulo_con_cambios()
+        for comando in ("diff --submodule --cached", "diff --submodule=log --cached", "status --ignore-submodules",
+                        "status --ignore-submodules=all", "diff --ignore-submodules=dirty", "status --ignored",
+                        "status --ignored=matching", "diff --ignore-space-change", "diff --ignore-all-space --cached",
+                        "diff --ignore-matching-lines=x", "log --grep=--submodule=diff", "log -S--submodule=diff",
+                        "-c diff.submodule=diff status", "grep -e --submodule=diff"):
+            with self.subTest(comando):
+                salida = self.h.git(accion="otro", comando=comando)
+                self.assertNotIn("Aura no lo hace", salida)
+                if not comando.startswith("grep"):  # sin coincidencias, grep sale con 1
+                    self.assertNotIn("exit=", salida)
                 self.assertEqual(self.marcas(), [])
 
     def test_el_hook_de_configuracion_del_usuario_salta_al_confirmar_y_no_al_leer(self):
