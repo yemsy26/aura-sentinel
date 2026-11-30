@@ -212,7 +212,7 @@ describe('Aura Sentinel', () => {
     await screen.findByText('index.html');
     fireEvent.click(screen.getByRole('button', { name: 'Configuración' }));
     const seccion = await screen.findByRole('region', { name: 'Motores complementarios' });
-    expect(seccion.textContent).toContain('Sat-hibrido-rust');
+    expect(await within(seccion).findByText('Sat-hibrido-rust')).toBeTruthy(); // la lista llega después que la sección
     expect(seccion.textContent).toContain('Usa Chronos-VFS');
     fireEvent.click(screen.getByRole('button', { name: 'Activar' }));
     await waitFor(() => expect(called('activate_addon')).toEqual([{ id: 'sat-hibrido' }]));
