@@ -5,6 +5,24 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.32] — 2026-11-30 (un `.bat` que lanza pytest sin instalarlo ya se marca; los `.bat` nuevos no piden dos teclas)
+
+Cambia solo el motor. Los dos arreglos salieron de una tanda de 12 misiones hecha con la 4.13.31.
+
+- **`verificar` da error si un `.bat` lanza pytest en un `.venv` donde nadie lo instala.** Un `test.bat` creaba su `.venv`, instalaba solo `requirements.txt` (sin pytest) y lanzaba `python -m pytest`: al abrirlo salía «No module named pytest», aunque el agente había pasado las pruebas con el pytest del sistema y `verificar` daba 0 errores. El error pide añadir pytest a `requirements.txt`.
+- **`crear_bat` ya no numera como pasos el «@echo off» ni el «pause» final que pone el modelo.** Antes, al abrir el `.bat` con doble clic, había que pulsar una tecla dos veces.
+- **Cambia la conducta:**
+  - Un proyecto que antes pasaba `verificar` puede dar ahora este error, también si tienes pytest instalado a mano en su `.venv`: con un `.venv` nuevo, o en otra PC, fallaría.
+  - Un `pause` entre dos órdenes se queda como estaba.
+- Sin cubrir:
+  - Solo se mira pytest, y solo en `.bat` con entorno virtual. Otro paquete sin declarar, o pytest sin `.venv`, no se marca.
+  - No se juzga si pytest puede venir de `pyproject.toml`, `uv`, Poetry o el Python del sistema.
+  - Los `.bat` ya creados no cambian: para arreglarlos, pide a Aura que los vuelva a crear.
+- Medido: 1258 pruebas del motor sin fallos (6 omitidas, 21 nuevas); ruff limpio. Arreglada de paso una prueba de la interfaz que fallaba a veces (18 de 30 intentos antes, 0 de 30 después).
+  **No medido:** no se ha comprobado que el modelo real corrija el proyecto al recibir el error, ni se ha probado desde la aplicación.
+
+---
+
 ## [4.13.31] — 2026-11-30 (leer un repositorio ajeno ya no entra en sus submódulos aunque la orden lo pida)
 
 Cambia solo el motor. Seguridad: te afecta si abres carpetas o repositorios que no creaste tú y que tienen submódulos. Era uno de los límites conocidos de la 4.13.30.
