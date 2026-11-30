@@ -1829,6 +1829,77 @@ def manifiesto_bat(raiz: Path, b: Path, inf: Informe, lineas: list[str] | None =
         inf.errores.append(f"{relativa(b, raiz)}:{n} " + mensaje_manifiesto(orden, manifiesto, cerca))
 
 
+# Un test.bat creaba .venv, instalaba solo requirements.txt y lanzaba «python -m pytest»: con doble clic, «No module named
+# pytest» (m4216 tienda_roles). El agente lo probó con el pytest del sistema y verificar daba 0 errores.
+USA_VENV = re.compile(r"(?i)-m\s+venv\b|venv[\\/]Scripts[\\/]")
+LANZA_PYTEST = re.compile(r'(?i)-m\s+pytest\b|^(?:call\s+)?"?(?:[^"\s&|]*[\\/])?pytest(?:\.exe)?"?(?:\s|$)')
+PIP_DE_BAT = re.compile(r'(?i)\bpip3?(?:\.exe)?"?\s+install\b')
+PAQUETE_PYTEST = re.compile(r"(?i)pytest(?![a-z0-9])")  # un plugin pytest-* trae pytest
+# Lo que instala otro archivo (pyproject, uv, poetry) o el Python del sistema: no se sabe si pytest viene, no se juzga.
+PYTEST_NO_SE_SABE = re.compile(r'(?i)--system-site-packages|\b(?:uv\s+(?:sync|run|add)|poetry)\b'
+                               r'|\binstall\b.*?\s(?:-e\b|--editable\b|"?\.(?:[\[\\/"\s)]|$))')
+
+
+def _ordenes_que_corren(bat: Path) -> list[tuple[int, str]]:
+    return [(n, o.strip().lstrip("@(").strip())
+            for n, l in enumerate(bat.read_text(encoding="utf-8", errors="replace").splitlines(), 1)
+            if not re.match(r"(?i)\s*(?:rem\b|::|@?echo\b)", l) for o in ordenes_bat(l.strip())[::2]]
+
+
+def _requisitos_traen_pytest(archivo: Path, vistos: set[Path]) -> bool | None:
+    """¿Trae pytest este requirements (o los que incluye con -r)? None si no se puede saber."""
+    if archivo in vistos:
+        return False
+    vistos.add(archivo)
+    datos = archivo.read_bytes()
+    texto = datos.decode("utf-16" if datos[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
+    for linea in (x.split("#")[0].strip() for x in texto.splitlines()):
+        if PAQUETE_PYTEST.match(linea):
+            return True
+        if (m := re.match(r"(?:-r|--requirement)[\s=]*(\S+)", linea)):
+            otro = archivo.parent / m[1]
+            if not otro.is_file() or (traido := _requisitos_traen_pytest(otro, vistos)) is None:
+                return None
+            if traido:
+                return True
+        elif re.match(r"-e\b|--editable\b|\.", linea):
+            return None
+    return False
+
+
+def pytest_sin_instalar(bat: Path) -> int | None:
+    """La línea del .bat que lanza pytest dentro de un entorno virtual en el que nadie lo instala; None si no hay (o no se sabe)."""
+    ordenes = _ordenes_que_corren(bat)
+    lanza = next((n for n, o in ordenes if LANZA_PYTEST.search(o)), None)
+    if lanza is None or not any(USA_VENV.search(o) for _, o in ordenes):
+        return None
+    todas = [o for b in {bat, *bat.parent.glob("*.bat"), *bat.parent.glob("*.cmd")} for _, o in _ordenes_que_corren(b)]
+    if not any(re.search(r"(?i)-m\s+venv\b|\buv\s+venv\b", o) for o in todas) or any(map(PYTEST_NO_SE_SABE.search, todas)):
+        return None
+    carpetas, archivos_r = [bat.parent], ["requirements.txt"]
+    for o in todas:
+        if (m := re.match(r'(?i)(?:cd|chdir|pushd)\s+(?:/d\s+)?"?([^"<>]+?)"?\s*$', o)) and (destino := m[1].replace("%~dp0", "")):
+            if "%" in destino:
+                return None
+            carpetas.append(bat.parent / destino)
+        if not (pip := PIP_DE_BAT.search(o)):
+            continue
+        piezas = [t.strip('"\')') for t in re.findall(r'"[^"]*"|\S+', o[pip.end():])]
+        for i, pieza in enumerate(piezas):
+            if PAQUETE_PYTEST.match(pieza):
+                return None
+            if (m := re.match(r"(?:-r|--requirement)=?(.*)", pieza)):
+                archivos_r.append(m[1] or "".join(piezas[i + 1:i + 2]))
+    for nombre in dict.fromkeys(archivos_r):
+        hallados = [c / nombre for c in carpetas if (c / nombre).is_file()]
+        # requirements.txt puede no existir (crear_bat lo instala con «if exist»); otro archivo que falta no deja saberlo.
+        if "%" in nombre or (not hallados and nombre.lower() != "requirements.txt"):
+            return None
+        if any(_requisitos_traen_pytest(h, set()) is not False for h in hallados):
+            return None
+    return lanza
+
+
 def bats(raiz: Path, lista: list[Path], inf: Informe) -> None:
     escucha = puertos_escucha(raiz) if lista else set()
     for b in lista:
@@ -1897,6 +1968,10 @@ def bats(raiz: Path, lista: list[Path], inf: Informe) -> None:
                                   "deja un archivo con la salida de pip y el paquete se instala sin esa versión. Ponlo entre comillas dobles "
                                   f"(pip install \"{t}\") o déjalo en requirements.txt.")
                 break
+        if (n := pytest_sin_instalar(b)):
+            inf.errores.append(f"{rel}:{n} lanza pytest dentro del entorno virtual, pero nada lo instala (ni requirements.txt "
+                               "ni un pip install del .bat): con un entorno virtual nuevo (primer doble clic, u otra PC) "
+                               "saldrá «No module named pytest», aunque en tus pruebas funcione. Añade pytest a requirements.txt.")
         borra_datos_bat(b, lineas, raiz, inf)
 
 
