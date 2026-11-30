@@ -1188,13 +1188,14 @@ class Herramientas:
             return False
         return not dentro and self._git("init")[0] == 0
 
-    def _anotar_git(self, accion: str, comando: str, mensaje: str, codigo: int, salida: str) -> None:
+    def _anotar_git(self, accion: str, comando: str, mensaje: str, nombre: str, codigo: int, salida: str) -> None:
         """Lo que se hizo con la herramienta git entra en los comandos que ve el revisor: en m4189 revisar pedía «pruebas» de un
         merge que sí se había hecho (4, 3 y 4 terminar rechazados) porque solo ejecutar y experimentar anotaban evidencia.
-        diff no (es largo y no prueba nada); de estado y log, solo la última."""
+        diff no (es largo y no prueba nada); de estado y de cada historial pedido, solo la última."""
         if accion == "diff":
             return
-        etiqueta = {"commit": f"git commit «{mensaje.strip()[:60]}»", "otro": f"git {comando}"[:120]}.get(accion, f"git {accion}")
+        etiqueta = {"commit": f"git commit «{mensaje.strip()[:60]}»", "otro": f"git {comando}"[:120],
+                    "log": f"git log {str(nombre or '')[:60]}".rstrip()}.get(accion, f"git {accion}")
         if accion in ("estado", "log"):
             self.evidencia[:] = [e for e in self.evidencia if not e.startswith(etiqueta + " ->")]
         self._anotar(etiqueta, f"exit={codigo}", "\n".join(salida.splitlines()[:3]))
@@ -1265,7 +1266,12 @@ class Herramientas:
                 salida = "\n".join(x for x in (salida, nuevos and "Archivos nuevos sin seguimiento:\n" + nuevos) if x)
                 salida = salida or "Sin cambios respecto al último commit."
         elif accion == "log":
-            codigo, salida = self._git("log", "--oneline", "--decorate", "-n", "15", *(rutas if ruta else []))
+            nombre = str(nombre or "").strip()
+            if nombre and not re.fullmatch(r"\w[\w./~^-]*", nombre):  # nunca una opción: --output=x escribe un archivo
+                return ("En 'nombre' va una rama, etiqueta o commit (sin espacios ni opciones). Para opciones usa "
+                        "accion='otro', comando='log ...'.")
+            filtro = rutas if ruta else ["--"] if nombre else []  # con «--», nombre es una revisión y no un archivo
+            codigo, salida = self._git("log", "--oneline", "--decorate", "-n", "15", *([nombre] if nombre else []), *filtro)
         elif accion == "commit":
             if not mensaje.strip():
                 return "Indica 'mensaje' para el commit (una frase: qué cambia y por qué)."
@@ -1303,7 +1309,7 @@ class Herramientas:
                 salida += nota
         else:
             return "accion debe ser: estado, diff, log, commit, rama u otro."
-        self._anotar_git(accion, comando, mensaje, codigo, salida)
+        self._anotar_git(accion, comando, mensaje, nombre, codigo, salida)
         if re.search(r"CONFLICT \(|Automatic merge failed", salida):
             salida += self._pista_conflicto()
         if "not a git repository" in salida:
