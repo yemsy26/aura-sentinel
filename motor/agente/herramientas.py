@@ -99,6 +99,18 @@ def texto_bat(texto: str) -> str:
     return re.sub(r'(\^.|"[^"]*"?)|[&|<>]', lambda m: m[1] or "^" + m[0], texto)
 
 
+def sin_repetir_plantilla(ordenes: list[str]) -> list[str]:
+    """Quita el «@echo off» y el «pause» final que pone el modelo: la plantilla de crear_bat ya los lleva y, numerados como
+    pasos, con doble clic había que pulsar una tecla dos veces (m4216 node_palabras). Un pause entre órdenes se queda."""
+    quedan, hay_orden_detras = [], False
+    for c in reversed(ordenes):
+        if re.fullmatch(r"(?i)@?echo\s+off", c) or not hay_orden_detras and re.fullmatch(r"(?i)@?pause(\s*>\s*nul)?", c):
+            continue
+        hay_orden_detras = hay_orden_detras or not re.match(r"(?i)(echo|rem|cls|title)\b", c)
+        quedan.append(c)
+    return quedan[::-1]
+
+
 def _es_orden_bat(resto: str, raiz: Path) -> bool:
     m = re.match(r'\s*[@(]*\s*("[^"]*"?|[^\s&|<>()=,;]+)', resto)
     p = m[1].strip('"').lower() if m else ""
@@ -1130,7 +1142,7 @@ class Herramientas:
                        'call ".venv\\Scripts\\activate.bat"', 'set "PY=python"',
                        "if exist requirements.txt (",
                        "  python -m pip install -q -r requirements.txt || (set \"RC=1\" & goto :error)", ")"]
-        reales = [c.strip() for c in comandos if c.strip()]
+        reales = sin_repetir_plantilla([c.strip() for c in comandos if c.strip()])
         total = sum(1 for c in reales if not re.match(r"(echo|rem|cls|title)\b", c, re.IGNORECASE))
         i = 0
         for c in reales:
