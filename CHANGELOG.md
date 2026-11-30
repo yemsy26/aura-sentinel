@@ -5,6 +5,31 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.29] — 2026-11-29 (varios archivos de `.agente` que no se pueden escribir ya no hacen fallar las órdenes)
+
+Cambia solo el motor. Sigue con lo que haya en la carpeta `.agente` del proyecto: te afecta si abres carpetas que no creaste tú, o si algún archivo de `.agente` es de solo lectura.
+
+- **Dos archivos más de un `.agente` ajeno ya no se creen.** Un `mapa.json` plantado metía texto ajeno en la herramienta `mapa` y ocultaba los símbolos reales. Un `sin_usar.json` plantado hacía contar como de la tarea código de terceros sin usar y podía ocultar errores en «continúa». Los dos llevan ahora la marca del equipo y de la carpeta.
+- **Varios archivos de estado que no se pueden escribir ya no hacen fallar las órdenes.** Pasaba si en su sitio había una carpeta y, en varios, si era de solo lectura: las órdenes acababan en «Error interno: PermissionError», a veces con el código ya escrito, y en algunos casos fallaban también todas las siguientes. Ahora Aura sigue y avisa de lo que no puede guardar.
+  - `plan.md`: no había plan, la carpeta se renombraba sobre `plan_anterior.md` y, de solo lectura con un paso pendiente, bloqueaba `terminar` en todas las órdenes siguientes. Ahora el plan va en memoria y la carpeta no se toca.
+  - `plan_anterior.md`: tras una orden con plan fallaban todas las siguientes. Ahora `plan.md` se borra.
+  - `revision.json`: fallaba la orden de código y se apuntaba una «MANIPULACIÓN» que no había ocurrido.
+  - `resumen.md`: la tarea acababa sin mostrar el resumen.
+  - `checkpoints.json`, `registro.log` y `escritos.json` (este, como carpeta): fallaban las órdenes.
+  - `sesion_navegador.json` como carpeta o mal formado ya no rompe órdenes ni capturas.
+- **Cambia la conducta:**
+  - La caché de la herramienta `mapa` se rehace una vez.
+  - Una tarea que quedó a medias con una versión anterior pierde su lista de piezas sin conectar, una vez.
+  - Cuando un archivo no se puede escribir, lo que iría en él se pierde al cerrar Aura: puntos de restauración, plan, petición del revisor, registro y la lista de lo que Aura escribió (su código no se ejecuta al verificar hasta que una tarea lo cambie). El plan en memoria no sale en el IDE y, con `checkpoints.json` como carpeta, el panel de puntos sale vacío.
+- Sin cubrir:
+  - Las cookies de `sesion_navegador.json` no llevan marca y se cargan al escribir «continúa».
+  - El modo grande, si `grande.json` o `grande_anterior.json` no se pueden escribir (visto en el código, sin probar).
+  - `metricas.jsonl` y otros archivos de `.agente` no están probados.
+- Medido: 1226 pruebas pasan, 7 omitidas (60 nuevas); ruff limpio.
+  **No medido:** no se ha probado con el modelo real ni desde la aplicación.
+
+---
+
 ## [4.13.28] — 2026-11-29 (lo que traiga un `.agente` ajeno: cinco archivos, los experimentos y Java)
 
 Cambia solo el motor. Arreglo de seguridad: te afecta si abres carpetas que no creaste tú (descargadas, copiadas o de otra persona).
