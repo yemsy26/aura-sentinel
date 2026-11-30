@@ -5,6 +5,21 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.31] — 2026-11-30 (leer un repositorio ajeno ya no entra en sus submódulos aunque la orden lo pida)
+
+Cambia solo el motor. Seguridad: te afecta si abres carpetas o repositorios que no creaste tú y que tienen submódulos. Era uno de los límites conocidos de la 4.13.30.
+
+- **Leer no entra en los submódulos aunque la orden lo pida.** Con la herramienta `git` del agente, una lectura con `--submodule=diff`, `--ignore-submodules=none` o `untracked`, o `--no-ignore-submodules` (en `status` también abreviadas) podía ejecutar programas que trae la configuración de un submódulo (su filtro o su diff externo). Lo mismo pasaba con `diff.submodule=diff` puesto con `-c` o con `include.path`.
+- **Cambia la conducta:**
+  - Esas opciones se rechazan en las órdenes de lectura, aunque el repositorio no tenga submódulos. Para ver los cambios de uno: `git -C <carpeta del submódulo> status` (o `diff`).
+  - `diff.submodule=diff` se anula: las diferencias de submódulos salen en el formato corto.
+- Sin cubrir:
+  - git lanzado con `ejecutar` o desde la terminal, las órdenes que no son de lectura (commit, stash, `submodule` y demás) y los alias.
+- Medido: antes del arreglo, las órdenes de prueba ejecutaban programas del submódulo con git 2.47.0 y 2.56.1; después, ninguna. 1237 pruebas pasan, 7 omitidas (2 nuevas); ruff limpio. Arreglada de paso una prueba que fallaba a veces.
+  **No medido:** no se ha probado con el modelo real ni desde la aplicación.
+
+---
+
 ## [4.13.30] — 2026-11-30 (un `grande.json` que no se puede escribir ya no hace fallar el modo grande)
 
 Cambia solo el motor. Era el límite conocido de la 4.13.29: te afecta si en la carpeta `.agente` del proyecto alguno de estos archivos es de solo lectura o en su sitio hay una carpeta.
