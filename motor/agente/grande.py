@@ -9,6 +9,7 @@ pierda el hilo.
 3. Verificación final estricta (idiomas completos) y, si queda algo, una parte de cierre.
 Los mandatos normales no pasan por aquí.
 """
+import contextlib
 import hashlib
 import json
 import re
@@ -63,24 +64,62 @@ def archivo_estado(dir_agente: Path) -> Path:
     return dir_agente / "grande.json"
 
 
+# Lo que no se pudo escribir, mientras el motor siga abierto: {carpeta .agente: json, o None si lo del disco ya no vale}.
+_sin_guardar: dict[Path, str | None] = {}
+_avisado: set[Path] = set()  # ya se dijo que grande.json no se puede escribir; vuelve a decirse si falla tras escribir bien
+
+
 def cargar(dir_agente: Path) -> dict | None:
     """Lo guardado aquí por este equipo, o None: un plan traído en una carpeta ajena hacía ejecutar su código (m4214)."""
     try:
-        estado = json.loads(archivo_estado(dir_agente).read_text(encoding="utf-8"))
+        estado = json.loads(_sin_guardar[dir_agente] if dir_agente in _sin_guardar
+                            else archivo_estado(dir_agente).read_text(encoding="utf-8"))
         return estado if estado.pop("sello") == en_curso.sello(dir_agente) else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
-def guardar(dir_agente: Path, estado: dict) -> None:
-    dir_agente.mkdir(exist_ok=True)
+def guardar(dir_agente: Path, estado: dict, avisar=None) -> bool:
+    """False si no se puede escribir (una carpeta con ese nombre, o solo lectura): vale lo de memoria y se avisa una vez."""
+    texto = json.dumps({**estado, "sello": en_curso.sello(dir_agente)}, ensure_ascii=False, indent=1)
     tmp = archivo_estado(dir_agente).with_suffix(".tmp")
-    datos = {**estado, "sello": en_curso.sello(dir_agente)}
-    tmp.write_text(json.dumps(datos, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(archivo_estado(dir_agente))
+    try:
+        dir_agente.mkdir(exist_ok=True)
+        tmp.write_text(texto, encoding="utf-8")
+        tmp.replace(archivo_estado(dir_agente))
+    except OSError as e:
+        with contextlib.suppress(OSError):  # una carpeta con ese nombre no se borra
+            tmp.unlink()
+        if dir_agente not in _avisado and avisar:
+            avisar(f"No puedo escribir .agente/grande.json ({type(e).__name__}): sigo, pero el modo grande no queda "
+                   "guardado y no se podrá reanudar si cierras Aura.")
+            _avisado.add(dir_agente)
+        _sin_guardar[dir_agente] = texto
+        return False
+    _sin_guardar.pop(dir_agente, None)
+    _avisado.discard(dir_agente)
+    return True
 
 
-def modo(texto: str, repo_grande: bool, dir_agente: Path, archivar_partes=None) -> str:
+def _archivar(dir_agente: Path, avisar=None) -> None:
+    """grande.json pasa a grande_anterior.json antes de un plan nuevo. Una carpeta llamada grande.json no se mueve."""
+    _sin_guardar.pop(dir_agente, None)
+    previo = archivo_estado(dir_agente)
+    if not previo.is_file():
+        return
+    try:
+        previo.replace(dir_agente / "grande_anterior.json")
+    except OSError as e:
+        if avisar:
+            avisar(f"No puedo escribir .agente/grande_anterior.json ({type(e).__name__}): sigo, pero el modo grande "
+                   "anterior no se guarda.")
+        with contextlib.suppress(OSError):
+            previo.unlink()
+        if previo.is_file():  # ni movido ni borrado: lo que tiene dentro ya no manda
+            _sin_guardar[dir_agente] = None
+
+
+def modo(texto: str, repo_grande: bool, dir_agente: Path, archivar_partes=None, avisar=None) -> str:
     """'reanudar', 'nuevo' o '' (camino normal). Un mandato normal aparca el modo grande en curso."""
     estado = cargar(dir_agente)
     if estado and REANUDAR.match(texto):
@@ -92,7 +131,7 @@ def modo(texto: str, repo_grande: bool, dir_agente: Path, archivar_partes=None) 
         return "nuevo"
     if estado and estado.get("estado") in ("en_curso", "detenido"):
         estado["estado"] = "aparcado"
-        guardar(dir_agente, estado)
+        guardar(dir_agente, estado, avisar)
         plan = dir_agente / "plan.md"  # la lista de partes no debe frenar al mandato nuevo
         if archivar_partes:  # con el motor en marcha la lista puede estar solo en memoria (plan.md no se pudo escribir)
             archivar_partes()
@@ -134,6 +173,10 @@ def _impedimento(h) -> str:
         return ""
     nombres = ", ".join(hallado[:5]) + (f" y {len(hallado) - 5} más" if len(hallado) > 5 else "")
     return f"sin git: el repositorio trae programas propios que un commit ejecutaría ({nombres}); no hago commits"
+
+
+def _guardar(agente, estado: dict) -> bool:
+    return guardar(agente.h.dir_agente, estado, agente.h.avisar_cb)
 
 
 def _avisar_sin_commits(agente, estado: dict) -> None:
@@ -369,7 +412,7 @@ def _una_parte(agente, estado: dict, k: int) -> tuple[bool, str]:
     h.archivar_plan()  # el plan de la parte empieza limpio (el de otra parte no debe frenarla)
     if "sucios_antes" not in parte:
         parte["sucios_antes"] = _sucios(h) if estado.get("git") in ("repo", "init") else {}
-        guardar(h.dir_agente, estado)
+        _guardar(agente, estado)
     nuevos = {a for a in parte["archivos"] if not (h.raiz / a).exists()}
     agente.nuevo_contexto()
     agente.requisitos_parte = _requisitos_revision(estado, k)
@@ -412,9 +455,7 @@ def ejecutar(agente, texto: str, como: str) -> str:
     agente._log(f"USUARIO: {texto}")
     if como == "nuevo":
         tarea = re.sub(r"^\s*/grande\b", "", texto, flags=re.IGNORECASE).strip() or texto
-        previo = archivo_estado(h.dir_agente)
-        if previo.exists():
-            previo.replace(h.dir_agente / "grande_anterior.json")
+        _archivar(h.dir_agente, h.avisar_cb)
         en_curso.guardar(h.dir_agente, tarea, [], archivos_pedidos(tarea), "")  # también si se cancela al planificar
         agente._salida("aviso", "Modo grande: primero un plan por partes (contexto limpio, solo lectura).")
         t0, pasos0 = time.time(), agente.pasos_totales
@@ -423,7 +464,7 @@ def ejecutar(agente, texto: str, como: str) -> str:
             agente._salida("aviso", estado, "rojo")
             return estado
         estado["pasos_plan"], estado["segundos_plan"] = agente.pasos_totales - pasos0, round(time.time() - t0)
-        guardar(h.dir_agente, estado)
+        _guardar(agente, estado)
         agente._salida("aviso", f"Plan por partes:\n{listado(estado)}")
     else:
         estado = cargar(h.dir_agente)
@@ -432,7 +473,7 @@ def ejecutar(agente, texto: str, como: str) -> str:
                 if p["estado"] != "hecha":
                     p["intentos"] = 0
         estado["estado"] = "en_curso"
-        guardar(h.dir_agente, estado)
+        _guardar(agente, estado)
         agente._salida("aviso", f"Modo grande: reanudo.\n{listado(estado)}")
     try:
         return _partes(agente, estado)
@@ -453,7 +494,7 @@ def _partes(agente, estado: dict) -> str:
         inf = informe_proyecto(h.raiz, h.python_proyecto(), ejecutar=h.autoria.puede_ejecutar())
         previos = {normalizar(e) for e in inf.errores} if not isinstance(inf, str) else set()
         estado["errores_previos"] = sorted(previos | muertos_ahora(h.raiz))
-        guardar(h.dir_agente, estado)
+        _guardar(agente, estado)
     while True:
         k = next((i for i, p in enumerate(estado["partes"], 1) if p["estado"] != "hecha"), None)
         if k is None:
@@ -468,22 +509,24 @@ def _partes(agente, estado: dict) -> str:
                                                   f"verificación final:\n{errores[:1500]}", "prueba": "verificar",
                                      "estado": "pendiente", "intentos": 0, "pasos": 0, "segundos": 0, "resumen": "",
                                      "commit": "", "motivo": "", "cierre": True})
-            guardar(h.dir_agente, estado)
+            _guardar(agente, estado)
             continue
         parte = estado["partes"][k - 1]
         if parte["intentos"] >= INTENTOS:
             estado["estado"] = "detenido"
-            guardar(h.dir_agente, estado)
+            guardado = _guardar(agente, estado)
             _plan_global(h, estado)
             commits = "Las partes hechas tienen su commit; el" if estado["git"] in ("repo", "init") else "El"
+            donde = ("queda en .agente/grande.json" if guardado else
+                     "solo está en memoria (no pude escribir .agente/grande.json), así que no cierres Aura")
             texto = (f"Detenido: la parte {k}/{len(estado['partes'])} ({parte['titulo']}) no quedó terminada tras "
-                     f"{INTENTOS} intentos: {parte['motivo'][:600]}\n{commits} estado queda en .agente/grande.json. "
+                     f"{INTENTOS} intentos: {parte['motivo'][:600]}\n{commits} estado {donde}. "
                      "Escribe 'continúa' para reintentarla.")
             _seguir_conversacion(agente, estado, texto)
             agente._salida("aviso", texto, "rojo")
             return texto
         parte["intentos"] += 1
-        guardar(h.dir_agente, estado)
+        _guardar(agente, estado)
         ok, motivo = _una_parte(agente, estado, k)
         if ok:
             parte["estado"], parte["motivo"] = "hecha", ""
@@ -491,7 +534,7 @@ def _partes(agente, estado: dict) -> str:
                            (f" (commit {parte['commit']})" if parte["commit"] else ""))
         else:
             parte["motivo"] = " ".join(motivo.split())[:800]
-        guardar(h.dir_agente, estado)
+        _guardar(agente, estado)
 
 
 def _plan_global(h, estado: dict) -> None:
@@ -521,10 +564,10 @@ def _final(agente, estado: dict) -> str:
                       + (f" (commit {p['commit']})" if p["commit"] else ""))
     if estado["git"] not in ("repo", "init"):
         lineas.append(f"Sin commits ({estado['git'].removeprefix('sin git: ')}).")
-    lineas.append("Detalle en .agente/grande.json.")
-    resumen = "\n".join(lineas)
     estado["estado"] = "terminado"
-    guardar(h.dir_agente, estado)
+    if _guardar(agente, estado):
+        lineas.append("Detalle en .agente/grande.json.")
+    resumen = "\n".join(lineas)
     h.archivar_plan()
     agente._escribir_resumen(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{estado['tarea']}"
                              f"\n\n## Resultado\n{resumen}\n")

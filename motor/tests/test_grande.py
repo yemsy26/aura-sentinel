@@ -614,6 +614,7 @@ class TestFlujo(Temporal):
         r = a.tarea("/grande cambia algo en todos los módulos")
         self.assertTrue(r.startswith("Detenido: la parte 1/1 (Ventas)"), r)
         self.assertTrue(grande.INCOMPLETA.match(r))
+        self.assertIn("estado queda en .agente/grande.json", r)
         self.assertEqual(grande.cargar(a.h.dir_agente)["estado"], "detenido")
         self.assertIn("- [ ] 1. Parte: Ventas", a.h.archivo_plan.read_text(encoding="utf-8"))  # el IDE ofrece continuar
         self.assertIn("- [ ] 1. Parte: Ventas", a.h.plan_texto())  # y el motor lo reconoce como suyo
