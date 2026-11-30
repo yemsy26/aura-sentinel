@@ -5,6 +5,22 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.30] — 2026-11-30 (un `grande.json` que no se puede escribir ya no hace fallar el modo grande)
+
+Cambia solo el motor. Era el límite conocido de la 4.13.29: te afecta si en la carpeta `.agente` del proyecto alguno de estos archivos es de solo lectura o en su sitio hay una carpeta.
+
+- **El modo grande sigue aunque no pueda guardar su estado.** `grande.json`, su temporal `grande.tmp` o `grande_anterior.json` así podían hacer fallar `/grande`, «continúa» y las órdenes corrientes. Además, una carpeta llamada `grande.json` se movía a `grande_anterior.json`. Ahora Aura sigue, avisa de lo que no puede guardar y las carpetas no se tocan.
+- **Cambia la conducta:**
+  - Si `grande.json` no se puede escribir, el estado va en memoria: se avisa una vez, se reanuda con «continúa» mientras Aura siga abierta y se pierde al cerrarla. El resumen y el mensaje de «Detenido» ya no dicen que quedó guardado.
+  - Si `grande_anterior.json` no se puede escribir, el estado del modo grande anterior se descarta al empezar otro.
+- Sin cubrir:
+  - Las cookies de `sesion_navegador.json` no llevan marca y se cargan al escribir «continúa».
+  - `metricas.jsonl` y otros archivos de `.agente` no están probados.
+- Medido: 1235 pruebas pasan, 7 omitidas (9 nuevas); ruff limpio.
+  **No medido:** no se ha probado con el modelo real ni desde la aplicación.
+
+---
+
 ## [4.13.29] — 2026-11-29 (varios archivos de `.agente` que no se pueden escribir ya no hacen fallar las órdenes)
 
 Cambia solo el motor. Sigue con lo que haya en la carpeta `.agente` del proyecto: te afecta si abres carpetas que no creaste tú, o si algún archivo de `.agente` es de solo lectura.
