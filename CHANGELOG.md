@@ -5,6 +5,22 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.33] — 2026-12-01 (un resumen final con órdenes de ejemplo ya no se pierde; el historial de git respeta la rama pedida)
+
+Cambia solo el motor. Los dos fallos se vieron en misiones hechas con el modelo real.
+
+- **Un resumen final largo con órdenes de ejemplo ya no se pierde.** Una respuesta con bloques de código y más de 25 líneas en total se tomaba por código pegado en el chat y recibía «No pegues código en el chat»: en una misión, lo que quedó como respuesta fue «Entendido… ¿Qué necesitas que haga?». Ahora cuentan solo las líneas dentro de los bloques.
+- **La herramienta `git` del agente respeta la rama al ver el historial.** Con `accion="log"` ignoraba `nombre` y devolvía el historial de la rama actual. Ahora devuelve el de esa rama, etiqueta o commit; si no existe es un error, y nunca se admite como opción. La evidencia que ve el revisor dice de qué rama era.
+- **Cambia la conducta:** una respuesta con 25 líneas de código o menos ya no recibe ese empujón, aunque sea larga. Los demás empujones siguen.
+- Sin cubrir:
+  - El texto que se perdió no se había guardado: el arreglo no se ha probado con él.
+  - Un volcado de código seguido de «Entendido» (visto con Gemma) no cambia.
+  - Cerrar con texto sin llamar a `terminar` sigue pasando.
+- Medido: 1270 pruebas del motor sin fallos (6 omitidas, 12 nuevas); ruff limpio. De 163 respuestas finales guardadas, 39 cumplían la condición anterior y ninguna la nueva.
+  **No medido:** no se ha probado con el modelo real ni desde la aplicación.
+
+---
+
 ## [4.13.32] — 2026-11-30 (un `.bat` que lanza pytest sin instalarlo ya se marca; los `.bat` nuevos no piden dos teclas)
 
 Cambia solo el motor. Los dos arreglos salieron de una tanda de 12 misiones hecha con la 4.13.31.
