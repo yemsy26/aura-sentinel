@@ -349,7 +349,9 @@ class Agente:
             return None
         pendiente = "- [ ]" in self.h.plan_texto()
         pregunta = contenido.rstrip().endswith("?")
-        if contenido.count("```") >= 2 and contenido.count("\n") > 25 and m.empujones < 2:
+        # m4221: cuentan las líneas dentro de los bloques; un resumen largo con órdenes cortas se perdía
+        codigo = sum(b.count("\n") for b in contenido.split("```")[1::2])
+        if contenido.count("```") >= 2 and codigo > 25 and m.empujones < 2:
             m.empujones += 1  # conducta: pegar código en el chat en vez de escribir archivos
             self.ctx.mensajes.append({"role": "user", "content": (
                 "No pegues código en el chat: guárdalo con escribir (un archivo por llamada) y sigue el método.")})
