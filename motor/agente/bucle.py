@@ -242,8 +242,9 @@ class Agente:
                 if "context" in str(e).lower() and len(self.ctx.mensajes) > 3:
                     self._compactar(forzar=True)
                     continue
-                self._salida("aviso", f"Error del modelo: {e}", "rojo")
-                return f"Error del modelo: {e}"
+                msg = (self._peligro_borrados() if m.actuo else "") + f"Error del modelo: {e}"
+                self._salida("aviso", msg, "rojo")
+                return msg
 
             if not llamadas:
                 respuesta = self._sin_llamadas(contenido, r["finish_reason"], m)
@@ -263,8 +264,9 @@ class Agente:
                 hubo_error |= error
             if hubo_error and m.modo == "auto":
                 m.razonar = True  # pensar solo cuando hace falta (ahorra tokens)
+        rescate = self._rescatar()  # antes del aviso: puede devolver otra versión del código
         msg = (self._peligro_borrados() + f"Se alcanzó el máximo de {limite} pasos. Escribe 'continúa' para seguir."
-               + self._rescatar())
+               + rescate)
         self._salida("aviso", msg)
         return msg
 
@@ -431,7 +433,9 @@ class Agente:
             resultado += self._avisos_de_conducta(c["name"], args, clave, m)
             if m.repeticiones[clave] >= 5:
                 self.ctx.herramienta(c["id"], resultado)
-                msg = f"Detenido: el modelo repitió '{c['name']}' 5 veces sin avanzar." + self._rescatar()
+                rescate = self._rescatar()
+                msg = (self._peligro_borrados() + f"Detenido: el modelo repitió '{c['name']}' 5 veces sin avanzar."
+                       + rescate)
                 self._salida("aviso", msg, "rojo")
                 return msg, False
             resultado += self._avisos_de_ejecucion(c["name"], args, resultado, m)

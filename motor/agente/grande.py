@@ -29,7 +29,8 @@ from .verificacion import informe_proyecto, muertos_ahora
 
 # Respuesta de una tarea que no quedó terminada: el motor la anota como interrumpida, el modo grande da la parte por fallida
 # y el evento «fin» dice «incompleta». Delante puede ir el bloque [PELIGRO…] del motor, que acaba en «]» (m4223).
-INCOMPLETA = re.compile(r"(?:\[PELIGRO:[^\n]*\n(?:- [^\n]*\n)*- [^\n]*\]\n)?"
+AVISO_PELIGRO = r"\[PELIGRO:[^\n]*\n(?:- [^\n]*\n)*- [^\n]*\]\n"
+INCOMPLETA = re.compile(rf"(?:{AVISO_PELIGRO})?"
                         r"(Error del modelo|Detenido|Se alcanzó el máximo|\[AVISO: la tarea termina SIN)")
 
 EXPLICITO = re.compile(r"^\s*/grande\b|\bmodo grande\b", re.IGNORECASE)
@@ -521,8 +522,9 @@ def _partes(agente, estado: dict) -> str:
             commits = "Las partes hechas tienen su commit; el" if estado["git"] in ("repo", "init") else "El"
             donde = ("queda en .agente/grande.json" if guardado else
                      "solo está en memoria (no pude escribir .agente/grande.json), así que no cierres Aura")
-            texto = (f"Detenido: la parte {k}/{len(estado['partes'])} ({parte['titulo']}) no quedó terminada tras "
-                     f"{INTENTOS} intentos: {parte['motivo'][:600]}\n{commits} estado {donde}. "
+            texto = (agente._peligro_borrados()
+                     + f"Detenido: la parte {k}/{len(estado['partes'])} ({parte['titulo']}) no quedó terminada tras "
+                     f"{INTENTOS} intentos: {parte['motivo'].split(' [PELIGRO:')[0][:600]}\n{commits} estado {donde}. "
                      "Escribe 'continúa' para reintentarla.")
             _seguir_conversacion(agente, estado, texto)
             agente._salida("aviso", texto, "rojo")
@@ -535,6 +537,8 @@ def _partes(agente, estado: dict) -> str:
             agente._salida("aviso", f"Parte {k}/{len(estado['partes'])} hecha" +
                            (f" (commit {parte['commit']})" if parte["commit"] else ""))
         else:
+            if aviso := re.match(AVISO_PELIGRO, motivo):  # detrás de la razón: delante la tapaba y se comía el recorte
+                motivo = f"{motivo[aviso.end():]} {aviso[0]}"
             parte["motivo"] = " ".join(motivo.split())[:800]
         _guardar(agente, estado)
 

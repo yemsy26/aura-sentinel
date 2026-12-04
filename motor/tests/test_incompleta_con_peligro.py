@@ -1,5 +1,6 @@
 """m4223: «Se alcanzó el máximo» o «[AVISO: la tarea termina SIN» marcan una tarea incompleta, y con el aviso [PELIGRO…]
-delante dejaban de contar. El borrado de estas pruebas está en una función que nadie llama."""
+delante dejaban de contar. m4225: «Detenido» y «Error del modelo» también lo llevan. El borrado de estas pruebas está en
+una función que nadie llama."""
 import sys
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ import test_grande as base  # el módulo, no sus clases: así sus pruebas no se 
 from test_agente import sin_lecciones_reales
 
 from agente import grande
+from agente import llm as cliente
 
 setUpModule = sin_lecciones_reales
 
@@ -24,6 +26,10 @@ PARTE = {"titulo": "Ventas", "archivos": ["ventas/precios.py"], "terminado": "t"
 
 def sin_fin() -> list[dict]:
     return [base.llamada("leer", ruta="ventas/precios.py"), base.llamada("leer", ruta="ventas/precios.py", desde=2)]
+
+
+def repetidas() -> list[dict]:
+    return [base.llamada("leer", ruta="ventas/precios.py") for _ in range(5)]
 
 
 class IncompletaConPeligro(base.Temporal):
@@ -85,10 +91,68 @@ class IncompletaConPeligro(base.Temporal):
         a.cfg["max_pasos"] = 2
         base.LLMGrabador.respuestas = [base.llamada("plan_partes", partes=[PARTE]), *sin_fin(), *sin_fin()]
         r = a.tarea("/grande cambia algo en todos los módulos")
-        self.assertTrue(r.startswith("Detenido: la parte 1/1 (Ventas)"), r)
+        self.assertTrue(r.startswith(AVISO), r)
+        self.assertEqual(r.count("[PELIGRO:"), 1, r)  # m4225: una vez y arriba, sin tapar la razón
+        self.assertIn("]\nDetenido: la parte 1/1 (Ventas)", r)
+        self.assertIn("intentos: Se alcanzó el máximo de 2 pasos.", r)
+        self.assertTrue(grande.INCOMPLETA.match(r))
         estado = grande.cargar(a.h.dir_agente)
         self.assertEqual([p["estado"] for p in estado["partes"]], ["pendiente"])
         self.assertEqual(estado["estado"], "detenido")
+        reintento = next(m["content"] for p in base.LLMGrabador.recibido for m in p["mensajes"]
+                         if "INTENTO 2" in str(m.get("content"))).split("INTENTO 2")[1]
+        self.assertIn("util.py", reintento)  # el reintento sigue viendo los hallazgos, detrás de la razón
+        self.assertLess(reintento.index("Se alcanzó el máximo"), reintento.index("[PELIGRO:"))
+
+    def _cortada(self, *pasos) -> str:
+        """Una tarea con borrado previo en la que el modelo responde los pasos dados (una excepción se lanza)."""
+        self._proyecto()
+        base.escribir(self.dir, "util.py", BORRA)
+        a = self.agente()
+        with mock.patch.object(a.llm, "chat", side_effect=list(pasos)):
+            return a.tarea("revisa las ventas")
+
+    def test_error_del_modelo_tras_actuar_lleva_el_aviso(self):
+        r = self._cortada(sin_fin()[0], cliente.ErrorLLM("sin respuesta"))
+        self.assertTrue(r.startswith(AVISO), r)
+        self.assertIn("]\nError del modelo: sin respuesta", r)
+        self.assertTrue(grande.INCOMPLETA.match(r))
+
+    def test_error_del_modelo_sin_haber_actuado_no_lleva_aviso(self):
+        self.assertEqual(self._cortada(cliente.ErrorLLM("sin respuesta")), "Error del modelo: sin respuesta")
+
+    def test_detenido_por_repetir_lleva_el_aviso(self):
+        r = self._cortada(*repetidas())
+        self.assertTrue(r.startswith(AVISO), r)
+        self.assertIn("]\nDetenido: el modelo repitió 'leer' 5 veces sin avanzar.", r)
+        self.assertTrue(grande.INCOMPLETA.match(r))
+
+    def test_sin_borrado_los_textos_no_cambian(self):
+        self._proyecto()
+        a = self.agente()
+        base.LLMGrabador.respuestas = repetidas()
+        self.assertEqual(a.tarea("revisa las ventas"), "Detenido: el modelo repitió 'leer' 5 veces sin avanzar.")
+        with mock.patch.object(a.llm, "chat", side_effect=[sin_fin()[0], cliente.ErrorLLM("sin respuesta")]):
+            self.assertEqual(a.tarea("revisa los clientes"), "Error del modelo: sin respuesta")
+
+    def test_el_aviso_se_mira_despues_del_rescate(self):
+        """El rescate puede devolver otra versión del código: el aviso habla de la que queda."""
+        self._proyecto()
+        a = self.agente()
+
+        def rescate() -> str:
+            (self.dir / "util.py").unlink()
+            return "\nrestaurado"
+
+        for tope, pasos, marca in ((2, sin_fin(), "Se alcanzó el máximo"), (9, repetidas(), "Detenido")):
+            with self.subTest(marca):
+                base.escribir(self.dir, "util.py", BORRA)
+                a.cfg["max_pasos"] = tope
+                base.LLMGrabador.respuestas = pasos
+                with mock.patch.object(a, "_rescatar", side_effect=rescate):
+                    r = a.tarea("revisa las ventas")
+                self.assertTrue(r.startswith(marca), r)
+                self.assertTrue(r.endswith("restaurado"), r)
 
 
 if __name__ == "__main__":
