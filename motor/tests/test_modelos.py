@@ -4,6 +4,7 @@ Antes solo funcionaba bien con Qwen3.6: los demás modelos daban problemas."""
 import io
 import json
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -234,6 +235,49 @@ class ProbarModelo(unittest.TestCase):
                                                                        "limites": [], "detalles": {}}), redirect_stdout(salida):
             self.assertEqual(cli.probar_modelo(dict(self.CFG), "m"), 0)
         self.assertEqual(json.loads(salida.getvalue().strip().splitlines()[-1])["veredicto"], "apto")
+
+
+class CarpetaDelModelo(unittest.TestCase):
+    """En un modelo "autor/nombre" el servidor suma a size_bytes los archivos de su ficha: con Inkling no se encontraba
+    la carpeta, no se mandaba ningún experto a la CPU y cargaba con 16384 tokens, sin avisar."""
+
+    def setUp(self):
+        temporal = tempfile.TemporaryDirectory()
+        self.addCleanup(temporal.cleanup)
+        self.base = Path(temporal.name)
+        for nombre in ("MODELOS", "APARTADOS", "FICHAS"):
+            parche = mock.patch.object(cargador, nombre, self.base / nombre)
+            parche.start()
+            self.addCleanup(parche.stop)
+        self.carpeta = self.base / "MODELOS" / "editor" / "Modelo-GGUF"
+        self.archivo(self.carpeta / "modelo.gguf", 1000)
+        self.proyector = self.archivo(self.carpeta / "mmproj.gguf", 200)
+        for nombre, peso in (("manifest.json", 10), ("model.yaml", 20)):
+            self.archivo(self.base / "FICHAS" / "autor" / "modelo" / nombre, peso)
+
+    def archivo(self, ruta: Path, peso: int) -> Path:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_bytes(b"x" * peso)
+        return ruta
+
+    def buscar(self, tamano: int, clave: str = "autor/modelo"):
+        return cargador.carpeta_modelo({"key": clave, "size_bytes": tamano})
+
+    def test_el_tamano_incluye_la_ficha(self):
+        self.assertEqual(self.buscar(1230), self.carpeta)
+
+    def test_con_el_proyector_apartado(self):
+        destino = self.base / "APARTADOS" / "editor" / "Modelo-GGUF" / "mmproj.gguf"
+        destino.parent.mkdir(parents=True)
+        self.proyector.rename(destino)
+        self.assertEqual(self.buscar(1030), self.carpeta)  # el servidor ya no lo cuenta
+        self.assertEqual(self.buscar(1230), self.carpeta)  # el servidor todavía lo cuenta
+
+    def test_lo_que_no_cuadra_o_no_tiene_ficha_sigue_igual(self):
+        self.assertEqual(self.buscar(1200), self.carpeta)
+        self.assertIsNone(self.buscar(1231))
+        self.assertIsNone(self.buscar(1230, "autor/sin-ficha"))
+        self.assertIsNone(self.buscar(1230, "modelo-sin-autor"))
 
 
 if __name__ == "__main__":

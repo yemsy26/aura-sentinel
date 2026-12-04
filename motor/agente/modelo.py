@@ -25,6 +25,7 @@ from .llm import ErrorLLM, detectar, http_json, info_modelo, listar_modelos
 CACHE = config.RAIZ_INSTALACION / ".cache_modelos.json"
 MODELOS = Path.home() / ".lmstudio" / "models"
 APARTADOS = Path.home() / ".lmstudio" / "mmproj-desactivados"
+FICHAS = Path.home() / ".lmstudio" / "hub" / "models"  # ficha de los modelos "autor/nombre"
 DIRS_CONFIG = {  # configuración por modelo que guardan las apps
     "http://127.0.0.1:1235": Path.home() / ".lmstudio/apps/bionic/.internal/user-concrete-model-default-config",
     "http://127.0.0.1:1234": Path.home() / ".lmstudio/.internal/user-concrete-model-default-config",
@@ -80,7 +81,11 @@ def cargar(base: str, clave: str, contexto: int, cfg: dict, moe: bool = False) -
 
 
 def carpeta_modelo(modelo: dict) -> Path | None:
-    """Carpeta del GGUF: la que suma size_bytes (con o sin su mmproj apartado)."""
+    """Carpeta del GGUF: la que suma size_bytes (con o sin su mmproj apartado). En los modelos "autor/nombre"
+    size_bytes cuenta además los archivos de su ficha."""
+    clave = modelo.get("key", "")
+    ficha = FICHAS / clave
+    de_ficha = sum(f.stat().st_size for f in ficha.iterdir() if f.is_file()) if "/" in clave and ficha.is_dir() else 0
     for carpeta in MODELOS.glob("*/*"):
         ggufs = list(carpeta.glob("*.gguf")) if carpeta.is_dir() else []
         if not ggufs:
@@ -88,7 +93,7 @@ def carpeta_modelo(modelo: dict) -> Path | None:
         tam = sum(g.stat().st_size for g in ggufs)
         apartado = APARTADOS / carpeta.relative_to(MODELOS)
         extra = sum(g.stat().st_size for g in apartado.glob("*.gguf")) if apartado.is_dir() else 0
-        if modelo.get("size_bytes") in (tam, tam + extra):
+        if modelo.get("size_bytes") in (tam, tam + extra, tam + de_ficha, tam + extra + de_ficha):
             return carpeta
     return None
 
