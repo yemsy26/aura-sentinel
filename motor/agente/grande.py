@@ -439,7 +439,8 @@ def _una_parte(agente, estado: dict, k: int) -> tuple[bool, str]:
         agente._mostrar(h.paso, "verificar", {}, informe)
     if h.verificacion["errores"] > 0:
         return False, "la verificación tiene errores nuevos:\n" + h.verificacion["informe"][:1500]
-    parte["resumen"] = " ".join(respuesta.split())[:280]
+    # El bloque [PELIGRO…] no es lo que hizo la parte y se comía el recorte: el informe final lo pone una vez (m4226).
+    parte["resumen"] = " ".join(re.sub(rf"\A{AVISO_PELIGRO}", "", respuesta).split())[:280]
     previo = estado.get("git")
     parte["commit"] = _commit(h, estado, f"Parte {k}/{n}: {parte['titulo']}", parte["sucios_antes"])
     if estado.get("git") != previo:
@@ -573,7 +574,7 @@ def _final(agente, estado: dict) -> str:
     estado["estado"] = "terminado"
     if _guardar(agente, estado):
         lineas.append("Detalle en .agente/grande.json.")
-    resumen = "\n".join(lineas)
+    resumen = agente._peligro_borrados() + "\n".join(lineas)
     h.archivar_plan()
     agente._escribir_resumen(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{estado['tarea']}"
                              f"\n\n## Resultado\n{resumen}\n")

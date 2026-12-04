@@ -104,6 +104,46 @@ class IncompletaConPeligro(base.Temporal):
         self.assertIn("util.py", reintento)  # el reintento sigue viendo los hallazgos, detrás de la razón
         self.assertLess(reintento.index("Se alcanzó el máximo"), reintento.index("[PELIGRO:"))
 
+    def test_modo_grande_el_aviso_no_se_come_el_resumen_de_las_partes(self):
+        """m4226: de cada parte se guardaban 280 caracteres, casi todos del aviso, y el informe final no lo ponía."""
+        self._proyecto()
+        base.escribir(self.dir, "util.py", BORRA)
+        a = self.agente()
+        partes = [{**PARTE, "archivos": ["ventas/precios.py", "ventas/iva.py"]},
+                  {**PARTE, "titulo": "Clientes", "archivos": ["clientes/datos.py"]}]
+        base.LLMGrabador.respuestas = [
+            base.llamada("plan_partes", partes=partes),
+            base.varias(base.llamada("escribir", ruta="ventas/iva.py", contenido="def iva(x):\n    return x * 0.21\n"),
+                        base.llamada("escribir", ruta="ventas/precios.py",
+                                     contenido="from ventas.iva import iva\n\n\ndef precio(x):\n    return x * 2 + iva(x)\n")),
+            base.llamada("terminar", resumen="Añadido iva() en ventas."), base.APROBADO,
+            base.llamada("editar", ruta="clientes/datos.py", buscar="return c.title()", reemplazar="return c.strip().title()"),
+            base.llamada("terminar", resumen="nombre() quita espacios."), base.APROBADO]
+        r = a.tarea("/grande cambia algo en todos los módulos")
+        self.assertTrue(r.startswith(AVISO), r)
+        self.assertIn("]\nModo grande terminado: 2 partes", r)
+        self.assertEqual(r.count("[PELIGRO:"), 1, r)
+        self.assertIn("util.py", r)
+        self.assertIn("- Parte 1/2 Ventas: Añadido iva() en ventas.", r)
+        self.assertIn("- Parte 2/2 Clientes: nombre() quita espacios.", r)
+        self.assertIsNone(grande.INCOMPLETA.match(r))
+        self.assertEqual([p["resumen"] for p in grande.cargar(a.h.dir_agente)["partes"]],
+                         ["Añadido iva() en ventas.", "nombre() quita espacios."])
+        segunda = next(m["content"] for p in base.LLMGrabador.recibido for m in p["mensajes"]
+                       if str(m.get("content")).startswith("MODO GRANDE — PARTE 2/2"))
+        self.assertIn("HECHO EN PARTES ANTERIORES:\n- Parte 1: Añadido iva() en ventas.", segunda)
+
+    def test_modo_grande_con_errores_el_aviso_va_delante_y_sigue_incompleta(self):
+        self._proyecto()
+        base.escribir(self.dir, "util.py", BORRA)
+        a = self.agente()
+        a.h.verificacion["errores"] = 1
+        parte = {"titulo": "Ventas", "resumen": "Hecho.", "commit": "", "pasos": 1, "segundos": 1, "estado": "hecha"}
+        r = grande._final(a, {"tarea": "t", "git": "repo", "partes": [parte]})
+        self.assertTrue(r.startswith(AVISO), r)
+        self.assertIn("]\n[AVISO: la tarea termina SIN", r)
+        self.assertTrue(grande.INCOMPLETA.match(r))
+
     def _cortada(self, *pasos) -> str:
         """Una tarea con borrado previo en la que el modelo responde los pasos dados (una excepción se lanza)."""
         self._proyecto()
