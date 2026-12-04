@@ -89,6 +89,12 @@ def resumen(archivo: Path, contra: Path | None = None) -> None:
         print(f"{r['mision']:18} {v:9} {'sí' if r['termina'] else 'no':4} {r['pasos']:5} {r['min']:6}  {str(r['juez'])[:70]}{antes}")
     n = sum(veredicto(r["termina"], r["juez_ok"], r.get("traceback", False)) == "FUNCIONA" for r in filas)
     print(f"\nQ2: {n} de {len(filas)} FUNCIONA → {q2(n, len(filas))}")
+    # Informativa: PARCIAL junta «trabajo bien sin FIN» con «FIN y juez en contra»; así se ve si falló el trabajo o el cierre.
+    bien = [r for r in filas if r["juez_ok"]]
+    cierre = f"sin FIN: {sum(not r['termina'] for r in bien)}"
+    if caidos := sum(bool(r.get("traceback")) for r in bien):
+        cierre += f", con traceback: {caidos}"
+    print(f"Trabajo correcto según el juez: {len(bien)} de {len(filas)} ({cierre})")
     tot, err = collections.Counter(), collections.Counter()
     for r in filas:
         for k, (a, e) in (r.get("llamadas") or {}).items():

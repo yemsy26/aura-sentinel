@@ -243,6 +243,22 @@ class TestCLI(unittest.TestCase):
         self.assertNotIn("base sólida", r.stdout)
         self.assertIn("solo se dice con las 12 misiones", r.stdout)
 
+    def test_resumen_dice_ademas_el_trabajo_correcto_segun_el_juez(self):
+        """m4227: PARCIAL junta «trabajo bien sin FIN» con «FIN y juez en contra»; la segunda cifra los separa sin tocar Q2."""
+        filas = [_fila("bug_py"), _fila("csv_ventas", termina=False), _fila("mochila_sat", juez_ok=False),
+                 _fila("git_conflicto", termina=False, juez_ok=False)]
+        with tempfile.TemporaryDirectory() as t:
+            a = Path(t) / "a.jsonl"
+            a.write_text("\n".join(map(json.dumps, filas)) + "\n", encoding="utf-8")
+            r = self.correr("--resumen", str(a))
+            self.assertIn("Q2: 1 de 4 FUNCIONA", r.stdout)
+            self.assertIn("Trabajo correcto según el juez: 2 de 4 (sin FIN: 1)\n", r.stdout)
+            filas.append(_fila("evm_token", termina=False, traceback=True))
+            a.write_text("\n".join(map(json.dumps, filas)) + "\n", encoding="utf-8")
+            r = self.correr("--resumen", str(a))
+        self.assertIn("Q2: 1 de 5 FUNCIONA", r.stdout)
+        self.assertIn("Trabajo correcto según el juez: 3 de 5 (sin FIN: 2, con traceback: 1)\n", r.stdout)
+
     def test_q3_marca_herramientas_con_muchos_errores(self):
         with tempfile.TemporaryDirectory() as t:
             a = Path(t) / "a.jsonl"
