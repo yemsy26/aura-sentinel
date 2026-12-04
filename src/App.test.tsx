@@ -114,7 +114,26 @@ describe('Aura Sentinel', () => {
     expect(called('submit_user_answer')[0]).toEqual({ id: 'q1', answer: 'Permitir' });
     await act(async () => missionDone(JSON.stringify({ status: 'FINISH', respuesta_conversacional: 'Hecho: **catálogo** listo' })));
     expect(await screen.findByText('catálogo')).toBeTruthy();
+    expect(screen.queryByText('Sin terminar')).toBeNull();
     expect(called('save_chat_message').map((a) => (a?.message as { sender: string }).sender)).toEqual(['user', 'agent']);
+  });
+
+  it('una misión sin terminar se marca como tal y conserva su resultado', async () => {
+    render(<App />);
+    await screen.findByText('index.html');
+    await waitFor(() => expect(listeners.has('file-updated')).toBe(true));
+    const box = screen.getByLabelText('Instrucción para el agente');
+    fireEvent.change(box, { target: { value: 'crea la tienda', selectionStart: 14 } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(called('process_user_prompt')).toHaveLength(1));
+    emit('agent-event', { tipo: 'paso', paso: 1, herramienta: 'verificar', detalle: '', resultado: 'VERIFICACIÓN (web): 1 ERRORES, 0 AVISOS',
+      error: true, salida: '' });
+    emit('file-updated', { path: 'C:\\ws\\index.html' });
+    await act(async () => missionDone(JSON.stringify({ status: 'INCOMPLETE', respuesta_conversacional: 'Se alcanzó el máximo de 150 pasos.' })));
+    expect((await screen.findByText('Sin terminar')).closest('.msg-agent')!.className).toContain('INCOMPLETE');
+    const card = screen.getByRole('region', { name: 'Resultado de la misión' });
+    expect(card.textContent).toContain('1 ERRORES');
+    expect(card.textContent).toContain('1 archivo cambiado');
   });
 
   it('las preguntas del agente aceptan una opción o una respuesta libre, y el permiso muestra su motivo', async () => {

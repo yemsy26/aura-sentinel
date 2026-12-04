@@ -62,6 +62,7 @@ mod tests {
     fn only_finish_maps_to_zero() {
         assert_eq!(diagnostic_exit_code(&Ok(r#"{"status":"FINISH"}"#.into())), 0);
         assert_eq!(diagnostic_exit_code(&Ok(r#"{"status":"ERROR"}"#.into())), 1);
+        assert_eq!(diagnostic_exit_code(&Ok(r#"{"status":"INCOMPLETE"}"#.into())), 1);
         assert_eq!(diagnostic_exit_code(&Err("fallo".into())), 1);
     }
 }

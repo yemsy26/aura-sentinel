@@ -1,5 +1,5 @@
 // Estado del panel del agente a partir de los eventos de Agente Local. Funciones puras: se prueban sin Tauri.
-import type { AgentEvent, AskEvent, ChatMessage } from './api';
+import type { AgentEvent, AskEvent, ChatMessage, MissionStatus } from './api';
 
 export type Phase = 'idle' | 'starting' | 'thinking' | 'writing' | 'acting' | 'verifying' | 'waiting';
 
@@ -14,7 +14,7 @@ export interface Summary {
 }
 export type ChatItem =
   | { kind: 'user'; text: string; time: string }
-  | { kind: 'agent'; text: string; time: string; status: 'FINISH' | 'ERROR' | 'CANCELLED'; summary?: Summary }
+  | { kind: 'agent'; text: string; time: string; status: MissionStatus; summary?: Summary }
   | { kind: 'run'; id: number; entries: RunEntry[] };
 export interface PlanItem { text: string; done: boolean }
 export interface Problem { severity: 'error' | 'warning'; text: string; source: string }
@@ -43,7 +43,7 @@ export const initialAgent: AgentState = {
 export type AgentAction =
   | { type: 'event'; event: AgentEvent }
   | { type: 'send'; text: string; now: number }
-  | { type: 'done'; text: string; status: 'FINISH' | 'ERROR' | 'CANCELLED' }
+  | { type: 'done'; text: string; status: MissionStatus }
   | { type: 'ask'; ask: AskEvent | null }
   | { type: 'askClosed'; id: string }
   | { type: 'changed'; path: string }
@@ -154,7 +154,8 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         items: [...state.items, { kind: 'user', text: action.text, time: new Date(action.now).toISOString() }],
       };
     case 'done': {
-      const summary = action.status === 'FINISH' ? summarize(state.items, state.changed) : undefined;
+      // sin terminar también deja archivos y lanzador que se pueden usar
+      const summary = action.status === 'FINISH' || action.status === 'INCOMPLETE' ? summarize(state.items, state.changed) : undefined;
       return {
         ...state, busy: false, phase: 'idle', ask: null,
         items: [...state.items, { kind: 'agent', text: action.text, status: action.status, time: new Date().toISOString(), summary }],

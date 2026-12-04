@@ -193,9 +193,10 @@ function Item({ item, last, busy, workspace, onImage, onOpenFile, onOpenUrl }: {
       e.preventDefault();
       onOpenUrl(link.href);
     };
+    const label = item.status === 'INCOMPLETE' ? '<p class="warn"><strong>Sin terminar</strong></p>' : '';
     return <>
       <div className={`msg-agent ${item.status}`} onClick={click}
-        dangerouslySetInnerHTML={{ __html: markdown(item.text || '(sin respuesta)') }} />
+        dangerouslySetInnerHTML={{ __html: label + markdown(item.text || '(sin respuesta)') }} />
       {item.summary && <ResultCard summary={item.summary} workspace={workspace} onImage={onImage} onOpenFile={onOpenFile} />}
     </>;
   }

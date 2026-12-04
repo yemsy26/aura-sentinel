@@ -4,7 +4,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 export interface FileNode { name: string; path: string; parent_path: string | null; is_dir: boolean }
 export interface ChatMessage { sender: 'user' | 'agent' | 'system'; text: string; timestamp: string }
-export interface MissionResult { status: 'FINISH' | 'ERROR' | 'CANCELLED'; respuesta_conversacional: string }
+export type MissionStatus = 'FINISH' | 'INCOMPLETE' | 'ERROR' | 'CANCELLED';
+export interface MissionResult { status: MissionStatus; respuesta_conversacional: string }
 export interface PendingMission { objective: string; workspace: string; step: number; role: string }
 export interface Checkpoint { numero: number; paso: number; fecha: string; archivos: string[] }
 export interface GitInfo { branch: string | null; root: string | null; changes: { status: string; path: string }[]; log: string[] }

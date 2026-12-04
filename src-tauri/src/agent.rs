@@ -70,6 +70,15 @@ fn finish(status: &str, text: &str) -> String {
     json!({"status": status, "respuesta_conversacional": text}).to_string()
 }
 
+/// El `estado` del evento `fin` del motor, tal como lo pinta la interfaz.
+fn mission_status(estado: &str) -> &'static str {
+    match estado {
+        "error" => "ERROR",
+        "incompleta" => "INCOMPLETE",
+        _ => "FINISH",
+    }
+}
+
 // ── Instalación de Agente Local ─────────────────────────────────────────────
 
 fn settings_path(app: &AppHandle) -> Option<PathBuf> {
@@ -753,7 +762,7 @@ pub async fn process_user_prompt(
     };
     Ok(match result {
         Ok(fin) => {
-            let status = if fin["estado"] == "error" { "ERROR" } else { "FINISH" };
+            let status = mission_status(fin["estado"].as_str().unwrap_or_default());
             finish(status, fin["respuesta"].as_str().unwrap_or_default())
         }
         Err((status, text)) => finish(status, &text),
@@ -806,6 +815,14 @@ mod tests {
         assert_eq!(step_status("ver_pantalla", false), "VALIDATING");
         assert_eq!(step_status("plan", false), "DECISION");
         assert_eq!(step_status("leer", false), "ACTION");
+    }
+
+    #[test]
+    fn an_unfinished_mission_is_not_reported_as_finished() {
+        assert_eq!(mission_status("incompleta"), "INCOMPLETE");
+        assert_eq!(mission_status("error"), "ERROR");
+        assert_eq!(mission_status("ok"), "FINISH");
+        assert_eq!(mission_status(""), "FINISH");
     }
 
     #[test]

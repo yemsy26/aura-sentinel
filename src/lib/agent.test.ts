@@ -88,6 +88,13 @@ describe('protocolo de Agente Local', () => {
     expect(s.items.at(-1)).toMatchObject({ kind: 'agent', summary: undefined });
   });
 
+  it('una misión sin terminar conserva su tarjeta de resultado', () => {
+    let s = agentReducer(initialAgent, { type: 'send', text: 'x', now: 0 });
+    s = ev(s, { tipo: 'paso', paso: 1, herramienta: 'verificar', detalle: '', resultado: 'VERIFICACIÓN: 1 ERRORES', error: true, salida: '' });
+    s = agentReducer(s, { type: 'done', text: 'Detenido', status: 'INCOMPLETE' });
+    expect(s.items.at(-1)).toMatchObject({ kind: 'agent', status: 'INCOMPLETE', summary: { verifyOk: false } });
+  });
+
   it('cierra la confirmación solo si es la misma pregunta', () => {
     let s = agentReducer(initialAgent, { type: 'ask', ask: { id: 'a', question: 'q', options: ['Permitir'], context: '' } });
     expect(s.phase).toBe('waiting');
