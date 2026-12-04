@@ -381,6 +381,8 @@ class Agente:
         if m.encargo and not m.actuo and caps.get("trained_for_tool_use") is False:
             contenido = (f"[AVISO: el modelo {self.llm.modelo} no está entrenado para usar herramientas y no ha hecho "
                          "nada en el proyecto. Elige uno con «tool use», como qwen3.6-35b-a3b.]\n" + contenido)
+        if m.actuo:  # m4222: sin pasar por terminar, el usuario tampoco sabía que el código aún borraba fuera
+            contenido = self._peligro_borrados() + contenido
         self._decir(contenido)
         self._log(f"AGENTE: {contenido}")
         return contenido
