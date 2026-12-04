@@ -30,6 +30,9 @@ BIEN = re.compile(r"^(?:esto |eso |lo cual |todo esto )?(?:es|está|son) (?:(?:l
                   r"aceptable|válid|adecuad|buen)|^(?:sin embargo,? |aun así,? )?funciona\W*$|^no hay (?:ningún )?problemas?\b"
                   r"|\bpor lo que (?:es|está) (?:correct|aceptable)", re.IGNORECASE)
 PERO = re.compile(r"\b(?:pero|sin embargo|aunque|salvo)\b", re.IGNORECASE)
+REQUISITOS = re.compile(r"REQUISITOS\W*\n(.*?)\n\W*PROBLEMAS", re.IGNORECASE | re.DOTALL)
+CUMPLE = re.compile(r"(?:->|→|=>)[\s*]*CUMPLE\b")
+A_MEDIAS = re.compile(r"\bNO\s+(?:SE\s+)?CUMPLE\b|\bCUMPLE[\s*(]*(?:PARCIAL|A MEDIAS)", re.IGNORECASE)
 
 SISTEMA = """Eres un revisor de código senior, exigente y concreto. No escribes código nuevo: encuentras lo que hará que el programa NO funcione o NO cumpla lo pedido.
 Comprueba, con el número de línea como prueba:
@@ -147,8 +150,7 @@ def revisar(llm, raiz: Path, tarea: str, informe: str, enfoque: str = "", eviden
     texto = r["content"].strip()
     if not texto:
         return "REVISIÓN: el revisor no respondió.", True
-    aprobado = bool(re.search(r"VEREDICTO:\s*APROBADO", texto, re.IGNORECASE)) and not criticos(texto)
-    return "REVISIÓN:\n" + texto, aprobado
+    return "REVISIÓN:\n" + texto, aprobada(texto)
 
 
 def _retirado(linea: str) -> bool:
@@ -160,6 +162,21 @@ def _retirado(linea: str) -> bool:
 def criticos(texto: str) -> list[str]:
     """Las líneas [CRITICO] que piden un cambio de verdad (sin las que el revisor retira en su última frase)."""
     return [l for l in texto.splitlines() if re.search(r"\[CR[IÍ]TICO\]", l, re.IGNORECASE) and not _retirado(l)]
+
+
+def _cumple_todo(texto: str) -> bool:
+    """Hay lista de REQUISITOS, cada línea dice "-> CUMPLE" y nada en la revisión dice lo contrario."""
+    seccion = REQUISITOS.search(texto)
+    lineas = [l for l in seccion.group(1).splitlines() if l.strip(" *")] if seccion else []
+    return (bool(lineas) and all(CUMPLE.search(l) and not A_MEDIAS.search(l) for l in lineas)
+            and "NO CUMPLE" not in texto and "CAMBIOS NECESARIOS" not in texto.upper())
+
+
+def aprobada(texto: str) -> bool:
+    """VEREDICTO: APROBADO, con todos los requisitos cumplidos o sin ningún [CRITICO] que pida un cambio."""
+    # m4224: con APROBADO y todo CUMPLE, un [CRITICO] divagante rechazaba código correcto (ninguna de las 23
+    # revisiones guardadas así señalaba un fallo que rompiera algo).
+    return bool(re.search(r"VEREDICTO:\s*APROBADO", texto, re.IGNORECASE)) and (_cumple_todo(texto) or not criticos(texto))
 
 
 def mtime_fuentes(raiz: Path) -> float:

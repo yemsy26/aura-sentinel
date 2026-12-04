@@ -15,7 +15,7 @@ from .herramientas import Herramientas, archivos_pedidos, despachar
 from .llamadas import coaccionar, llamadas_en_texto, registrar, sin_llamadas
 from .prompts import REGLAS_USUARIO, entorno, sistema
 from .proyecto import es_codigo, ignorado
-from .revision import criticos, mtime_fuentes, revisar
+from .revision import aprobada, mtime_fuentes, revisar
 from .verificacion import borrados_fuera, claves_inventadas
 
 ICONOS = {"plan": "PLAN", "paso_hecho": "HECHO", "listar": "ls", "leer": "leer", "buscar": "grep", "escribir": "+",
@@ -500,8 +500,7 @@ class Agente:
             aviso += f"\n[AVISO: el usuario pidió {', '.join(sorted(olvidados))} y el plan no lo incluye. Corrige el plan.]"
         # m4172: revisar() aprobaba y la tarea seguía sin llamar a terminar hasta el tope de pasos.
         if nombre == "revisar":
-            m.desde_aprobado = (0 if re.search(r"VEREDICTO:\s*APROBADO", resultado, re.IGNORECASE)
-                                 and not criticos(resultado) else -1)
+            m.desde_aprobado = 0 if aprobada(resultado) else -1
         elif m.desde_aprobado >= 0:
             m.desde_aprobado += 1
             if m.desde_aprobado >= 8:

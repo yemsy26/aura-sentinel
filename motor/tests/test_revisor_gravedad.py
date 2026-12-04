@@ -76,10 +76,30 @@ class Gravedad(unittest.TestCase):
         _, ok = revision.revisar(Modelo(revision_con(RETIRADAS[:3] + ["- [MEDIO] main.py:1 - sin docstring - añádelo"])),
                                  d, "saluda", "")
         self.assertTrue(ok)
-        _, ok = revision.revisar(Modelo(revision_con(RETIRADAS[:3] + REALES[:1])), d, "saluda", "")
-        self.assertFalse(ok)  # el modelo dijo APROBADO, pero queda un CRITICO de verdad
         _, ok = revision.revisar(Modelo(revision_con(RETIRADAS[:1], "CAMBIOS NECESARIOS")), d, "saluda", "")
         self.assertFalse(ok)  # el filtro no le enmienda el veredicto
+
+    def test_aprobado_con_todo_cumplido_no_lo_tumba_un_critico(self):
+        """m4224: el modelo aprueba, da por cumplidos los requisitos y aun así deja un [CRITICO] divagante."""
+        self.assertTrue(revision.aprobada(revision_con(REALES[:1])))
+        self.assertTrue(revision.aprobada(revision_con(REALES[:1]).replace("-> CUMPLE", "→ **CUMPLE**")))
+        self.assertFalse(revision.aprobada(revision_con(REALES[:1], "CAMBIOS NECESARIOS")))
+
+    def test_aprobado_con_requisitos_dudosos_sigue_bloqueado_por_un_critico(self):
+        for requisitos in ("- cada 1000 ms -> NO CUMPLE: falta setInterval",
+                           "- cada 1000 ms -> CUMPLE PARCIALMENTE (src/main.ts:79)",
+                           "- cada 1000 ms -> CUMPLE (parcialmente)",
+                           "- cada 1000 ms -> MEDIO",
+                           "- cada 1000 ms: solo una vez",
+                           "- uso de CPU -> CUMPLE (a.ts:1)\n- cada 1000 ms -> NO CUMPLE: falta",
+                           ""):
+            with self.subTest(requisitos=requisitos):
+                texto = f"REQUISITOS:\n{requisitos}\nPROBLEMAS:\n{REALES[0]}\nVEREDICTO: APROBADO"
+                self.assertFalse(revision.aprobada(texto))
+        self.assertFalse(revision.aprobada(f"PROBLEMAS:\n{REALES[0]}\nVEREDICTO: APROBADO"))  # sin lista
+        for despues in ("\nCorrijo: VEREDICTO: CAMBIOS NECESARIOS", "\n- cada 1000 ms -> NO CUMPLE: falta"):
+            with self.subTest(despues=despues):
+                self.assertFalse(revision.aprobada(revision_con(REALES[:1]) + despues))
 
     def test_el_prompt_define_la_gravedad_por_la_consecuencia(self):
         """Por tipos ("lo frágil es MEDIO") el modelo rebajaba a MEDIO un id del DOM que no existe; por la consecuencia no."""
