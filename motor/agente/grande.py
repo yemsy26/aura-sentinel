@@ -27,8 +27,10 @@ from .llm import ErrorLLM
 from .proyecto import normalizar
 from .verificacion import informe_proyecto, muertos_ahora
 
-# Respuesta de una tarea que no quedó terminada (el IDE la marca como incompleta).
-INCOMPLETA = re.compile(r"(Error del modelo|Detenido|Se alcanzó el máximo|\[AVISO: la tarea termina SIN)")
+# Respuesta de una tarea que no quedó terminada: el motor la anota como interrumpida, el modo grande da la parte por fallida
+# y el evento «fin» dice «incompleta». Delante puede ir el bloque [PELIGRO…] del motor, que acaba en «]» (m4223).
+INCOMPLETA = re.compile(r"(?:\[PELIGRO:[^\n]*\n(?:- [^\n]*\n)*- [^\n]*\]\n)?"
+                        r"(Error del modelo|Detenido|Se alcanzó el máximo|\[AVISO: la tarea termina SIN)")
 
 EXPLICITO = re.compile(r"^\s*/grande\b|\bmodo grande\b", re.IGNORECASE)
 TRANSVERSAL = re.compile(
