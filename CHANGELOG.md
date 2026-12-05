@@ -5,6 +5,30 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.34] — 2026-12-04 (una tarea sin terminar ya se ve como «Sin terminar»; el aviso de borrado fuera del proyecto sale también sin `terminar`; los modelos «autor/nombre» encuentran su carpeta)
+
+Cambia el motor y la aplicación.
+
+- **Una tarea sin terminar se ve como «Sin terminar».** Antes se mostraba igual que una terminada. Ahora lleva ese rótulo y borde amarillo, y conserva la tarjeta de resultado. `aura-diagnostics` sale con 1 en ese caso (antes, 0).
+- **El aviso `[PELIGRO]` (el código aún borra fuera del proyecto) sale en más cierres.** Ahora también cuando el agente usó herramientas y respondió con texto sin llamar a `terminar`, en «Detenido» y en «Error del modelo».
+- **El aviso `[PELIGRO]` ya no esconde que una tarea quedó incompleta.** En el modo grande, una parte cortada por el tope de pasos que además llevaba el aviso se daba por hecha y la tarea no se guardaba como interrumpida.
+- **En el modo grande el aviso ya no se come el resumen de cada parte** y sale una vez, al principio del informe final.
+- **Una revisión aprobada con todos los requisitos cumplidos ya no se rechaza por una línea [CRITICO].**
+- **Los modelos con nombre «autor/nombre» ya encuentran su carpeta.** Antes no se calculaban sus expertos para la CPU y el modelo cargaba con menos contexto, sin aviso.
+- El banco de pruebas muestra además cuántas misiones dejaron un trabajo correcto según su juez.
+- **Cambia la conducta:** el revisor aprueba más. En revisiones de prueba con resultado conocido, el código bueno aprobado pasó de 6 a 9 de 16, y el defectuoso aprobado de 1 a 3 de 24; en ninguno de los que cambiaron había detectado el defecto.
+- Sin cubrir:
+  - Cerrar con texto sin llamar a `terminar` sigue mostrándose como terminado.
+  - Al reabrir el historial se pierde la marca «Sin terminar».
+  - Las fases del plan, el «Error interno» y una interrupción tuya no llevan el aviso `[PELIGRO]`.
+  - Un `.agente/grande.json` guardado antes conserva sus resúmenes recortados.
+  - El revisor aún puede rechazar código correcto: con `CAMBIOS NECESARIOS` por un [CRITICO] falso, o citando una ejecución que falló antes del arreglo.
+  - Si no se encuentra la carpeta de un modelo, sigue sin avisar.
+- Medido: 1292 pruebas del motor sin fallos (6 omitidas, 22 más que en la 4.13.33), 24 de la interfaz y 25 del programa de escritorio (1 omitida); ruff limpio. Tanda de 12 misiones con Qwen3.6-35B-A3B con estos cambios del motor (salvo el de «autor/nombre»): 11 terminan y funcionan, y las 12 dejan el trabajo correcto según su juez. De 276 revisiones guardadas, 23 pasan de rechazadas a aprobadas; ninguna señalaba un fallo que rompiera algo.
+  **No medido:** ninguno de los avisos ni la nueva regla del revisor se han comprobado a propósito con el modelo real; «Sin terminar» se vio en un navegador con la aplicación simulada, no en su ventana; el arreglo de «autor/nombre» se comprobó con un solo modelo y sin cargarlo en la GPU.
+
+---
+
 ## [4.13.33] — 2026-12-01 (un resumen final con órdenes de ejemplo ya no se pierde; el historial de git respeta la rama pedida)
 
 Cambia solo el motor. Los dos fallos se vieron en misiones hechas con el modelo real.
