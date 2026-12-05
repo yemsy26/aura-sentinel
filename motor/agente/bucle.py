@@ -12,7 +12,7 @@ from . import mapa as mapa_repo
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
 from .herramientas import Herramientas, archivos_pedidos, despachar
-from .llamadas import argumentos, coaccionar, llamadas_en_texto, registrar, sin_llamadas
+from .llamadas import argumentos, coaccionar, hay_bloques, llamadas_en_texto, registrar, sin_llamadas
 from .prompts import REGLAS_USUARIO, entorno, sistema
 from .proyecto import es_codigo, ignorado
 from .revision import aprobada, mtime_fuentes, revisar
@@ -66,6 +66,7 @@ class _Marcha:
     empujones: int = 0
     encargo: bool = False  # mandato largo (no una pregunta ni «continúa»): se hace con herramientas
     actuo: bool = False  # el modelo llamó a alguna herramienta en esta tarea
+    orden: bool = False  # lo que escribió el usuario no es una pregunta
     ilegibles: int = 0  # llamadas seguidas que no se pudieron leer
 
 
@@ -95,6 +96,7 @@ class Agente:
         self.requeridos: set[str] = set()
         self.inicio_tarea = 0
         self.revisiones = 0
+        self._nativas = False  # el modelo ya ha hecho alguna llamada nativa
         self._revision_real: dict | None = None  # la última que escribió el motor: revision.json no se falsifica (m4185)
         self._sin_revision = False  # revision.json no se puede escribir: la revisión está solo en memoria
         self._tam_registro = 0
@@ -323,7 +325,7 @@ class Agente:
         modo = self.cfg["razonamiento"]
         encargo = not sigue and len(texto.strip()) >= 150 and not texto.rstrip().endswith("?")
         return _Marcha(modo=modo, razonar=modo in ("on", "auto"), por_aprobar=por_aprobar,  # planificar con razonamiento
-                       encargo=encargo)
+                       encargo=encargo, orden=not texto.rstrip().endswith("?"))
 
     def _pedir_al_modelo(self, m: _Marcha) -> tuple[dict, list, str]:
         """Un turno del modelo: su respuesta, las llamadas que pide (también si las escribió como texto) y lo que dijo."""
@@ -332,7 +334,8 @@ class Agente:
         r = self.llm.chat(enviados, self.esquemas, self.ctx.max_salida(), m.razonar, self._progreso)
         self._limpiar_linea()
         self.ctx.calibrar((r["usage"] or {}).get("prompt_tokens", 0), enviados)
-        llamadas = r["tool_calls"] or llamadas_en_texto(r["content"])
+        self._nativas = self._nativas or bool(r["tool_calls"])  # desde entonces, un bloque ```json es un ejemplo
+        llamadas = r["tool_calls"] or llamadas_en_texto(r["content"], genericos=not self._nativas)
         contenido = (sin_llamadas(r["content"]) if llamadas and not r["tool_calls"]
                      else re.sub(r"<tool_call>.*?(</tool_call>|$)", "", r["content"], flags=re.DOTALL).strip())
         uso = r["usage"] or {}
@@ -375,6 +378,12 @@ class Agente:
                 "Aún no has hecho nada en el proyecto: no describas el plan en el chat. Empieza ya con las herramientas: abre "
                 "la guía con guia, crea el plan con plan(...) y escribe los archivos con escribir. Si el encargo no necesita "
                 "tocar el proyecto (solo es una pregunta), responde en una frase.")})
+            return None
+        if m.orden and not pregunta and m.empujones < 1 and hay_bloques(contenido):
+            m.empujones += 1  # un cerebro que escribe sus llamadas con texto detrás no se queda parado
+            self.ctx.mensajes.append({"role": "user", "content": (
+                "No ejecuté el bloque ``` de tu respuesta (lo tomé como un ejemplo). Si querías usar la herramienta, "
+                "llámala ahora sin escribir nada más. Si era solo un ejemplo, repite tu respuesta sin él.")})
             return None
         # Acabar con texto se saltaba la puerta de terminar: con otro modelo, una misión dijo «He completado todas las
         # fases» con un paso del plan sin hacer, sin verificar ni revisar. Con el plan a medias y archivos cambiados en

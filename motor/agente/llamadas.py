@@ -116,7 +116,40 @@ def _de_python(codigo: str) -> list:
     return out
 
 
-def llamadas_en_texto(texto: str) -> list:
+def _bloques(texto: str) -> list:
+    """Los bloques ``` que contienen llamadas: (lenguaje, llamadas, dónde está)."""
+    out = []
+    for m in re.finditer(r"```(\w*)[ \t]*\n(.*?)```", texto, re.DOTALL):
+        lenguaje = m[1].lower()
+        c = _de_python(m[2]) if lenguaje in ("tool_code", "python", "py") else _jsons(m[2].strip())
+        if c:
+            out.append((lenguaje, c, m))
+    return out
+
+
+def hay_bloques(texto: str) -> bool:
+    return bool(_bloques(texto))
+
+
+def _de_bloques(texto: str, genericos: bool) -> list:
+    """Cuáles son llamadas y cuáles un ejemplo (antes se ejecutaban todos). ```tool_code y ```tool_call valen siempre.
+    ```json y similares, solo si la respuesta acaba en uno; ```python, solo si no hay nada más que llamadas. Ninguno de
+    los dos si `genericos` es falso (el modelo ya usa llamadas nativas)."""
+    halladas = _bloques(texto)
+    if not halladas:
+        return []
+    acaba = not texto[halladas[-1][2].end():].strip()
+    fuera = texto
+    for *_, m in reversed(halladas):
+        fuera = fuera[:m.start()] + fuera[m.end():]
+    solo = not fuera.strip()
+    return [x for lenguaje, c, _ in halladas
+            if lenguaje in ("tool_code", "tool_call")
+            or (genericos and (solo if lenguaje in ("python", "py") else acaba))
+            for x in c]
+
+
+def llamadas_en_texto(texto: str, genericos: bool = True) -> list:
     """Respaldo para modelos/servidores que escriben la llamada como texto en vez de usar tool_calls: Qwen
     (<tool_call>, <function=...>), Mistral ([TOOL_CALLS]), Llama (<|python_tag|>), Gemma (```tool_code) y JSON suelto
     ({"name": ..., "arguments": ...}). Antes solo se entendía el de Qwen: con otro modelo el agente no hacía nada."""
@@ -133,8 +166,7 @@ def llamadas_en_texto(texto: str) -> list:
         out = [c for n, a in pares if (c := _llamada(n, a))] or _jsons(resto.strip())
     if not out and "<|python_tag|>" in texto:
         out = _jsons(texto.split("<|python_tag|>", 1)[1].strip())
-    for lenguaje, bloque in ([] if out else re.findall(r"```(\w*)[ \t]*\n(.*?)```", texto, re.DOTALL)):
-        out += _de_python(bloque) if lenguaje.lower() in ("tool_code", "python", "py") else _jsons(bloque.strip())
+    out = out or _de_bloques(texto, genericos)
     if not out and texto.strip()[:1] in ("{", "["):
         out = _jsons(texto.strip())
     for c in out:

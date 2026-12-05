@@ -1,7 +1,8 @@
 """Llamadas mal escritas, como las mandan otros modelos y servidores:
 - argumentos que no son un objeto ([...], "x", 5) tiraban la tarea entera con AttributeError;
 - las llamadas posteriores a «terminar» (o a la 5.ª repetición) quedaban en el historial sin resultado;
-- un JSON con saltos de línea sin escapar no se reconocía, y un <tool_call> ilegible acababa en una respuesta vacía."""
+- un JSON con saltos de línea sin escapar no se reconocía, y un <tool_call> ilegible acababa en una respuesta vacía;
+- un ejemplo de llamada en un bloque ``` se ejecutaba de verdad."""
 import json
 import shutil
 import sys
@@ -18,6 +19,8 @@ from agente.contexto import json_valido
 from agente.llamadas import argumentos, llamadas_en_texto
 
 NO_OBJETOS = ('[{"ruta": "a.txt"}]', "[1]", '"x"', "5", "true")
+EN_JSON = '```json\n{"name": "escribir", "arguments": {"ruta": "x.txt", "contenido": "ejemplo"}}\n```'
+EN_PYTHON = '```python\nescribir(ruta="x.txt", contenido="ejemplo")\n```'
 
 
 def texto(t: str) -> dict:
@@ -144,6 +147,59 @@ class Bucle(unittest.TestCase):
     def test_una_respuesta_con_texto_no_cambia(self):
         self.guion = [texto("Ya está revisado.\n<tool_call>{mal</tool_call>")]
         self.assertEqual(self.a.tarea("revisa"), "Ya está revisado.")
+
+    def avisos_de_ejemplo(self) -> int:
+        return sum(str(m.get("content")).startswith("No ejecuté el bloque") for m in self.a.ctx.mensajes)
+
+    def test_un_ejemplo_no_se_ejecuta(self):
+        self.guion = [texto(f"El formato es:\n{EN_JSON}\nEs solo un ejemplo."), texto("Era un ejemplo.")]
+        self.assertEqual(self.a.tarea("explica el formato"), "Era un ejemplo.")
+        self.assertFalse((self.dir / "x.txt").exists())
+        self.assertEqual(self.avisos_de_ejemplo(), 1)
+
+    def test_a_una_pregunta_se_responde_con_su_ejemplo_y_sin_aviso(self):
+        self.guion = [texto(f"Así:\n{EN_PYTHON}")]
+        self.assertIn("```python", self.a.tarea("¿cómo se escribe un archivo?"))
+        self.assertFalse((self.dir / "x.txt").exists())
+        self.assertEqual(self.avisos_de_ejemplo(), 0)
+
+    def test_si_era_una_llamada_el_modelo_la_repite_sola_y_se_ejecuta(self):
+        self.guion = [texto(f"{EN_JSON}\nEspero el resultado."), texto(EN_JSON), texto("Hecho.")]
+        self.assertEqual(self.a.tarea("crea x.txt"), "Hecho.")
+        self.assertTrue((self.dir / "x.txt").is_file())
+
+    def test_el_aviso_se_da_una_sola_vez(self):
+        self.guion = [texto(f"{EN_JSON}\nEspero.") for _ in range(3)]
+        self.a.tarea("crea x.txt")
+        self.assertEqual(self.avisos_de_ejemplo(), 1)
+        self.assertEqual(len(self.guion), 1)
+
+    def test_tras_una_llamada_nativa_un_bloque_json_es_un_ejemplo(self):
+        self.guion = [pide(("listar", "{}")), texto(f"Por ejemplo:\n{EN_JSON}"), texto("Hecho.")]
+        self.assertEqual(self.a.tarea("explica el formato"), "Hecho.")
+        self.assertFalse((self.dir / "x.txt").exists())
+
+
+class Ejemplos(unittest.TestCase):
+    def nombres(self, t: str, **k) -> list[str]:
+        return [c["name"] for c in llamadas_en_texto(t, **k)]
+
+    def test_con_texto_detras_no_es_una_llamada(self):
+        for t in (f"{EN_JSON}\nEs un ejemplo.", f"{EN_PYTHON}\nEs un ejemplo.", f"Podrías usar:\n{EN_PYTHON}"):
+            self.assertEqual(self.nombres(t), [], t)
+
+    def test_lo_que_sigue_siendo_llamada(self):
+        for t in (f"Voy a crearlo.\n{EN_JSON}", EN_JSON, EN_PYTHON):
+            self.assertEqual(self.nombres(t), ["escribir"], t)
+        self.assertEqual(self.nombres(f"Uno:\n{EN_JSON}\nY otro:\n{EN_JSON}\n"), ["escribir", "escribir"])
+        self.assertEqual(self.nombres(f"{EN_PYTHON}\n\n{EN_PYTHON}"), ["escribir", "escribir"])
+        self.assertEqual(self.nombres('```tool_code\nlistar(ruta=".")\n```\nEspero.'), ["listar"])
+
+    def test_sin_bloques_genericos_quedan_las_marcas_de_llamada(self):
+        for t in (EN_JSON, EN_PYTHON):
+            self.assertEqual(self.nombres(t, genericos=False), [], t)
+        for t in ('```tool_code\nlistar(ruta=".")\n```', '<tool_call>{"name": "listar", "arguments": {}}</tool_call>'):
+            self.assertEqual(self.nombres(t, genericos=False), ["listar"], t)
 
 
 if __name__ == "__main__":
