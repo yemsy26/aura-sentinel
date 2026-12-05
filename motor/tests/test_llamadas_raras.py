@@ -1,7 +1,8 @@
 """Llamadas mal escritas, como las mandan otros modelos y servidores:
 - argumentos que no son un objeto ([...], "x", 5) tiraban la tarea entera con AttributeError;
 - las llamadas posteriores a «terminar» (o a la 5.ª repetición) quedaban en el historial sin resultado;
-- un JSON con saltos de línea sin escapar no se reconocía, y un <tool_call> ilegible acababa en una respuesta vacía;
+- un JSON con saltos de línea sin escapar no se reconocía, y un <tool_call> ilegible acababa en una respuesta vacía
+  (o, detrás de una frase, se perdía sin aviso);
 - un ejemplo de llamada en un bloque ``` se ejecutaba de verdad."""
 import json
 import shutil
@@ -16,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agente import config, grande
 from agente.bucle import Agente
 from agente.contexto import json_valido
-from agente.llamadas import argumentos, llamadas_en_texto
+from agente.llamadas import acaba_en_llamada, argumentos, llamadas_en_texto
 
 NO_OBJETOS = ('[{"ruta": "a.txt"}]', "[1]", '"x"', "5", "true")
 EN_JSON = '```json\n{"name": "escribir", "arguments": {"ruta": "x.txt", "contenido": "ejemplo"}}\n```'
@@ -144,9 +145,35 @@ class Bucle(unittest.TestCase):
         avisos = [m for m in self.a.ctx.mensajes if str(m.get("content")).startswith("No pude leer tu llamada")]
         self.assertEqual(len(avisos), 2)
 
-    def test_una_respuesta_con_texto_no_cambia(self):
-        self.guion = [texto("Ya está revisado.\n<tool_call>{mal</tool_call>")]
-        self.assertEqual(self.a.tarea("revisa"), "Ya está revisado.")
+    def avisos_de_ilegible(self) -> int:
+        return sum(str(m.get("content")).startswith("No pude leer tu llamada") for m in self.a.ctx.mensajes)
+
+    def test_una_llamada_ilegible_tras_una_frase_se_pide_otra_vez(self):
+        self.guion = [texto("Voy a crearlo.\n<tool_call>{mal</tool_call>"), pide(escribe("a.txt")), texto("Hecho.")]
+        self.assertEqual(self.a.tarea("crea a.txt"), "Hecho.")
+        self.assertTrue((self.dir / "a.txt").is_file())
+        self.assertEqual(self.avisos_de_ilegible(), 1)
+
+    def test_tras_una_frase_tambien_se_para_a_la_tercera(self):
+        self.guion = [texto("Voy.\n<tool_call>{mal</tool_call>") for _ in range(4)]
+        self.assertTrue(self.a.tarea("crea a.txt").startswith("Detenido:"))
+        self.assertEqual((self.avisos_de_ilegible(), len(self.guion)), (2, 1))
+
+    def test_con_el_plan_a_medias_el_aviso_es_el_de_la_llamada(self):
+        self.a.h.plan_texto = lambda: "- [ ] paso"
+        self.guion = [texto("Voy.\n<tool_call>{mal</tool_call>"), texto("¿Sigo?")]
+        self.assertEqual(self.a.tarea("crea a.txt"), "¿Sigo?")
+        self.assertEqual(self.avisos_de_ilegible(), 1)
+
+    def test_una_mencion_o_un_ejemplo_con_texto_detras_no_piden_nada(self):
+        self.guion = [texto("Así sería:\n<tool_call>{mal</tool_call>\nYa está revisado.")]
+        self.assertTrue(self.a.tarea("revisa").endswith("Ya está revisado."))
+        self.assertEqual(self.avisos_de_ilegible(), 0)
+
+    def test_si_antes_pregunta_contesta_el_usuario(self):
+        self.guion = [texto("¿Lo creo yo?\n<tool_call>{mal</tool_call>")]
+        self.assertEqual(self.a.tarea("crea a.txt"), "¿Lo creo yo?")
+        self.assertEqual(self.avisos_de_ilegible(), 0)
 
     def avisos_de_ejemplo(self) -> int:
         return sum(str(m.get("content")).startswith("No ejecuté el bloque") for m in self.a.ctx.mensajes)
@@ -183,6 +210,15 @@ class Bucle(unittest.TestCase):
 class Ejemplos(unittest.TestCase):
     def nombres(self, t: str, **k) -> list[str]:
         return [c["name"] for c in llamadas_en_texto(t, **k)]
+
+    def test_cuando_la_respuesta_acaba_en_una_llamada(self):
+        for t in ("Voy.\n<tool_call>{mal</tool_call>", 'Voy.\n<tool_call>\n{"name": {mal}}',
+                  "Voy.\n<tool_call>\n<function=no_hay>", 'Voy.\n<tool_call>\nescribir(ruta="x")\n</tool_call>\n',
+                  "<tool_call>{a</tool_call>\n<tool_call>{b</tool_call>"):
+            self.assertTrue(acaba_en_llamada(t), t)
+        for t in ("La etiqueta es `<tool_call>` y dentro va el JSON.", "<tool_call>{mal</tool_call>\nEs un ejemplo.",
+                  "Así:\n```\n<tool_call>{mal</tool_call>\n```", "Se cierra con </tool_call>", "Usa <tool_call>"):
+            self.assertFalse(acaba_en_llamada(t), t)
 
     def test_con_texto_detras_no_es_una_llamada(self):
         for t in (f"{EN_JSON}\nEs un ejemplo.", f"{EN_PYTHON}\nEs un ejemplo.", f"Podrías usar:\n{EN_PYTHON}"):

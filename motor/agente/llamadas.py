@@ -174,6 +174,13 @@ def llamadas_en_texto(texto: str, genericos: bool = True) -> list:
     return out
 
 
+def acaba_en_llamada(texto: str) -> bool:
+    """La respuesta termina en un <tool_call> (cerrado, o a medias con pinta de llamada): quería usar una herramienta.
+    Con texto detrás, entre comillas o dentro de un bloque ``` es una mención o un ejemplo."""
+    dentro = r"(?:(?!</?tool_call>).)*"
+    return bool(re.search(rf"<tool_call>(?:{dentro}</tool_call>\s*|\s*(?:[\[{{]|<function=){dentro})\Z", texto, re.DOTALL))
+
+
 def sin_llamadas(texto: str) -> str:
     """El texto del modelo sin las llamadas que se sacaron de él."""
     texto = re.sub(r"<tool_call>.*?(</tool_call>|$)|<function=[\w.-]+>.*?(</function>|$)", "", texto, flags=re.DOTALL)

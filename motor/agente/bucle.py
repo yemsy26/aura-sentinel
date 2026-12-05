@@ -12,7 +12,7 @@ from . import mapa as mapa_repo
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
 from .herramientas import Herramientas, archivos_pedidos, despachar
-from .llamadas import argumentos, coaccionar, hay_bloques, llamadas_en_texto, registrar, sin_llamadas
+from .llamadas import acaba_en_llamada, argumentos, coaccionar, hay_bloques, llamadas_en_texto, registrar, sin_llamadas
 from .prompts import REGLAS_USUARIO, entorno, sistema
 from .proyecto import es_codigo, ignorado
 from .revision import aprobada, mtime_fuentes, revisar
@@ -250,7 +250,8 @@ class Agente:
                 return msg
 
             if not llamadas:
-                ilegible = not contenido and "<tool_call>" in r["content"]
+                ilegible = "<tool_call>" in r["content"] and (  # con una pregunta delante, contesta el usuario
+                    not contenido or not contenido.endswith("?") and acaba_en_llamada(r["content"]))
                 respuesta = self._sin_llamadas(contenido, r["finish_reason"], m, ilegible)
                 if respuesta is None:
                     continue
@@ -356,6 +357,18 @@ class Agente:
                 "Tu respuesta se cortó por longitud. Divide el trabajo: archivos más pequeños (módulos) "
                 "y una llamada a escribir por archivo.")})
             return None
+        if ilegible:  # un <tool_call> que no se puede leer: sin esto la tarea acababa como si no hubiera pedido nada
+            if contenido:
+                self._salida("nota", f"· {contenido[:300]}", "gris")
+            m.ilegibles += 1
+            if m.ilegibles <= 2:
+                self.ctx.mensajes.append({"role": "user", "content": (
+                    "No pude leer tu llamada: el JSON está mal escrito (revisa las comillas y las barras dentro de los "
+                    "textos) o esa herramienta no existe. Repítela. Si no querías usar ninguna herramienta, responde "
+                    "sin la etiqueta <tool_call>.")})
+                return None
+            return self._detener("el modelo pidió una herramienta con una llamada que no se puede leer y no la corrigió. "
+                                 "Escribe 'continúa' o prueba con otro modelo.", m.actuo)
         pendiente = "- [ ]" in self.h.plan_texto()
         pregunta = contenido.rstrip().endswith("?")
         # m4221: cuentan las líneas dentro de los bloques; un resumen largo con órdenes cortas se perdía
@@ -393,15 +406,6 @@ class Agente:
             m.rechazos_fin += 1
             self.ctx.mensajes.append({"role": "user", "content": f"{motivo}\nCuando esté, llama a terminar."})
             return None
-        if ilegible:  # un <tool_call> que no se puede leer: sin esto la tarea acababa con una respuesta vacía
-            m.ilegibles += 1
-            if m.ilegibles <= 2:
-                self.ctx.mensajes.append({"role": "user", "content": (
-                    "No pude leer tu llamada: el JSON está mal escrito (revisa las comillas y las barras dentro de los "
-                    "textos) o esa herramienta no existe. Repítela.")})
-                return None
-            return self._detener("el modelo pidió una herramienta con una llamada que no se puede leer y no la corrigió. "
-                                 "Escribe 'continúa' o prueba con otro modelo.", m.actuo)
         if m.encargo and not m.actuo and caps.get("trained_for_tool_use") is False:
             contenido = (f"[AVISO: el modelo {self.llm.modelo} no está entrenado para usar herramientas y no ha hecho "
                          "nada en el proyecto. Elige uno con «tool use», como qwen3.6-35b-a3b.]\n" + contenido)
