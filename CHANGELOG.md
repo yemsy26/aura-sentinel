@@ -5,6 +5,20 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.35] — 2026-12-04 (las órdenes peligrosas escritas de otra forma ya piden permiso)
+
+Cambia solo el motor.
+
+- **Las órdenes peligrosas escritas de otra forma ya piden permiso.** Antes algunas se ejecutaban sin preguntar según cómo estuvieran escritas: borrar carpetas con las opciones en otro orden, separadas o abreviadas; git, kubectl, docker, helm, terraform o npm llamados con `.exe`/`.cmd` o con opciones antes de la subórden; envíos a otra máquina sin `http://`; y cerrar varios procesos en una misma orden.
+- **En órdenes encadenadas, las transacciones de blockchain se juzgan una por una:** el `--url` de una orden ya no vale para las demás.
+- **Cambia la conducta:** verás pedir permiso en órdenes que antes pasaban solas. Puede preguntar de más cuando una orden solo escribe el texto de una petición (por ejemplo, con `echo`). A cambio, una orden de blockchain contra la red local seguida de `;` deja de preguntar.
+- Sin cubrir:
+  - La detección sigue leyendo el texto de la orden, sin analizar la shell: no es una caja de arena y todavía hay formas de borrar, cerrar procesos o enviar datos que no preguntan. En un proyecto en el que no confíes, no cuentes con ella.
+- Medido: 1298 pruebas del motor sin fallos (6 omitidas, 6 más que en la 4.13.34), 24 de la interfaz y 25 del programa de escritorio (1 omitida); ruff limpio. Las condiciones se fijaron antes de cambiar el código y las sondas solo llaman a la detección, sin ejecutar ninguna orden.
+  **No medido:** no se ha probado desde la aplicación ni con el modelo real.
+
+---
+
 ## [4.13.34] — 2026-12-04 (una tarea sin terminar ya se ve como «Sin terminar»; el aviso de borrado fuera del proyecto sale también sin `terminar`; los modelos «autor/nombre» encuentran su carpeta)
 
 Cambia el motor y la aplicación.
