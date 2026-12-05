@@ -175,10 +175,21 @@ def llamadas_en_texto(texto: str, genericos: bool = True) -> list:
 
 
 def acaba_en_llamada(texto: str) -> bool:
-    """La respuesta termina en un <tool_call> (cerrado, o a medias con pinta de llamada): quería usar una herramienta.
-    Con texto detrás, entre comillas o dentro de un bloque ``` es una mención o un ejemplo."""
+    """La respuesta termina en una llamada (<tool_call> cerrado, o a medias con pinta de llamada; <function=,
+    [TOOL_CALLS] o <|python_tag|>): quería usar una herramienta. Con texto detrás, entre comillas o dentro de un
+    bloque ``` es una mención o un ejemplo."""
     dentro = r"(?:(?!</?tool_call>).)*"
-    return bool(re.search(rf"<tool_call>(?:{dentro}</tool_call>\s*|\s*(?:[\[{{]|<function=){dentro})\Z", texto, re.DOTALL))
+    if re.search(rf"<tool_call>(?:{dentro}</tool_call>\s*|\s*(?:[\[{{]|<function=){dentro})\Z", texto, re.DOTALL):
+        return True
+    funcion = (r"<function=[\w.-]+>(?=\s*(?:<parameter=|\{|</function>))"
+               r"(?:(?:(?!</?function[=>]).)*</function>\s*(?:</tool_call>\s*)?|(?:(?!</function>).)*)\Z")
+    mistral = r"\[TOOL_CALLS\](?=\s*(?:[\w.-]+\[ARGS\]|\[\s*\{|\{)).*[}\]]\s*\Z"
+    llama = r"<\|python_tag\|>(?=\s*[\[{]).*(?:[}\]]|<\|eo[mt]_id\|>)\s*\Z"
+    for patron in (funcion, mistral, llama):
+        m = re.search(patron, texto, re.DOTALL)
+        if m and texto[:m.start()].count("```") % 2 == 0 and not texto[:m.start()].endswith("`"):
+            return True
+    return False
 
 
 def llamadas_rotas(texto: str) -> int:

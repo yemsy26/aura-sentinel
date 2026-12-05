@@ -260,8 +260,11 @@ class Agente:
                 return msg
 
             if not llamadas:
-                ilegible = "<tool_call>" in r["content"] and (  # con una pregunta delante, contesta el usuario
-                    not contenido or not contenido.endswith("?") and acaba_en_llamada(r["content"]))
+                acaba = acaba_en_llamada(r["content"])
+                if acaba:  # sin lo ilegible; también fuera de <tool_call>
+                    contenido = sin_llamadas(r["content"])
+                ilegible = "<tool_call>" in r["content"] and not contenido or (  # con una pregunta delante, contesta
+                    acaba and not contenido.endswith("?"))  # el usuario
                 respuesta = self._sin_llamadas(contenido, r["finish_reason"], m, ilegible)
                 if respuesta is None:
                     continue
@@ -382,7 +385,7 @@ class Agente:
                 "Tu respuesta se cortó por longitud. Divide el trabajo: archivos más pequeños (módulos) "
                 "y una llamada a escribir por archivo.")})
             return None
-        if ilegible:  # un <tool_call> que no se puede leer: sin esto la tarea acababa como si no hubiera pedido nada
+        if ilegible:  # una llamada que no se puede leer: sin esto la tarea acababa como si no hubiera pedido nada
             if contenido:
                 self._salida("nota", f"· {contenido[:300]}", "gris")
             m.ilegibles += 1
@@ -390,7 +393,7 @@ class Agente:
                 self.ctx.mensajes.append({"role": "user", "content": (
                     "No pude leer tu llamada: el JSON está mal escrito (revisa las comillas y las barras dentro de los "
                     "textos) o esa herramienta no existe. Repítela. Si no querías usar ninguna herramienta, responde "
-                    "sin la etiqueta <tool_call>.")})
+                    "sin esa etiqueta.")})
                 return None
             return self._detener("el modelo pidió una herramienta con una llamada que no se puede leer y no la corrigió. "
                                  "Escribe 'continúa' o prueba con otro modelo.", m.actuo)

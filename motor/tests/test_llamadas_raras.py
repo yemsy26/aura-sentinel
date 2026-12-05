@@ -145,6 +145,41 @@ class Bucle(unittest.TestCase):
         avisos = [m for m in self.a.ctx.mensajes if str(m.get("content")).startswith("No pude leer tu llamada")]
         self.assertEqual(len(avisos), 2)
 
+    OTROS_ROTOS = (
+        "<function=escrbir><parameter=ruta>a.txt</parameter></function>",
+        "<function=escribir>{mal</function>",
+        "<function=escrbir>\n<parameter=ruta>\na.txt",
+        '[TOOL_CALLS]escribir[ARGS]{"ruta": }',
+        '[TOOL_CALLS][{"name": "escrbir", "arguments": {}}]',
+        '<|python_tag|>{"name": "escribir", mal}',
+        '<|python_tag|>{"name": "escrbir", "parameters": {}}<|eom_id|>',
+    )
+
+    def test_otros_formatos_ilegibles_se_piden_otra_vez(self):
+        for roto in self.OTROS_ROTOS:
+            for t in (roto, "Voy a crearlo.\n" + roto):
+                with self.subTest(t=t):
+                    self.assertEqual(llamadas_en_texto(t), [])
+                    self.assertTrue(acaba_en_llamada(t))
+
+    def test_menciones_y_ejemplos_de_otros_formatos_no_se_avisan(self):
+        for t in ("Mistral usa [TOOL_CALLS] antes de la llamada.", "Llama usa <|python_tag|> y luego JSON",
+                  "Qwen escribe <function=nombre> y los parámetros.", "La etiqueta es `<function=x>{`",
+                  "```\n<function=x>{mal</function>\n```", "```\n[TOOL_CALLS][{mal}]", "[TOOL_CALLS][{mal}] es el formato.",
+                  "<function=x>{mal</function> es un ejemplo."):
+            with self.subTest(t=t):
+                self.assertFalse(acaba_en_llamada(t))
+
+    def test_en_la_tarea_un_function_ilegible_avisa_y_se_para_a_la_tercera(self):
+        self.guion = [texto("Voy.\n<function=escrbir>{mal</function>") for _ in range(4)]
+        self.assertTrue(self.a.tarea("crea a.txt").startswith("Detenido:"))
+        self.assertEqual((self.avisos_de_ilegible(), len(self.guion)), (2, 1))
+
+    def test_con_una_pregunta_delante_de_otro_formato_contesta_el_usuario(self):
+        self.guion = [texto('¿Lo creo?\n[TOOL_CALLS]escribir[ARGS]{"ruta": }')]
+        self.assertEqual(self.a.tarea("crea a.txt"), "¿Lo creo?")
+        self.assertEqual(self.avisos_de_ilegible(), 0)
+
     def avisos_de_ilegible(self) -> int:
         return sum(str(m.get("content")).startswith("No pude leer tu llamada") for m in self.a.ctx.mensajes)
 
