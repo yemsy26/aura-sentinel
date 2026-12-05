@@ -5,6 +5,24 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.36] — 2026-12-05 (una llamada a herramienta mal escrita por el modelo ya no tira la tarea ni se pierde sin aviso)
+
+Cambia solo el motor.
+
+- **Una llamada mal escrita ya no tira la tarea ni la deja sin respuesta.** Unos argumentos que no son un objeto (una lista, un texto o un número) detenían la tarea con error; las llamadas posteriores a `terminar` o a la 5.ª repetición quedaban sin resultado; un JSON con saltos de línea sin escapar no se reconocía, y un `<tool_call>` ilegible acababa en una respuesta vacía.
+- **Un ejemplo de código en la respuesta ya no se ejecuta como una llamada.** Un bloque `json` solo vale si la respuesta acaba en él y uno `python` si no hay nada más; ninguno si el modelo ya había hecho llamadas nativas. Los bloques `tool_code`/`tool_call` y las marcas de llamada se siguen ejecutando.
+- **Una llamada ilegible detrás de una frase, o rota junto a una buena, ya no se pierde sin aviso.** Las buenas se ejecutan, sale un aviso, el modelo se entera y `terminar` no cierra la tarea.
+- **Cambia la conducta:** ante llamadas ilegibles el modelo recibe avisos para repetirlas y, si insiste, la tarea acaba con «Detenido:».
+- Sin cubrir:
+  - Si la respuesta menciona `<tool_call>`, el texto mostrado se recorta desde ahí.
+  - `[TOOL_CALLS]`, `<|python_tag|>` y `<function=` sueltos e ilegibles no reciben aviso, y de dos JSON en un mismo bloque con el segundo roto, el roto se pierde.
+  - La fase de plan del modo grande y «Probar modelo» no miran las llamadas rotas.
+  - Sin llamadas nativas previas, una explicación que acaba en un ejemplo JSON se sigue ejecutando.
+- Medido: 1327 pruebas del motor sin fallos (6 omitidas, 29 más que en la 4.13.35), 24 de la interfaz y 25 del programa de escritorio (1 omitida); ruff limpio. Tanda de 12 misiones con Qwen3.6-35B-A3B: 9 de 12 funcionaron en la primera pasada; las 3 que no, funcionaron en sus 2 repeticiones (12 de 12 por mayoría). En una de esas pasadas, un `test.bat` en la raíz de un proyecto con el código en una subcarpeta dijo `[OK]` sin ejecutar ninguna prueba; sin arreglar.
+  **No medido:** el modelo no escribió ninguna llamada rota en esa tanda, así que los avisos nuevos solo están probados con un modelo de guion. No se ha probado desde la aplicación ni con otros modelos.
+
+---
+
 ## [4.13.35] — 2026-12-04 (las órdenes peligrosas escritas de otra forma ya piden permiso)
 
 Cambia solo el motor.
