@@ -3,14 +3,14 @@
 Carga el modelo si hace falta (ajustado a la VRAM) y le hace dos peticiones cortas, las mismas que una misión: crear un
 archivo con una herramienta y, con el resultado, terminar. No toca ningún proyecto. python -m agente --probar-modelo X"""
 import ctypes
-import json
 import os
 import time
 
 from . import compat
 from . import modelo as cargador
+from .contexto import json_valido
 from .esquemas import ESQUEMAS
-from .llamadas import llamadas_en_texto
+from .llamadas import argumentos, llamadas_en_texto
 from .llm import LLM, ErrorLLM, detectar, info_modelo, listar_modelos
 
 HERRAMIENTAS = [e for e in ESQUEMAS if e["function"]["name"] in ("escribir", "terminar")]
@@ -51,7 +51,7 @@ def cabida(info: dict, vram: tuple[int, int] | None, ram: int | None, cargado: b
 
 def _args(c: dict) -> dict:
     try:
-        return json.loads(c.get("arguments") or "{}")
+        return argumentos(c.get("arguments"))
     except ValueError:
         return {}
 
@@ -103,7 +103,8 @@ def probar(cfg: dict, clave: str, avisar=print) -> dict:
         if d["herramienta_ok"]:
             c.setdefault("id", "prueba1")
             mensajes += [{"role": "assistant", "content": "", "tool_calls": [
-                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}]},
+                {"id": c["id"], "type": "function",
+                 "function": {"name": c["name"], "arguments": json_valido(c["arguments"])}}]},
                 {"role": "tool", "tool_call_id": c["id"], "content": "OK creado: hola.txt (1 línea)."},
                 {"role": "user", "content": "Ya está hecho. Termina la tarea con la herramienta terminar."}]
             t = time.time()

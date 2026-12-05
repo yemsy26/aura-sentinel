@@ -18,6 +18,20 @@ def registrar(esquemas: list) -> None:
 registrar([*ESQUEMAS, ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, *esquemas_mcp([])])
 
 
+def argumentos(crudo: str | None) -> dict:
+    """Los argumentos de una llamada, como objeto. Hay modelos y servidores que mandan [] o null (sin argumentos), el
+    objeto codificado dos veces o saltos de línea sin escapar. ValueError si no hay objeto: el modelo lo lee y repite
+    la llamada (antes, una lista o un número tiraban la tarea entera)."""
+    obj = json.loads(crudo or "{}", strict=False)
+    if isinstance(obj, str) and obj.lstrip()[:1] in ("{", ""):
+        obj = json.loads(obj, strict=False) if obj.strip() else {}
+    if obj is None or obj == []:
+        return {}
+    if not isinstance(obj, dict):
+        raise ValueError('tienen que ser un objeto {"parametro": valor}')  # noqa: TRY004 (ValueError: lo capturan)
+    return obj
+
+
 def coaccionar(nombre: str, args: dict) -> dict:
     """Los modelos pequeños mandan '3' en vez de 3 o 'true' en vez de true."""
     for k, tipo in TIPOS.get(nombre, {}).items():
@@ -46,7 +60,7 @@ def _llamada(nombre, args) -> dict | None:
     """Llamada válida solo si la herramienta existe (en texto libre, un JSON cualquiera no debe ejecutarse)."""
     if isinstance(args, str):
         try:
-            args = json.loads(args) if args.strip() else {}
+            args = json.loads(args, strict=False) if args.strip() else {}
         except ValueError:
             return None
     if nombre not in TIPOS or not isinstance(args, dict):
@@ -68,7 +82,7 @@ def _de_json(obj) -> list:
 
 def _jsons(texto: str) -> list:
     """Los objetos o listas JSON seguidos que empiezan el texto (separados por espacios, comas o ';')."""
-    dec, out, i = json.JSONDecoder(), [], 0
+    dec, out, i = json.JSONDecoder(strict=False), [], 0  # el contenido de un archivo llega con saltos sin escapar
     while (m := re.compile(r"[\s,;]*([\[{])").match(texto, i)):
         try:
             obj, i = dec.raw_decode(texto, m.start(1))

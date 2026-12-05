@@ -12,7 +12,7 @@ from . import mapa as mapa_repo
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
 from .herramientas import Herramientas, archivos_pedidos, despachar
-from .llamadas import coaccionar, llamadas_en_texto, registrar, sin_llamadas
+from .llamadas import argumentos, coaccionar, llamadas_en_texto, registrar, sin_llamadas
 from .prompts import REGLAS_USUARIO, entorno, sistema
 from .proyecto import es_codigo, ignorado
 from .revision import aprobada, mtime_fuentes, revisar
@@ -66,6 +66,7 @@ class _Marcha:
     empujones: int = 0
     encargo: bool = False  # mandato largo (no una pregunta ni «continúa»): se hace con herramientas
     actuo: bool = False  # el modelo llamó a alguna herramienta en esta tarea
+    ilegibles: int = 0  # llamadas seguidas que no se pudieron leer
 
 
 class Agente:
@@ -247,7 +248,8 @@ class Agente:
                 return msg
 
             if not llamadas:
-                respuesta = self._sin_llamadas(contenido, r["finish_reason"], m)
+                ilegible = not contenido and "<tool_call>" in r["content"]
+                respuesta = self._sin_llamadas(contenido, r["finish_reason"], m, ilegible)
                 if respuesta is None:
                     continue
                 return respuesta
@@ -257,9 +259,11 @@ class Agente:
             if contenido:
                 self._salida("nota", f"· {contenido[:300]}", "gris")
             hubo_error = False
-            for c in llamadas:
+            for i, c in enumerate(llamadas):
                 fin, error = self._atender(c, r["finish_reason"], paso, m)
                 if fin is not None:
+                    for sobrante in llamadas[i + 1:]:  # toda llamada del historial necesita su resultado
+                        self.ctx.herramienta(sobrante["id"], "No se ejecutó: la tarea terminó antes.")
                     return fin
                 hubo_error |= error
             if hubo_error and m.modo == "auto":
@@ -341,7 +345,7 @@ class Agente:
         m.razonar = m.modo == "on"
         return r, llamadas, contenido
 
-    def _sin_llamadas(self, contenido: str, fin: str, m: _Marcha) -> str | None:
+    def _sin_llamadas(self, contenido: str, fin: str, m: _Marcha, ilegible: bool = False) -> str | None:
         """El modelo respondió sin pedir nada: la respuesta final, o None si hay que empujarlo a seguir."""
         self.ctx.asistente(contenido, [])
         if fin == "length":
@@ -380,6 +384,15 @@ class Agente:
             m.rechazos_fin += 1
             self.ctx.mensajes.append({"role": "user", "content": f"{motivo}\nCuando esté, llama a terminar."})
             return None
+        if ilegible:  # un <tool_call> que no se puede leer: sin esto la tarea acababa con una respuesta vacía
+            m.ilegibles += 1
+            if m.ilegibles <= 2:
+                self.ctx.mensajes.append({"role": "user", "content": (
+                    "No pude leer tu llamada: el JSON está mal escrito (revisa las comillas y las barras dentro de los "
+                    "textos) o esa herramienta no existe. Repítela.")})
+                return None
+            return self._detener("el modelo pidió una herramienta con una llamada que no se puede leer y no la corrigió. "
+                                 "Escribe 'continúa' o prueba con otro modelo.", m.actuo)
         if m.encargo and not m.actuo and caps.get("trained_for_tool_use") is False:
             contenido = (f"[AVISO: el modelo {self.llm.modelo} no está entrenado para usar herramientas y no ha hecho "
                          "nada en el proyecto. Elige uno con «tool use», como qwen3.6-35b-a3b.]\n" + contenido)
@@ -393,7 +406,7 @@ class Agente:
         """Una llamada del modelo: (respuesta final si con ella acaba la tarea, si el resultado es un error)."""
         t_llamada = time.time()
         try:
-            args = coaccionar(c["name"], json.loads(c["arguments"] or "{}", strict=False))
+            args = coaccionar(c["name"], argumentos(c["arguments"]))
         except ValueError as e:
             if fin == "length":  # se acabó el máximo de una respuesta en mitad de la llamada
                 resultado = (f"Tu llamada a {c['name']} se CORTÓ: superó el máximo de una respuesta. No la repitas "
@@ -405,7 +418,12 @@ class Agente:
             self.ctx.herramienta(c["id"], resultado)
             self._mostrar(paso, c["name"], {}, resultado)
             self._medir(c, {}, t_llamada, resultado)
+            m.ilegibles += 1
+            if m.ilegibles >= 5:  # un cerebro que insiste no gasta los 200 pasos
+                return self._detener("el modelo pidió 5 veces seguidas una herramienta con argumentos que no se pueden "
+                                     "leer.", True), False
             return None, True
+        m.ilegibles = 0
 
         if c["name"] in self.h.mcp.propias:  # lo mismo que mcp_usar: permiso, «datos externos», plan por aprobar
             servidor, herramienta = self.h.mcp.propias[c["name"]]
@@ -449,6 +467,13 @@ class Agente:
         self._medir(c, args, t_llamada, resultado)
         self.ctx.herramienta(c["id"], resultado)
         return None, bool(re.match(ES_ERROR, resultado))
+
+    def _detener(self, motivo: str, actuo: bool) -> str:
+        """Parada antes de tiempo. Empieza por «Detenido» para que la tarea cuente como sin terminar (grande.INCOMPLETA)."""
+        rescate = self._rescatar() if actuo else ""
+        msg = (self._peligro_borrados() if actuo else "") + f"Detenido: {motivo}{rescate}"
+        self._salida("aviso", msg, "rojo")
+        return msg
 
     def _peligro_borrados(self) -> str:
         """Lo primero que lee el usuario si el código entregado aún borra fuera del proyecto: su test.bat y su programa

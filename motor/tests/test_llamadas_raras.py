@@ -1,0 +1,150 @@
+"""Llamadas mal escritas, como las mandan otros modelos y servidores:
+- argumentos que no son un objeto ([...], "x", 5) tiraban la tarea entera con AttributeError;
+- las llamadas posteriores a «terminar» (o a la 5.ª repetición) quedaban en el historial sin resultado;
+- un JSON con saltos de línea sin escapar no se reconocía, y un <tool_call> ilegible acababa en una respuesta vacía."""
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from agente import config, grande
+from agente.bucle import Agente
+from agente.contexto import json_valido
+from agente.llamadas import argumentos, llamadas_en_texto
+
+NO_OBJETOS = ('[{"ruta": "a.txt"}]', "[1]", '"x"', "5", "true")
+
+
+def texto(t: str) -> dict:
+    return {"content": t, "finish_reason": "stop", "usage": {}, "tool_calls": []}
+
+
+def pide(*llamadas: tuple[str, str]) -> dict:
+    """Un turno con llamadas nativas: (herramienta, argumentos tal como llegan del servidor)."""
+    return {"content": "", "finish_reason": "tool_calls", "usage": {},
+            "tool_calls": [{"id": f"c{i}", "name": n, "arguments": a} for i, (n, a) in enumerate(llamadas)]}
+
+
+def escribe(ruta: str, contenido: str = "hola\n") -> tuple[str, str]:
+    return "escribir", json.dumps({"ruta": ruta, "contenido": contenido})
+
+
+class Argumentos(unittest.TestCase):
+    def test_formas_que_valen_como_objeto(self):
+        for crudo in (None, "", "{}", "[]", "null", '""'):
+            self.assertEqual(argumentos(crudo), {}, crudo)
+        self.assertEqual(argumentos(json.dumps(json.dumps({"ruta": "a"}))), {"ruta": "a"})  # codificado dos veces
+        self.assertEqual(argumentos('{"contenido": "uno\ndos\t3"}'), {"contenido": "uno\ndos\t3"})
+
+    def test_lo_que_no_es_objeto_es_un_error_que_el_modelo_puede_leer(self):
+        for crudo in (*NO_OBJETOS, '{"ruta": "cort'):
+            with self.assertRaises(ValueError, msg=crudo):
+                argumentos(crudo)
+
+    def test_al_historial_solo_va_json_estricto(self):
+        self.assertEqual(json_valido('{"a":  1}'), '{"a":  1}')  # byte a byte: caché de prompt
+        self.assertEqual(json.loads(json_valido('{"a": "x\ny"}')), {"a": "x\ny"})
+        for crudo in (*NO_OBJETOS, '{"a": "cort', None):
+            self.assertEqual(json_valido(crudo), "{}", crudo)
+
+    def test_en_texto_se_leen_los_saltos_sin_escapar(self):
+        llamada = '{"name": "escribir", "arguments": {"ruta": "a.txt", "contenido": "uno\ndos"}}'
+        for texto_modelo in (f"<tool_call>{llamada}</tool_call>", llamada, f"[TOOL_CALLS][{llamada}]"):
+            halladas = llamadas_en_texto(texto_modelo)
+            self.assertEqual([c["name"] for c in halladas], ["escribir"], texto_modelo)
+            self.assertEqual(json.loads(halladas[0]["arguments"])["contenido"], "uno\ndos")
+
+
+class Bucle(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="agente_llamadas_"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.guion = []
+        prueba = self
+
+        class Falso:
+            def __init__(self, base, modelo, contexto, cfg):
+                self.base, self.modelo, self.contexto, self.cfg = base, modelo, contexto, cfg
+                self.info = {}
+
+            def chat(self, mensajes, herramientas, max_tokens, razonar, al_progreso=None):
+                return {"reasoning": "", **(prueba.guion.pop(0) if prueba.guion else texto("fin"))}
+
+        for p in (mock.patch("agente.bucle.cliente.detectar", lambda cfg: ("http://falso", "modelo-x", 32768)),
+                  mock.patch("agente.bucle.cliente.LLM", Falso), mock.patch("agente.bucle.entorno", lambda: "prueba")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.a = Agente(json.loads(json.dumps(config.DEFECTO)), self.dir, interactivo=False)
+        self.addCleanup(self.a.cerrar)
+        self.a._revisar = lambda *a, **k: ("REVISIÓN: aprobado", True)
+
+    def resultados(self) -> list[str]:
+        return [m["content"] for m in self.a.ctx.mensajes if m["role"] == "tool"]
+
+    def sin_resultado(self) -> list[str]:
+        faltan, ms = [], self.a.ctx.mensajes
+        for i, m in enumerate(ms):
+            pedidas = [tc["id"] for tc in m.get("tool_calls") or []]
+            siguen = {s.get("tool_call_id") for s in ms[i + 1:i + 1 + len(pedidas)] if s["role"] == "tool"}
+            faltan += [x for x in pedidas if x not in siguen]
+        return faltan
+
+    def test_argumentos_que_no_son_un_objeto_no_tiran_la_tarea(self):
+        for crudo in NO_OBJETOS:
+            self.guion = [pide(("escribir", crudo)), pide(escribe("a.txt")), texto("Hecho.")]
+            self.assertEqual(self.a.tarea("crea a.txt"), "Hecho.", crudo)
+        self.assertTrue(any(r.startswith("Argumentos JSON inválidos") for r in self.resultados()))
+        self.assertTrue((self.dir / "a.txt").is_file())
+
+    def test_cinco_ilegibles_seguidas_detienen_la_tarea(self):
+        self.guion = [pide(("escribir", "[1]")) for _ in range(6)]
+        r = self.a.tarea("crea a.txt")
+        self.assertTrue(r.startswith("Detenido:"), r)
+        self.assertTrue(grande.INCOMPLETA.match(r))
+        self.assertEqual(len(self.guion), 1)
+
+    def test_una_llamada_que_se_lee_reinicia_la_cuenta(self):
+        malas = [pide(("escribir", "[1]")) for _ in range(4)]
+        self.guion = [*malas, pide(escribe("a.txt")), *malas, texto("Hecho.")]
+        self.assertEqual(self.a.tarea("crea a.txt"), "Hecho.")
+
+    def test_lo_pedido_despues_de_terminar_no_se_ejecuta_pero_tiene_resultado(self):
+        self.guion = [pide(("terminar", '{"resumen": "listo"}'), escribe("tarde.txt"), escribe("tarde2.txt"))]
+        self.assertEqual(self.a.tarea("saluda"), "listo")
+        self.assertFalse((self.dir / "tarde.txt").exists())
+        self.assertEqual(self.sin_resultado(), [])
+
+    def test_tras_parar_por_repeticion_cada_llamada_tiene_resultado(self):
+        (self.dir / "a.txt").write_text("hola\n", encoding="utf-8")
+        self.guion = [pide(*[("leer", '{"ruta": "a.txt"}')] * 5, escribe("tarde.txt"))]
+        self.assertTrue(self.a.tarea("lee a.txt").startswith("Detenido:"))
+        self.assertFalse((self.dir / "tarde.txt").exists())
+        self.assertEqual(self.sin_resultado(), [])
+
+    def test_un_tool_call_ilegible_se_pide_otra_vez(self):
+        self.guion = [texto('<tool_call>{"name": "escribir", "arguments": {mal}}</tool_call>'),
+                      pide(escribe("a.txt")), texto("Hecho.")]
+        self.assertEqual(self.a.tarea("crea a.txt"), "Hecho.")
+        self.assertTrue((self.dir / "a.txt").is_file())
+
+    def test_si_sigue_ilegible_el_usuario_lee_que_paso(self):
+        self.guion = [texto("<tool_call>{mal</tool_call>") for _ in range(4)]
+        r = self.a.tarea("crea a.txt")
+        self.assertTrue(r.startswith("Detenido:"), r)
+        self.assertTrue(grande.INCOMPLETA.match(r))
+        self.assertEqual(len(self.guion), 1)  # dos avisos al modelo y a la tercera se para
+        avisos = [m for m in self.a.ctx.mensajes if str(m.get("content")).startswith("No pude leer tu llamada")]
+        self.assertEqual(len(avisos), 2)
+
+    def test_una_respuesta_con_texto_no_cambia(self):
+        self.guion = [texto("Ya está revisado.\n<tool_call>{mal</tool_call>")]
+        self.assertEqual(self.a.tarea("revisa"), "Ya está revisado.")
+
+
+if __name__ == "__main__":
+    unittest.main()

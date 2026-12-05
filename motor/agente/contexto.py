@@ -8,19 +8,26 @@ El historial es de solo-añadir entre compactaciones para aprovechar la caché d
 """
 import json
 
+from .llamadas import argumentos
 from .prompts import RESUMIR
 
 MAX_SALIDA = 16384  # tokens por respuesta (razonamiento incluido): un archivo grande en una sola llamada cabe
 
 
-def json_valido(argumentos: str | None) -> str:
-    """Los argumentos tal cual si son JSON; si no (llamada cortada por longitud), "{}". El servidor del modelo
-    responde HTTP 500 a todo historial que lleve una llamada con JSON roto, y la conversación quedaría inservible."""
+def json_valido(crudo: str | None) -> str:
+    """Los argumentos para el historial: tal cual si ya son un objeto en JSON estricto (byte a byte, por la caché de
+    prompt del servidor); si solo se leen con tolerancia, reescritos; si no (llamada cortada por longitud, una lista
+    suelta), "{}". El servidor del modelo responde HTTP 500 a todo historial que lleve una llamada con JSON roto, y la
+    conversación quedaría inservible."""
     try:
-        json.loads(argumentos or "{}", strict=False)
+        if isinstance(json.loads(crudo or "{}"), dict):
+            return crudo or "{}"
+    except ValueError:
+        pass
+    try:
+        return json.dumps(argumentos(crudo), ensure_ascii=False)
     except ValueError:
         return "{}"
-    return argumentos or "{}"
 
 
 COLA = 6  # mensajes recientes que nunca se tocan

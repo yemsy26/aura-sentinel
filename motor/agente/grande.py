@@ -22,7 +22,7 @@ from .autoria import es_ejecutable
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, ESQUEMAS
 from .herramientas import NO_VERSIONAR, archivos_pedidos, despachar, mover_plan, recortar
-from .llamadas import coaccionar, llamadas_en_texto, sin_llamadas
+from .llamadas import argumentos, coaccionar, llamadas_en_texto, sin_llamadas
 from .llm import ErrorLLM
 from .proyecto import normalizar
 from .verificacion import informe_proyecto, muertos_ahora
@@ -343,7 +343,7 @@ def planificar(agente, tarea: str) -> dict | str:
             continue
         for c in llamadas:
             try:
-                args = coaccionar(c["name"], json.loads(c["arguments"] or "{}", strict=False))
+                args = coaccionar(c["name"], argumentos(c["arguments"]))
             except ValueError as e:
                 args, resultado = {}, f"Argumentos JSON inválidos ({e}). Repite la llamada con JSON válido."
             else:
