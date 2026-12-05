@@ -5,6 +5,27 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.37] — 2026-12-05 (más llamadas mal escritas reciben aviso, y un `.bat` con forge fuera del proyecto ya no termina en `[OK]`)
+
+Cambia solo el motor.
+
+- **Un `.bat` con `forge` fuera de la carpeta del proyecto ya no termina en `[OK]` sin probar nada.** `forge` salía con 0 («Nothing to compile»); ahora `crear_bat` lo rechaza indicando el `cd` que falta y `verificar` lo marca como error.
+- **Las llamadas ilegibles con `[TOOL_CALLS]`, `<|python_tag|>` o `<function=` reciben el mismo aviso que las de `<tool_call>`:** el modelo se entera y, si insiste, la tarea acaba con «Detenido:».
+- **También la llamada rota junto a una buena en esos formatos.**
+- **Varias llamadas seguidas con `[TOOL_CALLS]` delante de cada una se ejecutan todas** (antes, ninguna).
+- **Un `<function=` escrito dentro del contenido de una llamada `<tool_call>` ya no la anula ni la sustituye.**
+- Sin cubrir:
+  - Un proyecto en su sitio con 0 pruebas sigue acabando en `[OK]`; fuera de `forge`, un `test.bat` puede decir `[OK]` sin ejecutar ninguna.
+  - De dos JSON en un mismo bloque `<tool_call>` con el segundo roto, el roto se pierde.
+  - La fase de plan del modo grande y «Probar modelo» no miran las llamadas rotas.
+  - `<|python_tag|>` con código que no es JSON no recibe aviso.
+  - Si la respuesta menciona `<tool_call>`, el texto mostrado se recorta desde ahí.
+  - Sin llamadas nativas previas, una explicación que acaba en un ejemplo JSON se sigue ejecutando.
+- Medido: 1339 pruebas del motor sin fallos (6 omitidas), 24 de la interfaz y 25 del programa de escritorio (1 omitida); ruff limpio.
+  **No medido:** estos cambios no se han probado con un modelo real (solo con un modelo de guion) ni desde la aplicación.
+
+---
+
 ## [4.13.36] — 2026-12-05 (una llamada a herramienta mal escrita por el modelo ya no tira la tarea ni se pierde sin aviso)
 
 Cambia solo el motor.
