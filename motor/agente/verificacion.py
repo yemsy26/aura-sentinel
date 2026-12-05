@@ -238,6 +238,28 @@ def _con_pruebas(p: Path) -> bool:
                or (isinstance(n, ast.FunctionDef) and n.name.startswith("test_")) for n in ast.walk(arbol))
 
 
+PREPARACION = ("setUp", "tearDown", "setUpClass", "tearDownClass", "asyncSetUp", "asyncTearDown")
+
+
+def preparacion_sin_llamar(arbol: ast.Module) -> list[tuple[int, str, str]]:
+    """(línea, clase, método): setUp y compañía en una clase `Test…` sin clase base. pytest no los llama (solo unittest.TestCase),
+    así que la carpeta temporal que preparan no existe y las pruebas escriben o borran los datos reales (m4241, gastos.json)."""
+    avisos = []
+    for c in arbol.body:
+        if not (isinstance(c, ast.ClassDef) and c.name.startswith("Test")) or c.decorator_list or c.keywords:
+            continue
+        if any(ast.unparse(b) != "object" for b in c.bases):
+            continue
+        metodos = [n for n in c.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        apagada = any(isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "__test__" for t in n.targets) for n in c.body)
+        if apagada or not any(m.name.startswith("test") for m in metodos):
+            continue
+        usados = {n.attr for n in ast.walk(c) if isinstance(n, ast.Attribute)}  # self.setUp(): lo llama el propio código
+        avisos += [(m.lineno, c.name, m.name) for m in metodos if m.name in PREPARACION and m.name not in usados
+                   and all(ast.unparse(d) == "classmethod" for d in m.decorator_list)]  # con @fixture sí lo llama pytest
+    return avisos
+
+
 def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> None:
     # test.py y tests.py también, si definen pruebas: el nombre que eligió Aura en una entrega con 17 pruebas, que así nunca se
     # corrieron. Un test.py que solo lanza test_app.py (m4133_neg3, p3_neg3) no es una prueba: pytest lo importaría y fallaría.
@@ -248,11 +270,14 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
             inf.avisos.append("No hay tests (test_*.py). Crea tests que importen tu código y comprueben los requisitos.")
         return
     propios = _modulos_proyecto(rutas)
+    sin_llamar = []
     for t in tests:
         try:
             arbol = ast.parse(t.read_text(encoding="utf-8", errors="replace"))
         except SyntaxError:
             continue
+        if t.name.startswith("test_") or t.name.endswith("_test.py") or t.name in NOMBRES_DE_PRUEBAS_SUELTOS:  # lo que recoge
+            sin_llamar += [(relativa(t, raiz), *x) for x in preparacion_sin_llamar(arbol)]
         importados = {n.module.split(".")[0] for n in ast.walk(arbol) if isinstance(n, ast.ImportFrom) and n.module}
         importados |= {a.name.split(".")[0] for n in ast.walk(arbol) if isinstance(n, ast.Import) for a in n.names}
         asserts = sum(isinstance(n, ast.Assert) for n in ast.walk(arbol)) + len(re.findall(r"\.assert\w+\(|pytest\.raises", t.read_text(encoding="utf-8", errors="replace")))
@@ -260,6 +285,12 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
             inf.avisos.append(f"{relativa(t, raiz)} no importa ningún módulo del proyecto: NO prueba tu código.")
         elif asserts == 0:
             inf.avisos.append(f"{relativa(t, raiz)} no tiene ningún assert: no comprueba nada.")
+    for rel, linea, clase, metodo in sin_llamar:
+        inf.errores.append(f"{rel}:{linea}: pytest NO llama a {clase}.{metodo}() porque la clase no hereda de unittest.TestCase: "
+                           "las pruebas pueden escribir o borrar los datos reales. Haz `class " + clase + "(unittest.TestCase):` "
+                           "(o usa setup_method). No he ejecutado las pruebas.")
+    if sin_llamar:
+        return  # correrlas aquí es correrlas sobre el proyecto real
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", PYTHONUTF8="1", MPLBACKEND="Agg")
     codigo, _ = correr_texto([python, "-c", "import pytest"], raiz, 30, env)
     # pytest solo recoge test_*.py y *_test.py: un test.py hay que dárselo por su nombre (y entonces, todos).
