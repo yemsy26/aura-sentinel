@@ -180,6 +180,35 @@ class Bucle(unittest.TestCase):
         self.assertEqual(self.a.tarea("crea a.txt"), "¿Lo creo?")
         self.assertEqual(self.avisos_de_ilegible(), 0)
 
+    def test_rota_junto_a_buena_en_otros_formatos(self):
+        f = "<function=escribir><parameter=ruta>a.txt</parameter><parameter=contenido>x</parameter></function>"
+        m = '[TOOL_CALLS]escribir[ARGS]{"ruta": "a.txt", "contenido": "x"}'
+        j = '{"name": "escribir", "arguments": {"ruta": "a.txt", "contenido": "x"}}'
+        for t in (f + "\n<function=escrbir></function>", f + "<function=escribir>{mal</function>",
+                  m + "escrbir[ARGS]{}", m + "[TOOL_CALLS]escribir[ARGS]{mal}", f'[TOOL_CALLS][{j}, {{"name": "escrbir"}}]',
+                  f"<|python_tag|>{j}; {{mal}}", f'<|python_tag|>{j}; {{"name": "escrbir"}}<|eom_id|>'):
+            with self.subTest(t=t):
+                self.assertEqual((len(llamadas_en_texto(t)), llamadas_rotas(t)), (1, 1))
+
+    def test_lo_que_no_es_una_llamada_rota(self):
+        j = '{"name": "escribir", "arguments": {"ruta": "a.txt", "contenido": "[TOOL_CALLS]x[ARGS]{mal <function=y>{"}}'
+        f = "<function=escribir><parameter=ruta>a.txt</parameter></function>"
+        for t in (f"<tool_call>{j}</tool_call>", f"[TOOL_CALLS][{j}]", f"<|python_tag|>{j}<|eom_id|>",
+                  f + " La etiqueta es `<function=x>{`", f + "\n```\n<function=x>{mal</function>\n```",
+                  f + " Qwen usa <function=nombre> así.", f'<|python_tag|>{j}; {{"dato": 1}}'):
+            with self.subTest(t=t):
+                self.assertEqual(llamadas_rotas(t), 0)
+
+    def test_tool_calls_repetido_se_leen_todas(self):
+        t = '[TOOL_CALLS]leer[ARGS]{"ruta": "a"}[TOOL_CALLS]leer[ARGS]{"ruta": "b"}'
+        self.assertEqual((len(llamadas_en_texto(t)), llamadas_rotas(t)), (2, 0))
+
+    def test_un_function_dentro_de_un_texto_no_es_otra_llamada(self):
+        dentro = "<function=leer><parameter=ruta>b</parameter></function>"
+        j = json.dumps({"name": "escribir", "arguments": {"ruta": "a.txt", "contenido": dentro}})
+        r = llamadas_en_texto(f"<tool_call>{j}</tool_call>")
+        self.assertEqual([c["name"] for c in r], ["escribir"])
+
     def avisos_de_ilegible(self) -> int:
         return sum(str(m.get("content")).startswith("No pude leer tu llamada") for m in self.a.ctx.mensajes)
 

@@ -153,16 +153,17 @@ def llamadas_en_texto(texto: str, genericos: bool = True) -> list:
     """Respaldo para modelos/servidores que escriben la llamada como texto en vez de usar tool_calls: Qwen
     (<tool_call>, <function=...>), Mistral ([TOOL_CALLS]), Llama (<|python_tag|>), Gemma (```tool_code) y JSON suelto
     ({"name": ..., "arguments": ...}). Antes solo se entendía el de Qwen: con otro modelo el agente no hacía nada."""
-    out = []
+    out, resto = [], texto
     for bloque in re.findall(r"<tool_call>(.*?)(?:</tool_call>|$)", texto, re.DOTALL):
-        if "<function=" not in bloque:
-            out += _jsons(bloque.strip())
-    for nombre, cuerpo in re.findall(r"<function=([\w.-]+)>(.*?)(?:</function>|$)", texto, re.DOTALL):
+        if halladas := _jsons(bloque.strip()):  # un <function=…> dentro de sus textos no es otra llamada
+            out += halladas
+            resto = resto.replace(bloque, "", 1)
+    for nombre, cuerpo in re.findall(r"<function=([\w.-]+)>(.*?)(?:</function>|$)", resto, re.DOTALL):
         args = {p: v.strip("\n") for p, v in re.findall(r"<parameter=([\w-]+)>\n?(.*?)\n?</parameter>", cuerpo, re.DOTALL)}
         out += [c for c in [_llamada(nombre, args if args or "{" not in cuerpo else cuerpo.strip())] if c]
     if not out and "[TOOL_CALLS]" in texto:
         resto = texto.split("[TOOL_CALLS]", 1)[1]
-        pares = re.findall(r"([\w.-]+)\[ARGS\](\{.*?\})(?=\s*(?:[\w.-]+\[ARGS\]|$))", resto, re.DOTALL)
+        pares = re.findall(r"([\w.-]+)\[ARGS\](\{.*?\})(?=\s*(?:(?:\[TOOL_CALLS\]\s*)?[\w.-]+\[ARGS\]|$))", resto, re.DOTALL)
         out = [c for n, a in pares if (c := _llamada(n, a))] or _jsons(resto.strip())
     if not out and "<|python_tag|>" in texto:
         out = _jsons(texto.split("<|python_tag|>", 1)[1].strip())
@@ -192,11 +193,57 @@ def acaba_en_llamada(texto: str) -> bool:
     return False
 
 
+def _ejemplo(texto: str, i: int) -> bool:
+    """Lo que empieza en `i` está dentro de un bloque ``` o entre comillas."""
+    return texto[:i].count("```") % 2 == 1 or texto[:i].endswith("`")
+
+
+def _jsons_rotos(texto: str, i: int) -> int:
+    """De los JSON seguidos desde `i`: los que nombran una herramienta y no dan llamada, más uno si el siguiente no se lee."""
+    dec, rotas = json.JSONDecoder(strict=False), 0
+    while m := re.compile(r"(?:[\s,;]|<\|eo[mt]_id\|>|<\|python_tag\|>)*([\[{])").match(texto, i):
+        try:
+            obj, i = dec.raw_decode(texto, m.start(1))
+        except ValueError:
+            return rotas + 1
+        rotas += sum(1 for o in (obj if isinstance(obj, list) else [obj])
+                     if isinstance(o, dict) and {"name", "function", "tool"} & o.keys() and not _de_json(o))
+    return rotas
+
+
+def _mistral_rotas(texto: str, i: int) -> int:
+    """nombre[ARGS]{…} uno tras otro; sin esa forma, JSON. Se salta cada objeto leído: su contenido no cuenta."""
+    par = re.compile(r"\s*(?:\[TOOL_CALLS\]\s*)?([\w.-]+)\[ARGS\]\s*(?=\{)")
+    dec, rotas, m = json.JSONDecoder(strict=False), 0, par.match(texto, i)
+    if not m:
+        return _jsons_rotos(texto, i)
+    while m:
+        try:
+            obj, i = dec.raw_decode(texto, m.end())
+            rotas += not _llamada(m[1], obj)
+            m = par.match(texto, i)
+        except ValueError:
+            rotas += 1
+            m = par.search(texto, m.end())
+    return rotas
+
+
 def llamadas_rotas(texto: str) -> int:
-    """Cuántos <tool_call> con pinta de llamada no dan ninguna: junto a una buena se perdían sin aviso."""
+    """Cuántas llamadas con pinta de tal no dan ninguna: junto a una buena se perdían sin aviso."""
     texto = re.sub(r"<parameter=[\w-]+>.*?</parameter>", "", texto, flags=re.DOTALL)  # contenido de un archivo
-    return sum(1 for b in re.findall(r"<tool_call>(.*?)(?:</tool_call>|$)", texto, re.DOTALL)
-               if b.lstrip().startswith(("{", "[", "<function=")) and not llamadas_en_texto(f"<tool_call>{b}</tool_call>"))
+    formas = {"[TOOL_CALLS]": (r"\s*(?:[\w.-]+\[ARGS\]|\[\s*\{|\{)", _mistral_rotas),
+              "<|python_tag|>": (r"\s*[\[{]", _jsons_rotos)}
+    # manda la marca que va primero: las que vengan después pueden ser contenido de sus argumentos
+    m = re.search(r"<tool_call>|<function=[\w.-]+>\s*[<{]|" + "|".join(
+        f"{re.escape(k)}(?={forma})" for k, (forma, _) in formas.items()), texto)
+    if m and m[0] in formas and not _ejemplo(texto, m.start()):
+        return formas[m[0]][1](texto, m.end())
+    rotas = sum(1 for b in re.findall(r"<tool_call>(.*?)(?:</tool_call>|$)", texto, re.DOTALL)
+                if b.lstrip().startswith(("{", "[", "<function=")) and not llamadas_en_texto(f"<tool_call>{b}</tool_call>"))
+    fuera = re.sub(r"<tool_call>.*?(?:</tool_call>|$)", "", texto, flags=re.DOTALL)
+    suelta = r"<function=[\w.-]+>(?=\s*(?:\{|</function>))(?:(?!<function=).)*?(?:</function>|\Z)"
+    return rotas + sum(1 for m in re.finditer(suelta, fuera, re.DOTALL)
+                       if not _ejemplo(fuera, m.start()) and not llamadas_en_texto(m[0], genericos=False))
 
 
 def sin_llamadas(texto: str) -> str:
