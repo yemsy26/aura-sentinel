@@ -181,6 +181,13 @@ def acaba_en_llamada(texto: str) -> bool:
     return bool(re.search(rf"<tool_call>(?:{dentro}</tool_call>\s*|\s*(?:[\[{{]|<function=){dentro})\Z", texto, re.DOTALL))
 
 
+def llamadas_rotas(texto: str) -> int:
+    """Cuántos <tool_call> con pinta de llamada no dan ninguna: junto a una buena se perdían sin aviso."""
+    texto = re.sub(r"<parameter=[\w-]+>.*?</parameter>", "", texto, flags=re.DOTALL)  # contenido de un archivo
+    return sum(1 for b in re.findall(r"<tool_call>(.*?)(?:</tool_call>|$)", texto, re.DOTALL)
+               if b.lstrip().startswith(("{", "[", "<function=")) and not llamadas_en_texto(f"<tool_call>{b}</tool_call>"))
+
+
 def sin_llamadas(texto: str) -> str:
     """El texto del modelo sin las llamadas que se sacaron de él."""
     texto = re.sub(r"<tool_call>.*?(</tool_call>|$)|<function=[\w.-]+>.*?(</function>|$)", "", texto, flags=re.DOTALL)

@@ -12,7 +12,16 @@ from . import mapa as mapa_repo
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
 from .herramientas import Herramientas, archivos_pedidos, despachar
-from .llamadas import acaba_en_llamada, argumentos, coaccionar, hay_bloques, llamadas_en_texto, registrar, sin_llamadas
+from .llamadas import (
+    acaba_en_llamada,
+    argumentos,
+    coaccionar,
+    hay_bloques,
+    llamadas_en_texto,
+    llamadas_rotas,
+    registrar,
+    sin_llamadas,
+)
 from .prompts import REGLAS_USUARIO, entorno, sistema
 from .proyecto import es_codigo, ignorado
 from .revision import aprobada, mtime_fuentes, revisar
@@ -68,6 +77,7 @@ class _Marcha:
     actuo: bool = False  # el modelo llamó a alguna herramienta en esta tarea
     orden: bool = False  # lo que escribió el usuario no es una pregunta
     ilegibles: int = 0  # llamadas seguidas que no se pudieron leer
+    perdidas: int = 0  # respuestas seguidas con una llamada rota junto a una buena
 
 
 class Agente:
@@ -262,13 +272,28 @@ class Agente:
             if contenido:
                 self._salida("nota", f"· {contenido[:300]}", "gris")
             hubo_error = False
+            rotas = 0 if r["tool_calls"] else llamadas_rotas(r["content"])
+            m.perdidas = m.perdidas + 1 if rotas else 0
+            if rotas:
+                self._salida("nota", f"· {rotas} llamada(s) del modelo no se pudieron leer y no se ejecutaron.", "amarillo")
             for i, c in enumerate(llamadas):
-                fin, error = self._atender(c, r["finish_reason"], paso, m)
+                if rotas and c["name"] == "terminar":  # daba por hecho algo que no se ejecutó
+                    self.ctx.herramienta(c["id"], "No terminé: otra llamada de tu respuesta no se pudo leer.")
+                    fin, error = None, True
+                    if m.perdidas > 2:
+                        fin = self._detener("el modelo quiso terminar con una llamada que no se puede leer y no la "
+                                            "corrigió. Escribe 'continúa' o prueba con otro modelo.", m.actuo)
+                else:
+                    fin, error = self._atender(c, r["finish_reason"], paso, m)
                 if fin is not None:
                     for sobrante in llamadas[i + 1:]:  # toda llamada del historial necesita su resultado
                         self.ctx.herramienta(sobrante["id"], "No se ejecutó: la tarea terminó antes.")
                     return fin
                 hubo_error |= error
+            if rotas:
+                self.ctx.mensajes[-1]["content"] += (
+                    f"\n[AVISO: {rotas} llamada(s) de tu respuesta NO se ejecutó: el JSON está mal escrito o esa "
+                    "herramienta no existe. Repítela bien escrita.]")
             if hubo_error and m.modo == "auto":
                 m.razonar = True  # pensar solo cuando hace falta (ahorra tokens)
         rescate = self._rescatar()  # antes del aviso: puede devolver otra versión del código

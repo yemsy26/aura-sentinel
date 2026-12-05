@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agente import config, grande
 from agente.bucle import Agente
 from agente.contexto import json_valido
-from agente.llamadas import acaba_en_llamada, argumentos, llamadas_en_texto
+from agente.llamadas import acaba_en_llamada, argumentos, llamadas_en_texto, llamadas_rotas
 
 NO_OBJETOS = ('[{"ruta": "a.txt"}]', "[1]", '"x"', "5", "true")
 EN_JSON = '```json\n{"name": "escribir", "arguments": {"ruta": "x.txt", "contenido": "ejemplo"}}\n```'
@@ -174,6 +174,40 @@ class Bucle(unittest.TestCase):
         self.guion = [texto("¿Lo creo yo?\n<tool_call>{mal</tool_call>")]
         self.assertEqual(self.a.tarea("crea a.txt"), "¿Lo creo yo?")
         self.assertEqual(self.avisos_de_ilegible(), 0)
+
+    BUENA = '<tool_call>{"name": "escribir", "arguments": {"ruta": "a.txt", "contenido": "hola"}}</tool_call>'
+    ROTA = '<tool_call>{"name": "escribir", "arguments": {mal}}</tool_call>'
+    FIN = '<tool_call>{"name": "terminar", "arguments": {"resumen": "listo"}}</tool_call>'
+
+    def test_la_rota_junto_a_una_buena_se_le_dice_al_modelo(self):
+        for t in (self.BUENA + self.ROTA, self.ROTA + "\n" + self.BUENA):
+            self.guion = [texto(t), texto("Hecho.")]
+            self.assertEqual(self.a.tarea("crea a.txt y b.txt"), "Hecho.")
+            self.assertTrue((self.dir / "a.txt").is_file())
+            self.assertIn("NO se ejecutó", self.resultados()[-1])
+            self.assertEqual(self.sin_resultado(), [])
+
+    def test_no_se_termina_con_una_llamada_perdida(self):
+        self.guion = [texto(self.ROTA + self.FIN), pide(("listar", "{}")), texto(self.FIN)]
+        self.assertEqual(self.a.tarea("saluda"), "listo")
+        self.assertEqual(self.guion, [])  # el primer terminar no cerró la tarea
+        self.assertEqual(self.sin_resultado(), [])
+
+    def test_si_insiste_en_terminar_con_la_rota_se_detiene(self):
+        self.guion = [texto(self.ROTA + self.FIN) for _ in range(4)]
+        r = self.a.tarea("saluda")
+        self.assertTrue(r.startswith("Detenido:"), r)
+        self.assertTrue(grande.INCOMPLETA.match(r))
+        self.assertEqual(len(self.guion), 1)
+        self.assertEqual(self.sin_resultado(), [])
+
+    def test_la_etiqueta_dentro_de_una_buena_o_mencionada_no_cuenta(self):
+        dentro = self.BUENA.replace('"hola"', '"usa <tool_call>{x"')
+        funcion = ("<function=escribir>\n<parameter=ruta>\nc.txt\n</parameter>\n<parameter=contenido>\n"
+                   "<tool_call>{x</tool_call>\n</parameter>\n</function>")
+        for t in (dentro, funcion, "La etiqueta `<tool_call>` se usa así.\n" + self.BUENA):
+            self.assertEqual(llamadas_rotas(t), 0, t)
+        self.assertEqual(llamadas_rotas(self.BUENA + self.ROTA + "<tool_call>\n<function=no_hay>"), 2)
 
     def avisos_de_ejemplo(self) -> int:
         return sum(str(m.get("content")).startswith("No ejecuté el bloque") for m in self.a.ctx.mensajes)
