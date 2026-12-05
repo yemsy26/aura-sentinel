@@ -1742,9 +1742,11 @@ MANIFIESTOS = (
     (re.compile(r"(?i)^flutter(?:\.bat)?\s+(?:run|build|test|pub|analyze)\b"), ("pubspec.yaml",), re.compile(r"$^")),
     (re.compile(r"(?i)^docker(?:\s+|-)compose\s+(?:-\S+\s+)*(?:up|down|build|run|start|stop|logs|ps|exec|pull)\b"),
      ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"), re.compile(r"(?:^|\s)(?:-f|--file)\s")),
+    (re.compile(r"(?i)^forge(?:\.exe)?\s+(?:build|b|test|t|script|snapshot|coverage)\b"), ("foundry.toml",),
+     re.compile(r"--root\b|--config-path\b|--contracts\b|(?:^|\s)-C\s")),
 )
 CREA_MANIFIESTO = re.compile(r"(?i)\b(?:cargo\s+(?:init|new)|npm\s+init|go\s+mod\s+init|dotnet\s+new|flutter\s+create|"
-                             r"pnpm\s+(?:init|create)|yarn\s+init)\b")
+                             r"pnpm\s+(?:init|create)|yarn\s+init|forge\s+init)\b")
 CD_BAT = re.compile(r"(?i)^(cd|chdir|pushd)(?:\s+/d)?(?:\s+(.*))?$")
 SIN_MIRAR = re.compile(r"(?i)^(?:rem\b|::|:|@?echo\b|set\b|title\b|exit\b|goto\b|chcp\b|setlocal\b)")
 NO_BUSCAR = {".git", ".venv", "venv", "node_modules", "target", ".agente", "__pycache__", "dist", "build"}
@@ -1774,6 +1776,17 @@ def _manifiesto_cerca(cwd: Path, nombres: tuple[str, ...]) -> list[str]:
                 if not (set(rel.parts) & NO_BUSCAR) and rel.as_posix() not in hallados:
                     hallados.append(rel.as_posix())
     return hallados[:3]
+
+
+def _forge_perdido(cwd: Path) -> list[str]:
+    """forge no falla fuera del proyecto: sale con 0 y «Nothing to compile», y el .bat decía [OK] sin ejecutar ni una prueba
+    (m4237 evm_token). Solo se acusa con certeza: foundry.toml ni aquí ni arriba (forge lo busca hacia arriba), sin .sol en
+    las carpetas por defecto y con el proyecto en una subcarpeta (lib/ trae los de las dependencias)."""
+    if any((d / "foundry.toml").is_file() for d in (cwd, *cwd.parents)):
+        return []
+    if any(next((cwd / d).rglob("*.sol"), None) for d in ("src", "test", "script", "contracts")):
+        return []
+    return [c for c in _manifiesto_cerca(cwd, ("foundry.toml",)) if "lib" not in c.split("/")]
 
 
 def manifiestos_bat(carpeta: Path, lineas: list[str]) -> list[tuple[int, str, str, list[str]]]:
@@ -1807,7 +1820,10 @@ def manifiestos_bat(carpeta: Path, lineas: list[str]) -> list[tuple[int, str, st
                 continue
             for patron, nombres, aparte in MANIFIESTOS:
                 if patron.match(o) and not aparte.search(o):
-                    if not any(next(cwd.glob(n), None) for n in nombres):
+                    if nombres == ("foundry.toml",):
+                        if (cerca := _forge_perdido(cwd)):
+                            fallos.append((i + 1, o[:50], nombres[0], cerca))
+                    elif not any(next(cwd.glob(n), None) for n in nombres):
                         fallos.append((i + 1, o[:50], nombres[0], _manifiesto_cerca(cwd, nombres)))
                     break
     return fallos
@@ -1816,6 +1832,9 @@ def manifiestos_bat(carpeta: Path, lineas: list[str]) -> list[tuple[int, str, st
 def mensaje_manifiesto(orden: str, manifiesto: str, cerca: list[str]) -> str:
     base = (f"'{orden}' necesita {manifiesto} en la carpeta donde corre y no está: con doble clic fallará "
             f"(«could not find {manifiesto}» o similar). ")
+    if manifiesto == "foundry.toml":
+        base = (f"'{orden}' no corre en la carpeta del proyecto ({manifiesto}): forge no falla, dice «Nothing to compile» y el "
+                ".bat acaba con [OK] sin compilar ni probar nada. ")
     if cerca:
         sub = cerca[0].replace("/", "\\")
         return base + f"Está en {', '.join(cerca)}: pon antes de esa orden 'cd /d \"%~dp0{sub}\"' o crea el .bat dentro de esa carpeta."

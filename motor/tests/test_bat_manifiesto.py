@@ -153,5 +153,42 @@ class TestCrearBat(Base):
         self.assertTrue(self.h.crear_bat("test", ["cargo test"]).startswith("OK creado"))
 
 
+class TestForge(Base):
+    """m4237 evm_token: test.bat en la raíz y foundry.toml en M4237Token; forge salía con 0 y el .bat decía [OK]."""
+    ORDEN = 'cd /d "%~dp0" && echo === Forge Test === && forge test -vvv'
+
+    def test_crear_bat_rechaza_el_caso_visto_y_verificar_lo_acusa(self):
+        self.crear("Token/foundry.toml", "Token/test/T.t.sol", "Token/lib/forge-std/foundry.toml")
+        r = Herramientas(self.dir).crear_bat("test", [self.ORDEN])
+        self.assertTrue(r.startswith("ERROR:"), r)
+        self.assertIn('cd /d "%~dp0Token"', r)
+        self.assertIn("[OK] sin compilar ni probar", r)
+        self.assertFalse((self.dir / "test.bat").exists())
+        (self.dir / "test.bat").write_text(CD + "\n" + self.ORDEN + "\n", encoding="utf-8")
+        inf = informe_proyecto(self.dir, sys.executable, ".")
+        self.assertEqual(sum("Nothing to compile" in e for e in inf.errores), 1, inf.errores)
+
+    def test_en_su_sitio_o_con_foundry_toml_arriba(self):
+        self.crear("Token/foundry.toml", "Token/test/")
+        self.assertEqual(self.lineas('cd /d "%~dp0Token"', "forge test"), [])
+        self.assertEqual(self.lineas("forge build", donde="Token"), [])
+        self.assertEqual(self.lineas("cd Token/test", "forge test"), [])
+
+    def test_sin_certeza_no_se_marca(self):
+        self.assertEqual(self.lineas("forge test"), [])
+        self.crear("lib/forge-std/foundry.toml", "node_modules/x/foundry.toml")
+        self.assertEqual(self.lineas("forge test"), [])
+        self.crear("ejemplo/foundry.toml", "src/A.sol")
+        self.assertEqual(self.lineas("forge test"), [])
+
+    def test_argumentos_y_ordenes_que_no_aplican(self):
+        self.crear("Token/foundry.toml")
+        for orden in ("forge test --root Token", "forge test --config-path Token/foundry.toml", "forge --version",
+                      "forge install x/y", "echo forge test"):
+            with self.subTest(orden=orden):
+                self.assertEqual(self.lineas(orden), [])
+        self.assertEqual(self.lineas("forge init demo", "forge test"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
