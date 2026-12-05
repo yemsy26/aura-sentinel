@@ -37,13 +37,13 @@ from .permisos import (
     LICENCIA,
     LICENCIAS,
     MATAR_NOMBRE,
-    MATAR_PID,
     NPM_INSTALA,
     NPM_SCRIPT,
     PELIGROSOS,
     POR_NOMBRE,
     SCRIPT,
     externo,
+    pids_a_cerrar,
     transaccion,
 )
 from .proyecto import IGNORAR, VIEJOS, archivos, carpeta_vacia, correr, es_codigo, ignorado, normalizar, relativa
@@ -815,7 +815,7 @@ class Herramientas:
                 motivo, detalle = POR_NOMBRE, donde
             if motivo is None and PELIGROSOS.search(linea):
                 motivo, detalle = DESTRUCTIVO, donde
-            if motivo is None and {int(a or b) for a, b in MATAR_PID.findall(linea)} - set(self.propios()):
+            if motivo is None and pids_a_cerrar(linea) - set(self.propios()):
                 motivo, detalle = AJENO, donde
         if not motivo:
             return None
@@ -883,7 +883,7 @@ class Herramientas:
         while (m := COLA_SIN_EFECTO.search(orden)) and m.group(0):
             orden = orden[:m.start()]
         nombres = {(a or b).lower().removesuffix(".exe") for a, b in MATAR_NOMBRE.findall(orden)}
-        pids = {int(a or b) for a, b in MATAR_PID.findall(orden)}
+        pids = pids_a_cerrar(orden)
         if re.search(r"[&|]", orden) or not (nombres or pids):
             return None
         mios = self.propios()
