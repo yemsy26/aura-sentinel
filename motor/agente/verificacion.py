@@ -260,6 +260,55 @@ def preparacion_sin_llamar(arbol: ast.Module) -> list[tuple[int, str, str]]:
     return avisos
 
 
+APARTA = {"rename", "replace", "renames", "copy", "copy2", "copyfile", "move", "exit", "_exit"}
+
+
+def _nombre_llamado(n: ast.Call) -> str:
+    return getattr(n.func, "attr", getattr(n.func, "id", ""))
+
+
+def _vacia_si_esta_roto(f: ast.AST) -> int:
+    """Línea del `except` que devuelve [] cuando el archivo JSON no se puede leer, sin relanzar ni apartarlo. 0 si no hay."""
+    for t in (n for n in ast.walk(f) if isinstance(n, ast.Try)):
+        dentro = [n for s in t.body for n in ast.walk(s) if isinstance(n, ast.Call)]
+        lee_json = any(ast.unparse(n.func) in ("json.load", "json.loads") for n in dentro)
+        if not lee_json or not any(_nombre_llamado(n) in ("open", "read_text", "read_bytes") for n in ast.walk(f)
+                                   if isinstance(n, ast.Call)):
+            continue
+        for h in t.handlers:
+            tipos = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]
+            if not any(x is None or ast.unparse(x).split(".")[-1] in ("Exception", "ValueError", "JSONDecodeError") for x in tipos):
+                continue
+            nodos = [n for s in h.body for n in ast.walk(s)]
+            if any(isinstance(n, ast.Raise) or (isinstance(n, ast.Call) and _nombre_llamado(n) in APARTA) for n in nodos):
+                continue
+            if any(isinstance(n, ast.Return) and n.value is not None and ast.unparse(n.value) in ("[]", "list()") for n in nodos):
+                return h.lineno
+    return 0
+
+
+def datos_rotos_pisados(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """Archivo de datos dañado leído como lista vacía: el siguiente guardado lo pisa y se pierde todo (m4242, gastos.json)."""
+    for p in rutas:
+        if p.name.startswith("test") or p.name.endswith("_test.py") or "tests" in p.relative_to(raiz).parts:
+            continue
+        try:
+            arbol = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+        except (SyntaxError, ValueError):
+            continue
+        funciones = [n for n in ast.walk(arbol) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        llama = {f: {_nombre_llamado(n) for n in ast.walk(f) if isinstance(n, ast.Call)} for f in funciones}
+        guardan = {f.name for f in funciones
+                   if any(ast.unparse(n.func) == "json.dump" for n in ast.walk(f) if isinstance(n, ast.Call))
+                   or ("dumps" in llama[f] and llama[f] & {"write", "write_text"})}
+        for f in funciones:
+            linea = _vacia_si_esta_roto(f)
+            if linea and any(f.name in llama[g] and (g.name in guardan or llama[g] & guardan) for g in funciones if g is not f):
+                inf.errores.append(f"{relativa(p, raiz)}:{linea}: si el archivo de datos está dañado, {f.name}() devuelve una lista "
+                                   "vacía y el siguiente guardado lo PISA: se pierden todos los datos. En ese `except` aparta el "
+                                   "archivo antes (os.replace(ruta, str(ruta) + '.roto')) o relanza el error con `raise`.")
+
+
 def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> None:
     # test.py y tests.py también, si definen pruebas: el nombre que eligió Aura en una entrega con 17 pruebas, que así nunca se
     # corrieron. Un test.py que solo lanza test_app.py (m4133_neg3, p3_neg3) no es una prueba: pytest lo importaría y fallaría.
@@ -2271,6 +2320,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         inf.errores += peligro
         lint_python(raiz, pys, inf)
         pruebas_borran_la_base(raiz, pys, inf)
+        datos_rotos_pisados(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         if base == raiz:
             codigo_muerto(raiz, pys, inf, previos=previos)
