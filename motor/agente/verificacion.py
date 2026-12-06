@@ -388,6 +388,65 @@ def cifras_sin_validar(raiz: Path, rutas: list[Path], inf: Informe) -> None:
                                "(<= 0 si debe ser positivo) y devuelve un mensaje de error; el min= del HTML no protege.")
 
 
+EXISTENCIAS = re.compile(r"stock|existencia", re.IGNORECASE)
+DESCUENTA_SQL = re.compile(r"(stock|existencia)\w*\s*=\s*\w*(stock|existencia)\w*\s*-", re.IGNORECASE)
+JUNTA_REPETIDOS = re.compile(r"\]\s*\+=|\.get\([^()]*,\s*0\)\s*\+|\bCounter\(|\bdefaultdict\(|\blen\(set\(|(?<!session)(?<!db)\.add\(\w*(id|prod)\w*\)", re.IGNORECASE)
+
+
+def _compara_existencia(bucle: ast.AST) -> bool:
+    """¿Algún `if` del bucle compara el stock con una cantidad (no con un número fijo)?"""
+    for c in (c for n in ast.walk(bucle) if isinstance(n, ast.If) for c in ast.walk(n.test) if isinstance(c, ast.Compare)):
+        lados = [c.left, *c.comparators]
+        if (any(isinstance(o, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for o in c.ops)
+                and not any(isinstance(x, ast.Constant) for x in lados)
+                and sum(bool(EXISTENCIAS.search(ast.unparse(x))) for x in lados) == 1):
+            return True
+    return False
+
+
+def _descuenta(bucle: ast.AST) -> int:
+    """Línea donde el bucle resta del stock (0 si no resta o si la propia sentencia SQL lo protege)."""
+    for n in ast.walk(bucle):
+        if isinstance(n, ast.AugAssign) and isinstance(n.op, ast.Sub) and EXISTENCIAS.search(ast.unparse(n.target)):
+            return n.lineno
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and DESCUENTA_SQL.search(n.value) and ">=" not in n.value:
+            return n.lineno
+    return 0
+
+
+def lineas_repetidas(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """Stock comprobado línea a línea y descontado después: repetir el producto lo deja negativo (m4244)."""
+    arboles = {}
+    for p in [*rutas, *raiz.glob("*.sql")]:
+        if p.name.startswith("test") or p.name.endswith("_test.py") or "tests" in p.relative_to(raiz).parts:
+            continue
+        try:
+            texto = p.read_text(encoding="utf-8", errors="replace")
+            if re.search(r"(CHECK\s*\(|CheckConstraint\([\"'])\s*\w*(stock|existencia)", texto, re.IGNORECASE):
+                return  # la base de datos no deja que quede negativo
+            if p.suffix == ".py":
+                arboles[p] = ast.parse(texto)
+        except (SyntaxError, ValueError):
+            continue
+    for p, arbol in arboles.items():
+        for f in (n for n in ast.walk(arbol) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not f for n in ast.walk(f)):
+                continue  # fábrica de rutas: cada función de dentro se mira sola
+            if JUNTA_REPETIDOS.search(ast.unparse(f)):
+                continue
+            bucles = [n for n in ast.walk(f) if isinstance(n, (ast.For, ast.While))]
+            comprueban = [b for b in bucles if _compara_existencia(b) and not _descuenta(b)]
+            for b in bucles:
+                linea = _descuenta(b)
+                if re.search(r"\.(items|values|keys)\(\)", ast.unparse(b.iter if isinstance(b, ast.For) else b.test)):
+                    continue  # recorrer un diccionario: cada producto sale una sola vez
+                if linea and not _compara_existencia(b) and any(c.end_lineno < b.lineno for c in comprueban):
+                    inf.errores.append(f"{relativa(p, raiz)}:{linea}: el stock se comprueba línea por línea en un bucle y se resta en otro: "
+                                       "con el mismo producto en dos líneas cada una pasa y el stock queda negativo. Suma las cantidades "
+                                       "por producto (`pedido[prod_id] = pedido.get(prod_id, 0) + cantidad`) y comprueba esa suma.")
+                    break
+
+
 def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> None:
     # test.py y tests.py también, si definen pruebas: el nombre que eligió Aura en una entrega con 17 pruebas, que así nunca se
     # corrieron. Un test.py que solo lanza test_app.py (m4133_neg3, p3_neg3) no es una prueba: pytest lo importaría y fallaría.
@@ -2401,6 +2460,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         pruebas_borran_la_base(raiz, pys, inf)
         datos_rotos_pisados(raiz, pys, inf)
         cifras_sin_validar(raiz, pys, inf)
+        lineas_repetidas(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         if base == raiz:
             codigo_muerto(raiz, pys, inf, previos=previos)
