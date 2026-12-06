@@ -12,6 +12,7 @@ import argparse
 import collections
 import json
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -165,6 +166,16 @@ def cargar_modelo(modelo: str, motor: Path) -> None:
     print(f"Modelo cargado: {cargado} contexto={ctx}", flush=True)
 
 
+def preparar_perfil(archivo: Path) -> str:
+    """Copia el perfil a una carpeta del banco y se la pasa al motor (AGENTE_PERFILES); no toca el motor ni el perfil real."""
+    if not archivo.is_file() or archivo.suffix != ".json" or not archivo.stem.replace("_", "").replace("-", "").replace(".", "").isalnum():
+        sys.exit(f"--perfil necesita un archivo <arquitectura>.json que exista: {archivo}")
+    carpeta = Path(tempfile.mkdtemp(prefix="bench_perfil_"))  # propia de esta corrida: nada de otras pruebas
+    shutil.copyfile(archivo, carpeta / archivo.name)
+    M.ENV["AGENTE_PERFILES"] = str(carpeta)
+    return archivo.name
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("claves", nargs="*", help="misiones a correr (por defecto, las 12)")
@@ -180,6 +191,7 @@ def main() -> None:
     ap.add_argument("--resumen", type=Path)
     ap.add_argument("--puerta", type=Path, help="NUEVO.jsonl: ¿se adopta el modelo, el llama.cpp o la mejora? (con --contra BASE.jsonl)")
     ap.add_argument("--contra", type=Path)
+    ap.add_argument("--perfil", type=Path, help="ARQUITECTURA.json: prueba ese perfil de modelo sin tocar el motor (se anota en cada resultado)")
     a = ap.parse_args()
     if a.puerta:
         if not a.contra:
@@ -196,6 +208,7 @@ def main() -> None:
     salida = a.salida.resolve()
     base = Path(tempfile.mkdtemp(prefix="bench_seco_")) if a.seco or a.rejuzgar else None  # sin tocar la carpeta de resultados
     M.iniciar(a.motor, base / "tmp" if base else salida / "tmp")
+    perfil_usado = preparar_perfil(a.perfil) if a.perfil else None
     resultados = salida / f"{a.prefijo}.jsonl"
     nombre = lambda k: salida / (f"{a.prefijo}_{k}" + (f"_r{a.rep}" if a.rep else ""))
     if a.resume and resultados.exists():
@@ -251,6 +264,8 @@ def main() -> None:
             parada = f"cortada a los {tope} min"
         (salida / f"{c.name}_salida.txt").write_text(texto, encoding="utf-8")
         res = {"mision": k, "min": round((time.time() - t0) / 60, 1), "parada": parada} | metricas(c, texto)
+        if perfil_usado:
+            res["perfil"] = perfil_usado
         try:
             ok, det = juez(c, ctx)
         except Exception as e:

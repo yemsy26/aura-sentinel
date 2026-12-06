@@ -8,12 +8,13 @@ Claves de un perfil: {"muestreo": {temperature, top_p, top_k, min_p, presence_pe
 "razonamiento_nivel": "low" | "medium" | "high" | "xhigh"}. Con el nivel, al razonar se pide ese esfuerzo si el modelo lo admite.
 """
 import json
+import os
 from pathlib import Path
 
 from .config import DEFECTO, RAIZ_INSTALACION
 
 DIR_AURA = Path(__file__).resolve().parent / "perfiles"
-DIR_USUARIO = RAIZ_INSTALACION / "perfiles"
+DIR_USUARIO = Path(os.environ.get("AGENTE_PERFILES") or RAIZ_INSTALACION / "perfiles")  # la variable la usa el banco para probar un perfil
 NIVELES = ("low", "medium", "high", "xhigh")
 _NUMEROS = {k for k, v in DEFECTO["muestreo"].items() if isinstance(v, (int, float))}
 
