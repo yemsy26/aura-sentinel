@@ -445,6 +445,42 @@ def no_finitos_en_terminal(raiz: Path, rutas: list[Path], inf: Informe) -> None:
                                "rechaza con `if not math.isfinite(valor):` y un mensaje de error.")
 
 
+def _lanza_sin_argumentos(bat: Path, destino: Path) -> bool:
+    """¿Alguna línea del .bat lanza `destino` sin nada detrás (ni %*)?"""
+    texto = bat.read_text(encoding="utf-8", errors="replace")
+    if "%*" in texto:
+        return False
+    for linea in texto.splitlines():
+        if re.match(r"(?i)\s*@?(rem\b|::|echo\b)", linea):
+            continue
+        for m in OBJETIVO_PY.finditer(linea):
+            citado = (m[2] or m[3] or "").replace("%~dp0", "")
+            if citado and Path(citado).name == destino.name and not re.split(r"[&|)]", linea[m.end():])[0].strip():
+                return True
+    return False
+
+
+SIN_ARGUMENTOS = re.compile(r"len\(sys\.argv\)\s*(?:<\s*2|<=\s*1|==\s*1)|not\s+sys\.argv\[1:\]")
+
+
+def bat_solo_ayuda(raiz: Path, pys: list[Path], inf: Informe) -> None:
+    """run.bat lanza un programa de terminal sin argumentos y este solo imprime la ayuda (m4249, gastos)."""
+    entrada = entrada_bat(raiz)
+    if not entrada:
+        return
+    bat, py = entrada
+    textos = {p: p.read_text(encoding="utf-8", errors="replace") for p in pys if not p.name.startswith("test")}
+    mio = textos.get(py)
+    if mio is None or not SIN_ARGUMENTOS.search(mio) or not _lanza_sin_argumentos(bat, py):
+        return
+    if any(re.search(r"\binput\s*\(|\b(import|from)\s+(tkinter|pygame|curses|cmd|flask|django|fastapi)\b", t) or ARRANCA.search(t)
+           for t in textos.values()):
+        return
+    inf.errores.append(f"{relativa(bat, raiz)}: lanza `{relativa(py, raiz)}` sin argumentos y el programa, sin argumentos, solo "
+                       "imprime la ayuda y termina: con doble clic nadie puede usarlo. Haz que sin argumentos muestre un menú "
+                       "con input() (agregar, listar, salir...), o que el .bat pida el comando con `set /p`.")
+
+
 def _convierte_sin_red(f: ast.AST) -> list[tuple[int, str]]:
     """[(línea, conversión)] de int()/float() sobre un precio o cantidad del formulario que nada protege."""
     if any(_nombre_llamado(n) in ("isdigit", "isdecimal", "isnumeric") for n in ast.walk(f) if isinstance(n, ast.Call)):
@@ -2658,6 +2694,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         numeros_sin_atrapar(raiz, pys, inf)
         texto_guardado_como_cero(raiz, pys, inf)
         no_finitos_en_terminal(raiz, pys, inf)
+        bat_solo_ayuda(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         modo_depuracion(raiz, pys, inf)
         if base == raiz:
