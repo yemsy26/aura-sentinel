@@ -2,7 +2,7 @@
 la usa. Salieron de la entrega de un negocio que funcionaba (la prueba del usuario con la 4.13.4):
 - los tests borran la base de datos real de la app (un os.remove en setUp): quien pulsa test.bat pierde todo lo que guardó;
 - una ruta de registro sin entrar, en un sistema con roles: cualquiera se crea una cuenta y ve lo de dentro.
-(app.run(host="0.0.0.0", debug=True) se midió y no se avisa: sale en el 37 % de las entregas guardadas, es un hábito del modelo.)
+El modo debug encendido es error desde m4247 (decisión del usuario, 2026-12-05), aunque es un hábito del modelo.
 Para no dar avisos falsos, solo se marca lo que se ve claro: la ruta de lo borrado tiene que resolverse a un archivo de base
 de datos con el mismo nombre que usa el código de la app (lo que sale de tempfile no cuenta)."""
 import ast
@@ -170,3 +170,25 @@ def seguridad_web(raiz: Path, pys: list[Path], inf: Informe) -> None:
                                   "entrar, y el sistema tiene roles: si es para tu equipo, que solo el administrador cree "
                                   "usuarios (o quita el registro).")
                 return
+
+
+def modo_depuracion(raiz: Path, pys: list[Path], inf: Informe) -> None:
+    """`debug=True` en una web Flask entregada: enseña el código al fallar y, abierta a la red, da una consola (m4247)."""
+    codigos = {p: p.read_text(encoding="utf-8", errors="replace") for p in pys if not _es_test(p)}
+    if not any(re.search(r"(?m)^\s*(?:from|import)\s+flask\b", c) for c in codigos.values()):
+        return
+    for p, codigo in codigos.items():
+        try:
+            arbol = ast.parse(codigo)
+        except (SyntaxError, ValueError):
+            continue
+        for n in ast.walk(arbol):
+            if isinstance(n, ast.Call) and _fin(n.func) == "run" and _punto(n.func) != "asyncio.run":
+                valor = next((k.value for k in n.keywords if k.arg == "debug"), None)
+            elif isinstance(n, ast.Assign) and any(isinstance(t, ast.Attribute) and t.attr == "debug" for t in n.targets):
+                valor = n.value
+            else:
+                continue
+            if isinstance(valor, ast.Constant) and valor.value is True:
+                inf.errores.append(f"{relativa(p, raiz)}:{n.lineno}: la web arranca con el modo debug encendido: cuando algo falla "
+                                   "enseña el código y, abierta a la red, da una consola. Cambia a `debug=False`.")

@@ -40,7 +40,7 @@ from .recorrido_web import (
     url_for_sin_ruta,
     variables_sin_pasar,
 )
-from .seguridad import pruebas_borran_la_base, seguridad_web
+from .seguridad import modo_depuracion, pruebas_borran_la_base, seguridad_web
 
 BIN = Path(sys.executable).parent  # ruff.exe y vulture.exe del venv del agente
 LIMITE_ORDEN = 30_000  # Windows corta una orden en 32.767 caracteres (WinError 206 si se pasa)
@@ -2605,6 +2605,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         numeros_sin_atrapar(raiz, pys, inf)
         texto_guardado_como_cero(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
+        modo_depuracion(raiz, pys, inf)
         if base == raiz:
             codigo_muerto(raiz, pys, inf, previos=previos)
         else:  # una subcarpeta: quien usa sus funciones puede estar fuera
