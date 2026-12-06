@@ -442,6 +442,93 @@ def numeros_sin_atrapar(raiz: Path, rutas: list[Path], inf: Informe) -> None:
                                "`try: ... except ValueError:` y devuelve un mensaje de error.")
 
 
+def _es_cero(n: ast.AST) -> bool:
+    if isinstance(n, ast.Call) and _nombre_llamado(n) in ("Decimal", "float", "int") and len(n.args) == 1:
+        n = n.args[0]
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            return n.value.strip() in ("0", "0.0", "0.00")
+    return isinstance(n, ast.Constant) and type(n.value) in (int, float) and n.value == 0
+
+
+def _atrapa_numero(t: ast.Try) -> list[ast.ExceptHandler]:
+    """Los `except` de un try que convierte a número y que atrapan el texto que no lo es."""
+    if not any(isinstance(x, ast.Call) and _nombre_llamado(x) in ("int", "float", "Decimal") for s in t.body for x in ast.walk(s)):
+        return []
+    return [h for h in t.handlers if h.type is None or re.search(r"Exception\b|ValueError|InvalidOperation", ast.unparse(h.type))]
+
+
+def _da_cero(f: ast.FunctionDef) -> bool:
+    """¿Función de conversión que, con texto que no es un número, devuelve 0?"""
+    ceros = {a.arg for a, d in zip(reversed(f.args.args), reversed(f.args.defaults)) if _es_cero(d)}
+    for t in (n for n in ast.walk(f) if isinstance(n, ast.Try)):
+        for h in _atrapa_numero(t):
+            fin = h.body[-1]
+            if isinstance(fin, ast.Return) and fin.value is not None and (_es_cero(fin.value) or ast.unparse(fin.value) in ceros):
+                return True
+    return False
+
+
+def _queda_en_cero(f: ast.AST, convierten: set[str]) -> list[tuple[int, str]]:
+    """[(línea, expresión)] de precios o cantidades del formulario que con texto quedan en 0 y nadie rechaza el 0."""
+    del_pedido = {t.id: ast.unparse(n.value) for n in ast.walk(f) if isinstance(n, ast.Assign)
+                  and re.match(r"request\.form\b", ast.unparse(n.value)) for t in n.targets if isinstance(t, ast.Name)}
+
+    def origen(x: ast.AST) -> str:
+        for nombre in (y.id for y in ast.walk(x) if isinstance(y, ast.Name)):
+            if nombre in del_pedido:
+                return f"{nombre} {del_pedido[nombre]}"
+        return ast.unparse(x)
+
+    def del_formulario(x: ast.AST) -> bool:
+        return bool(re.search(r"request\.form\b", origen(x))) and _es_cifra(origen(x).lower())
+
+    destino = {id(x): n.targets[0].id for n in ast.walk(f) if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+               for x in ast.walk(n.value)}
+    halladas = []  # (línea, expresión, variable)
+    for n in ast.walk(f):
+        if isinstance(n, ast.Call) and n.args and _nombre_llamado(n) in convierten and del_formulario(n.args[0]):
+            halladas.append((n.lineno, ast.unparse(n), destino.get(id(n))))
+        elif isinstance(n, ast.Call) and ast.unparse(n.func) == "request.form.get" and n.args:
+            kw = {k.arg: k.value for k in n.keywords}
+            tipo = kw.get("type") or (n.args[2] if len(n.args) > 2 else None)
+            defecto = kw.get("default") or (n.args[1] if len(n.args) > 1 else None)
+            if (tipo is not None and ast.unparse(tipo) in ("int", "float", "Decimal") and defecto is not None
+                    and _es_cero(defecto) and _es_cifra(ast.unparse(n.args[0]).lower())):
+                halladas.append((n.lineno, ast.unparse(n), destino.get(id(n))))
+        elif isinstance(n, ast.Try):
+            puestas = {t.id for h in _atrapa_numero(n) for a in h.body if isinstance(a, ast.Assign) and _es_cero(a.value)
+                       for t in a.targets if isinstance(t, ast.Name)}
+            for a in (a for s in n.body for a in ast.walk(s) if isinstance(a, ast.Assign)):
+                if isinstance(a.targets[0], ast.Name) and a.targets[0].id in puestas and del_formulario(a.value):
+                    halladas.append((a.lineno, ast.unparse(a), a.targets[0].id))
+    cuerpo = ast.unparse(f)
+    return [(linea, texto) for linea, texto, v in halladas if not (v and re.search(
+        rf"\b{v} (<=|==) 0(\.0)?\b|\b{v} < 1\b|\b{v} > 0\b|\b{v} >= 1\b|\bnot {v}\b|\b0(\.0)? >= {v}\b|valid\w*\([^)]*\b{v}\b", cuerpo))]
+
+
+def texto_guardado_como_cero(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """«abc» en el precio se guarda como 0 sin avisar (m4246, ferretería: `_float` devolvía 0.0)."""
+    arboles = {}
+    for p in rutas:
+        if p.name.startswith("test") or p.name.endswith("_test.py") or "tests" in p.relative_to(raiz).parts:
+            continue
+        try:
+            arboles[p] = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+        except (SyntaxError, ValueError):
+            continue
+    funciones = [(p, f) for p, a in arboles.items() for f in ast.walk(a) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    convierten = {f.name for _, f in funciones if _da_cero(f)}
+    for p in arboles:
+        halladas = sorted({h for q, f in funciones if q == p
+                           and not any(isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and x is not f for x in ast.walk(f))
+                           for h in _queda_en_cero(f, convierten)})
+        if halladas:
+            lineas = ", ".join(str(n) for n, _ in halladas[:6])
+            inf.errores.append(f"{relativa(p, raiz)}:{halladas[0][0]}: `{halladas[0][1][:60]}`: si en el formulario llega texto («abc»), se "
+                               f"guarda 0 sin avisar (líneas {lineas}). La conversión debe devolver None o lanzar ValueError, y la ruta mostrar "
+                               "un mensaje de error sin guardar nada.")
+
+
 EXISTENCIAS = re.compile(r"stock|existencia", re.IGNORECASE)
 DESCUENTA_SQL = re.compile(r"(stock|existencia)\w*\s*=\s*\w*(stock|existencia)\w*\s*-", re.IGNORECASE)
 JUNTA_REPETIDOS = re.compile(r"\]\s*\+=|\.get\([^()]*,\s*0\)\s*\+|\bCounter\(|\bdefaultdict\(|\blen\(set\(|(?<!session)(?<!db)\.add\(\w*(id|prod)\w*\)", re.IGNORECASE)
@@ -2516,6 +2603,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         cifras_sin_validar(raiz, pys, inf)
         lineas_repetidas(raiz, pys, inf)
         numeros_sin_atrapar(raiz, pys, inf)
+        texto_guardado_como_cero(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         if base == raiz:
             codigo_muerto(raiz, pys, inf, previos=previos)
