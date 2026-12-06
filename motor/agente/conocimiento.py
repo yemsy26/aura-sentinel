@@ -12,6 +12,8 @@ from .config import RAIZ_INSTALACION
 MAX_PYPI = 64_000_000  # bytes: la ficha de un paquete con muchas versiones pasa de los 3 MB de una página
 DIR_GUIAS = Path(__file__).resolve().parent / "guias"
 APRENDIDO = RAIZ_INSTALACION / "aprendido"  # recetas comprobadas por tema que guarda el agente con aprender(tema=...)
+SKILLS = RAIZ_INSTALACION / "skills"  # skills del usuario: texto de orientación propio, nunca de la carpeta del proyecto
+MAX_SKILL = 20_000  # caracteres que se leen de un skill
 MAX_APRENDIDO = 60  # líneas por tema, las más recientes
 ALIAS = {"juego": "pygame", "pygame-ce": "pygame", "canvas": "html-juego", "javascript": "html-juego", "js": "web",
          "html": "web", "css": "web", "flask": "api", "fastapi": "api", "rest": "api", "test": "tests",
@@ -62,13 +64,65 @@ def _aprendido(clave: str) -> str:
     return "\n\nAPRENDIDO EN TAREAS ANTERIORES (comprobado):\n" + f.read_text(encoding="utf-8").strip()
 
 
+def _skill(nombre: str) -> Path | None:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,39}", nombre):
+        return None
+    for ruta in (SKILLS / nombre / "SKILL.md", SKILLS / f"{nombre}.md"):
+        if ruta.is_file():
+            return ruta
+    return None
+
+
+def _leer_skill(ruta: Path) -> str:
+    try:
+        with ruta.open(encoding="utf-8-sig", errors="replace") as fh:
+            return fh.read(MAX_SKILL).strip()
+    except OSError:
+        return ""
+
+
+def _descripcion(texto: str) -> str:
+    cuerpo = texto
+    if texto.startswith("---") and "\n---" in texto[3:]:
+        cabecera, _, cuerpo = texto[3:].partition("\n---")
+        for linea in cabecera.splitlines():
+            if linea.strip().lower().startswith("description:"):
+                return linea.split(":", 1)[1].strip().strip("\"'")[:120]
+    return next((linea.strip().lstrip("# ").strip()[:120] for linea in cuerpo.splitlines() if linea.strip()), "")
+
+
+def _lista_skills() -> str:
+    if not SKILLS.is_dir():
+        return ""
+    try:
+        nombres = sorted({p.stem if p.is_file() else p.name for p in SKILLS.iterdir()
+                          if (p.is_file() and p.suffix == ".md") or (p.is_dir() and (p / "SKILL.md").is_file())})
+    except OSError:
+        return ""
+    lineas = [f"{n}: {_descripcion(_leer_skill(r))}" for n in nombres if (r := _skill(n))]
+    if not lineas:
+        return ""
+    return "\n\nSKILLS DEL USUARIO (guia('<nombre>') los abre): " + "; ".join(lineas)
+
+
 def guia(tema: str) -> str:
+    clave = _clave(tema)
+    propio = _skill(clave)
+    texto = _guia_aura(tema, hay_skill=propio is not None)
+    if propio and (cuerpo := _leer_skill(propio)):
+        texto += f"\n\nSKILL DEL USUARIO '{clave}':\n{cuerpo}"
+    return texto + _lista_skills()
+
+
+def _guia_aura(tema: str, hay_skill: bool = False) -> str:
     disponibles = sorted(p.stem for p in DIR_GUIAS.glob("*.md"))
     clave = _clave(tema)
     archivo = DIR_GUIAS / f"{clave}.md"
     if not archivo.exists():
         candidatos = [d for d in disponibles if clave in d or d in clave]
         if len(candidatos) != 1:
+            if hay_skill:
+                return f"Guía '{clave}' (solo el skill del usuario)."
             if (propio := _aprendido(clave)):
                 return f"Guía '{clave}' (solo lo aprendido):{propio}"
             return f"No hay guía '{tema}'. Disponibles: {', '.join(disponibles)}. Para otros temas usa investigar."
