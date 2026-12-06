@@ -388,6 +388,60 @@ def cifras_sin_validar(raiz: Path, rutas: list[Path], inf: Informe) -> None:
                                "(<= 0 si debe ser positivo) y devuelve un mensaje de error; el min= del HTML no protege.")
 
 
+def _es_cifra(texto: str) -> bool:
+    return any(re.search(f"{c}|{CORTOS.get(c, c)}", texto) for c in CIFRAS)
+
+
+def _convierte_sin_red(f: ast.AST) -> list[tuple[int, str]]:
+    """[(línea, conversión)] de int()/float() sobre un precio o cantidad del formulario que nada protege."""
+    if any(_nombre_llamado(n) in ("isdigit", "isdecimal", "isnumeric") for n in ast.walk(f) if isinstance(n, ast.Call)):
+        return []
+    del_pedido = {t.id: ast.unparse(n.value) for n in ast.walk(f) if isinstance(n, ast.Assign)
+                  and re.match(r"request\.(form|args|values)\b", ast.unparse(n.value))
+                  for t in n.targets if isinstance(t, ast.Name)}
+    protegidas = set()
+    for t in (n for n in ast.walk(f) if isinstance(n, ast.Try)):
+        for h in t.handlers:
+            tipos = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]
+            if any(x is None or ast.unparse(x).split(".")[-1] in ("Exception", "ValueError") for x in tipos):
+                protegidas |= {id(x) for s in t.body for x in ast.walk(s)}
+    halladas = []
+    for n in ast.walk(f):
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("int", "float") and n.args) or id(n) in protegidas:
+            continue
+        origen = ast.unparse(n.args[0])
+        for nombre in (x.id for x in ast.walk(n.args[0]) if isinstance(x, ast.Name)):
+            if nombre in del_pedido:
+                origen = f"{nombre} {del_pedido[nombre]}"
+        if re.search(r"request\.(form|args|values)\b", origen) and "type=" not in origen and _es_cifra(origen.lower()):
+            halladas.append((n.lineno, ast.unparse(n)))
+    return halladas
+
+
+def numeros_sin_atrapar(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """«1.5» o texto en una cantidad del formulario: int() lanza ValueError y la web da error 500 (m4245, ferretería)."""
+    arboles = {}
+    for p in rutas:
+        if p.name.startswith("test") or p.name.endswith("_test.py") or "tests" in p.relative_to(raiz).parts:
+            continue
+        try:
+            texto = p.read_text(encoding="utf-8", errors="replace")
+            if re.search(r"(errorhandler|register_error_handler)\(\s*(ValueError|Exception)\b", texto):
+                return
+            arboles[p] = ast.parse(texto)
+        except (SyntaxError, ValueError):
+            continue
+    for p, arbol in arboles.items():
+        halladas = sorted({h for f in ast.walk(arbol) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+                           and not any(isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and x is not f for x in ast.walk(f))
+                           for h in _convierte_sin_red(f)})
+        if halladas:
+            lineas = ", ".join(str(n) for n, _ in halladas[:6])
+            inf.errores.append(f"{relativa(p, raiz)}:{halladas[0][0]}: `{halladas[0][1][:60]}` convierte un dato del formulario sin atrapar el "
+                               f"error: con texto (o «1.5» donde se espera un entero) la web da error 500 (líneas {lineas}). Envuelve la conversión en "
+                               "`try: ... except ValueError:` y devuelve un mensaje de error.")
+
+
 EXISTENCIAS = re.compile(r"stock|existencia", re.IGNORECASE)
 DESCUENTA_SQL = re.compile(r"(stock|existencia)\w*\s*=\s*\w*(stock|existencia)\w*\s*-", re.IGNORECASE)
 JUNTA_REPETIDOS = re.compile(r"\]\s*\+=|\.get\([^()]*,\s*0\)\s*\+|\bCounter\(|\bdefaultdict\(|\blen\(set\(|(?<!session)(?<!db)\.add\(\w*(id|prod)\w*\)", re.IGNORECASE)
@@ -2461,6 +2515,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         datos_rotos_pisados(raiz, pys, inf)
         cifras_sin_validar(raiz, pys, inf)
         lineas_repetidas(raiz, pys, inf)
+        numeros_sin_atrapar(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         if base == raiz:
             codigo_muerto(raiz, pys, inf, previos=previos)
