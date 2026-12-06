@@ -928,6 +928,8 @@ class Herramientas:
             return (f"RECHAZADO: en cmd `{espec}` sin comillas es una redirección: el `>` manda la salida de pip a un archivo (saldría exit=0 "
                     "y nada más, y el archivo se quedaría en la carpeta) y el paquete se instalaría sin la versión pedida. No he ejecutado "
                     f"nada. Pon el requisito entre comillas dobles: {comando.replace(espec, chr(34) + espec + chr(34), 1)}")
+        if re.match(r"\s*echo\b", comando, re.IGNORECASE):  # "echo A -> B" creaba un archivo B (m4250, como en crear_bat)
+            comando = mensaje_bat(comando.strip(), self.raiz)
         if (bloqueo := bloqueo_estado(comando)):  # antes de _permitido: `del x` y `echo > x` no piden permiso y vaciaban el registro
             return bloqueo
         if (cerrado := self._cerrar_propios(comando)) is not None:
