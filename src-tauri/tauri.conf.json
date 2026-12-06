@@ -49,6 +49,7 @@
     "resources": {
       "../motor/agente/*.py": "motor/agente/",
       "../motor/agente/guias/*.md": "motor/agente/guias/",
+      "../motor/agente/perfiles/*.json": "motor/agente/perfiles/",
       "../motor/agente/sondas/*.py": "motor/agente/sondas/",
       "../motor/tests/*.py": "motor/tests/",
       "../motor/tests/datos/*": "motor/tests/datos/",

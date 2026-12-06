@@ -1,8 +1,11 @@
 """Cliente mínimo (solo stdlib) para la API de chat de LM Studio / Bionic (`/v1/chat/completions`)."""
 import json
+import sys
 import time
 import urllib.error
 import urllib.request
+
+from . import perfiles
 
 SERVIDORES = ["http://127.0.0.1:1235", "http://127.0.0.1:1234"]  # Bionic, LM Studio
 
@@ -70,6 +73,10 @@ class LLM:
         self.base, self.modelo, self.contexto, self.cfg = base, modelo, contexto, cfg
         self.info = info_modelo(base, modelo) if info is None else info
         self.razonar_opciones = opciones_razonar(self.info)
+        avisos: list[str] = []
+        self.perfil = perfiles.perfil(self.info, cfg, avisos)
+        for aviso in avisos:
+            print(f"[aviso] {aviso}", file=sys.stderr)
 
     def chat(self, mensajes: list, herramientas: list | None, max_tokens: int, razonar: bool, al_progreso=None) -> dict:
         cuerpo = {
@@ -78,13 +85,15 @@ class LLM:
             "max_tokens": max_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
-            **self.cfg["muestreo"],
+            **self.perfil["muestreo"],
         }
         if herramientas:
             cuerpo["tools"] = herramientas
         # Apagar el razonamiento solo si el modelo lo permite: a uno que razona siempre (Flint) se le pedía igual.
         if not razonar and (self.razonar_opciones is None or "off" in self.razonar_opciones):
             cuerpo["reasoning_effort"] = "none"
+        elif razonar and (nivel := self.perfil["razonamiento_nivel"]) and nivel in (self.razonar_opciones or ()):
+            cuerpo["reasoning_effort"] = nivel
         req = urllib.request.Request(f"{self.base}/v1/chat/completions", json.dumps(cuerpo).encode(),
                                      {"Content-Type": "application/json"})
         texto, razon, llamadas, fin, uso, tiempos = [], [], {}, None, {}, {}
