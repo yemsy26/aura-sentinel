@@ -309,6 +309,85 @@ def datos_rotos_pisados(raiz: Path, rutas: list[Path], inf: Informe) -> None:
                                    "archivo antes (os.replace(ruta, str(ruta) + '.roto')) o relanza el error con `raise`.")
 
 
+CIFRAS = ("precio", "cantidad", "existencia", "stock", "monto", "costo", "price", "quantity", "amount")
+CORTOS = {"cantidad": r"(?<![a-z])cant(?![a-z])|(?<![a-z])cant_", "quantity": r"(?<![a-z])qty(?![a-z])"}
+VALIDA_APARTE = re.compile(r"\bCheckConstraint\b|\bCHECK\s*\(|@validates\b|\bNumberRange\b|\b[gl]e\s*=|\bgt\s*=|\bmin_value\b")
+
+
+def _cifras_validadas(arboles: list[ast.Module]) -> set[str]:
+    """Datos que algún `if` compara con 0 o 1 (o pasan por max(0, x)). Un filtro de consulta (existencia > 0) no valida nada."""
+    textos = []
+    alias: dict[tuple, str] = {}  # (módulo, nombre) -> la conversión de la que sale: `c = int(cant)`
+    for a, n in ((m, x) for m in arboles for x in ast.walk(m)):
+        if (isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and len(n.targets) == 1
+                and isinstance(n.targets[0], ast.Name) and _nombre_llamado(n.value) in ("int", "float", "Decimal")):
+            alias[a, n.targets[0].id.lower()] = alias.get((a, n.targets[0].id.lower()), "") + ast.unparse(n.value).lower()
+        pruebas = [n.test] if isinstance(n, (ast.If, ast.While, ast.IfExp, ast.Assert)) else getattr(n, "ifs", [])
+        for c in (c for t in pruebas for c in ast.walk(t) if isinstance(c, ast.Compare)):
+            lados = [c.left, *c.comparators]
+            if (any(isinstance(o, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for o in c.ops)
+                    and any(isinstance(x, ast.Constant) and x.value in (0, 1) for x in lados)):
+                t = ast.unparse(c).lower()
+                textos += [t, *(v for (m, nombre), v in alias.items() if m is a and re.search(rf"\b{nombre}\b", t))]
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "max" and any(isinstance(x, ast.Constant) and x.value == 0 for x in n.args):
+            textos.append(ast.unparse(n).lower())
+    return {c for c in CIFRAS if any(re.search(f"{c}|{CORTOS.get(c, c)}", t) for t in textos)}
+
+
+def _cifras_del_pedido(f: ast.AST) -> dict[str, int]:
+    """{dato: línea} de los campos de `request` con nombre de precio o cantidad, en una función que convierte a número."""
+    if not any(isinstance(n, ast.Call) and re.search(r"int\b|float|Decimal", _nombre_llamado(n)) for n in ast.walk(f)):
+        return {}
+    del_pedido = {t.id for n in ast.walk(f) if isinstance(n, ast.Assign) and ast.unparse(n.value).startswith("request.")
+                  for t in n.targets if isinstance(t, ast.Name)}
+    ajustes = {id(x) for n in ast.walk(f) if isinstance(n, ast.Assign)
+               and all(re.search(r"cambio|ajuste|delta|diferencia", ast.unparse(t)) for t in n.targets) for x in ast.walk(n.value)}
+    leidas = {}
+    for n in (n for n in ast.walk(f) if id(n) not in ajustes):  # un ajuste de inventario sí puede ser negativo
+        if isinstance(n, ast.Call) and _nombre_llamado(n) == "get" and isinstance(n.func, ast.Attribute) and n.args:
+            origen, clave = ast.unparse(n.func.value), n.args[0]
+        elif isinstance(n, ast.Subscript):
+            origen, clave = ast.unparse(n.value), n.slice
+        else:
+            continue
+        if not (origen.startswith("request.") or origen in del_pedido) or not isinstance(clave, (ast.Constant, ast.JoinedStr)):
+            continue
+        texto = ast.unparse(clave).lower()
+        for cifra in CIFRAS:
+            if cifra in texto:
+                leidas.setdefault(cifra, n.lineno)
+    return leidas
+
+
+def cifras_sin_validar(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """Precio o cantidad del formulario guardados sin rechazar negativos (m4243, ferretería: venta con total -500)."""
+    arboles = {}
+    for p in rutas:
+        if p.name.startswith("test") or p.name.endswith("_test.py") or "tests" in p.relative_to(raiz).parts:
+            continue
+        try:
+            texto = p.read_text(encoding="utf-8", errors="replace")
+            if VALIDA_APARTE.search(texto):
+                return  # validado por el modelo o el formulario: no sé qué cubre
+            arboles[p] = ast.parse(texto)
+        except (SyntaxError, ValueError):
+            return  # sin leer todo el proyecto no sé si se valida ahí
+    for p in raiz.glob("*.sql"):
+        if VALIDA_APARTE.search(p.read_text(encoding="utf-8", errors="replace")):
+            return
+    validadas = _cifras_validadas(list(arboles.values()))
+    for p, arbol in arboles.items():
+        halladas: dict[str, int] = {}
+        for f in (n for n in ast.walk(arbol) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            for cifra, linea in _cifras_del_pedido(f).items():
+                if cifra not in validadas:
+                    halladas.setdefault(cifra, linea)
+        for cifra, linea in sorted(halladas.items(), key=lambda x: x[1]):
+            inf.errores.append(f"{relativa(p, raiz)}:{linea}: «{cifra}» llega del formulario y nunca se rechaza si es negativo: se "
+                               f"pueden guardar precios, existencias o ventas negativas. En el servidor, antes de guardar: `if {cifra} < 0:` "
+                               "(<= 0 si debe ser positivo) y devuelve un mensaje de error; el min= del HTML no protege.")
+
+
 def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> None:
     # test.py y tests.py también, si definen pruebas: el nombre que eligió Aura en una entrega con 17 pruebas, que así nunca se
     # corrieron. Un test.py que solo lanza test_app.py (m4133_neg3, p3_neg3) no es una prueba: pytest lo importaría y fallaría.
@@ -2321,6 +2400,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         lint_python(raiz, pys, inf)
         pruebas_borran_la_base(raiz, pys, inf)
         datos_rotos_pisados(raiz, pys, inf)
+        cifras_sin_validar(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         if base == raiz:
             codigo_muerto(raiz, pys, inf, previos=previos)
