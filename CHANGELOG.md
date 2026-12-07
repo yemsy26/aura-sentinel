@@ -5,6 +5,32 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.38] — 2026-12-07 (`verificar` detecta más fallos de las webs de negocio, perfiles por modelo y skills del usuario)
+
+Cambia solo el motor.
+
+- **`verificar` da error en webs y programas con fallos que antes pasaban:**
+  - Un archivo de datos dañado que se lee como lista vacía y luego se guarda encima: se pierden todos los datos.
+  - Precio o cantidad del formulario que nunca se rechaza si es negativo.
+  - Dos líneas del mismo producto que pueden dejar el stock negativo (se comprueba en un bucle y se resta en otro).
+  - `int()`/`float()` de un precio o cantidad del formulario sin atrapar `ValueError`: con «1.5» o texto la web da error 500.
+  - Un precio o cantidad escritos como texto que se guardan como 0 sin avisar.
+  - Una web Flask que arranca con `debug=True`.
+  - Un programa de terminal que acepta `nan` o `inf` como monto.
+  - Un `run.bat` que lanza un programa de terminal sin argumentos y solo muestra la ayuda.
+- **Las pruebas cuyo `setUp` pytest no va a llamar ya no se ejecutan** (`verificar` daba un error confuso).
+- **`ejecutar` con `echo A -> B`** ya no crea un archivo `B`: el texto se escapa como en `crear_bat`.
+- **Perfiles por modelo** (`agente/perfiles/<arquitectura>.json`, o `<instalación>/perfiles` para los tuyos): muestreo y nivel de razonamiento propios de cada arquitectura, como datos. Solo se incluye el de `qwen35moe`, con los mismos valores de antes. Un perfil roto se ignora con aviso; lo que cambies en `agente.json` manda sobre el perfil.
+- **Skills del usuario** (`<instalación>/skills/*.md` o `*/SKILL.md`): texto propio que `guia` añade a sus guías. El prompt del agente no las nombra.
+- Sin cubrir:
+  - Las comprobaciones de `verificar` solo ven lo que se escribe de una forma reconocible; una comparación en cualquier archivo da el dato por validado.
+  - `nan`/`inf` solo se miran en programas de terminal, no en webs.
+  - Los perfiles de otros modelos (Qwen4, Gemma, etc.) no se incluyen: medido, no mejoran el resultado.
+- Medido: 1388 pruebas del motor sin fallos (6 omitidas); ruff limpio. Los avisos nuevos se revisaron a mano sobre 158 webs generadas (sin falsas halladas en las revisadas).
+  **No medido:** estos cambios no se han probado con el modelo real ni desde la aplicación instalada, y no se repitió la tanda de 12 misiones.
+
+---
+
 ## [4.13.37] — 2026-12-05 (más llamadas mal escritas reciben aviso, y un `.bat` con forge fuera del proyecto ya no termina en `[OK]`)
 
 Cambia solo el motor.
