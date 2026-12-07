@@ -13,12 +13,14 @@ from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
 from .herramientas import Herramientas, archivos_pedidos, despachar
 from .llamadas import (
+    SOLO_TOOL_CALL,
     acaba_en_llamada,
     argumentos,
     coaccionar,
     hay_bloques,
     llamadas_en_texto,
     llamadas_rotas,
+    quitar_marcas,
     registrar,
     sin_llamadas,
 )
@@ -366,7 +368,7 @@ class Agente:
         self._nativas = self._nativas or bool(r["tool_calls"])  # desde entonces, un bloque ```json es un ejemplo
         llamadas = r["tool_calls"] or llamadas_en_texto(r["content"], genericos=not self._nativas)
         contenido = (sin_llamadas(r["content"]) if llamadas and not r["tool_calls"]
-                     else re.sub(r"<tool_call>.*?(</tool_call>|$)", "", r["content"], flags=re.DOTALL).strip())
+                     else quitar_marcas(r["content"], SOLO_TOOL_CALL).strip())
         uso = r["usage"] or {}
         metricas.anotar(self.h.dir_agente, tipo="turno", paso=self.pasos_totales,
                         modelo_s=round(time.time() - t_modelo, 2), espera_s=r.get("espera") and round(r["espera"], 2),

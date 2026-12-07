@@ -22,7 +22,7 @@ from .autoria import es_ejecutable
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, ESQUEMAS
 from .herramientas import NO_VERSIONAR, archivos_pedidos, despachar, mover_plan, recortar
-from .llamadas import argumentos, coaccionar, llamadas_en_texto, sin_llamadas
+from .llamadas import SOLO_TOOL_CALL, argumentos, coaccionar, llamadas_en_texto, quitar_marcas, sin_llamadas
 from .llm import ErrorLLM
 from .proyecto import normalizar
 from .verificacion import informe_proyecto, muertos_ahora
@@ -336,7 +336,7 @@ def planificar(agente, tarea: str) -> dict | str:
         razonar = agente.cfg["razonamiento"] == "on"
         llamadas = r["tool_calls"] or llamadas_en_texto(r["content"])
         contenido = (sin_llamadas(r["content"]) if llamadas and not r["tool_calls"]
-                     else re.sub(r"<tool_call>.*?(</tool_call>|$)", "", r["content"], flags=re.DOTALL).strip())
+                     else quitar_marcas(r["content"], SOLO_TOOL_CALL).strip())
         ctx.asistente(contenido, llamadas)
         if not llamadas:
             ctx.mensajes.append({"role": "user", "content": "Responde llamando a plan_partes (no escribas el plan en el chat)."})

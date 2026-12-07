@@ -246,9 +246,34 @@ def llamadas_rotas(texto: str) -> int:
                        if not _ejemplo(fuera, m.start()) and not llamadas_en_texto(m[0], genericos=False))
 
 
+MARCA = re.compile(r"<tool_call>|<function=[\w.-]+>|\[TOOL_CALLS\]|<\|python_tag\|>")
+SOLO_TOOL_CALL = re.compile("<tool_call>")
+CIERRES = {"<t": "</tool_call>", "<f": "</function>"}
+
+
+def _mencion(texto: str, m: re.Match) -> bool:
+    """La marca se nombra, no se usa: va tras una comilla ` o en medio de una frase."""
+    antes = texto[texto.rfind("\n", 0, m.start()) + 1:m.start()]
+    return antes.endswith("`") or bool(antes.strip()) and bool(
+        re.compile(r"(?![ \t]*(?:[\[{<]|[\w.-]+\[ARGS\]|\r?\n|\Z))").match(texto, m.end()))
+
+
+def quitar_marcas(texto: str, marca: re.Pattern = MARCA) -> str:
+    """El texto sin las llamadas escritas en él; una mención se queda (antes cortaba todo lo que venía detrás)."""
+    out, i, pos = [], 0, 0
+    while m := marca.search(texto, pos):
+        if _mencion(texto, m):
+            pos = m.end()
+            continue
+        out.append(texto[i:m.start()])
+        cierre = CIERRES.get(m[0][:2])
+        j = texto.find(cierre, m.end()) if cierre else -1
+        i = pos = len(texto) if j < 0 else j + len(cierre)
+    return "".join(out) + texto[i:]
+
+
 def sin_llamadas(texto: str) -> str:
     """El texto del modelo sin las llamadas que se sacaron de él."""
-    texto = re.sub(r"<tool_call>.*?(</tool_call>|$)|<function=[\w.-]+>.*?(</function>|$)", "", texto, flags=re.DOTALL)
-    texto = re.sub(r"(\[TOOL_CALLS\]|<\|python_tag\|>).*", "", texto, flags=re.DOTALL)
+    texto = quitar_marcas(texto)
     texto = re.sub(r"```(?:json|tool_call|tool_code)?[ \t]*\n.*?```", "", texto, flags=re.DOTALL)
     return "" if texto.strip()[:1] in ("{", "[") and llamadas_en_texto(texto) else texto.strip()
