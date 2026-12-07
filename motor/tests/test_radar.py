@@ -161,7 +161,7 @@ class TestInforme(unittest.TestCase):
         texto = ruta.read_text(encoding="utf-8")
         self.assertEqual(ruta.name, "2026-11.md")
         for parte in ("## 1. Estado local", "## 2. Cambios desde la última revisión", "## 3. Para revisar a mano", "## 4. Qué le importa a Aura",
-                      "## 5. Qué probar", "PENDIENTE", "v1.0.0", "Qwen/Nuevo", "26 commits por detrás de `master`", "361 commits por encima",
+                      "## 5. Qué probar", "PENDIENTE", "v1.0.0", "Qwen/Nuevo", "26 commits por detrás de `master`", "361 commits por encima", "le faltan",
                       "No listadas: 1 prereleases", "agentskills.io", "4.13.20", "v0.2.3"):
             self.assertIn(parte, texto)
         self.assertNotIn("Qwen/Viejo", texto)
@@ -242,6 +242,18 @@ class TestLocal(unittest.TestCase):
             (Path(t) / "extensions" / "backends" / "llama.cpp-win-x86_64-avx2-9.9.9").mkdir()
             self.assertEqual(R.llama_local(Path(t))["backend"], "2.82.0")
             self.assertIsNone(R.llama_local(Path(t) / "no_existe"))
+            for nombre in ("cuda13-avx2-2.86.0", "cuda-avx2-2.86.0"):
+                (Path(t) / "extensions" / "backends" / f"llama.cpp-win-x86_64-nvidia-{nombre}").mkdir()
+            self.assertEqual(R.llama_local(Path(t))["backend"], "2.86.0")
+
+    def test_librerias_del_manifiesto(self):
+        with tempfile.TemporaryDirectory() as t:
+            b = Path(t) / "backend"
+            b.mkdir()
+            self.assertEqual(R.librerias_de(b), [])
+            (Path(t) / "vendor" / "cuda13").mkdir(parents=True)
+            (b / "backend-manifest.json").write_text(json.dumps({"vendor_lib_package_names": ["cuda13", "../x", "falta"]}), encoding="utf-8")
+            self.assertEqual(R.librerias_de(b), [str(Path(t) / "vendor" / "cuda13")])
 
     def test_modelos_instalados(self):
         with tempfile.TemporaryDirectory() as t:

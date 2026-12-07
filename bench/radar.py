@@ -122,11 +122,22 @@ def leer_version_llama(texto: str) -> dict | None:
     return {"version": m.group(1), "build": m.group(2), "commit": m.group(3)} if m else None
 
 
+def librerias_de(backend: Path) -> list[str]:
+    """Carpetas de DLL que el backend pide en su manifiesto (las CUDA nuevas no van junto al ejecutable)."""
+    try:
+        nombres = json.loads((backend / "backend-manifest.json").read_text(encoding="utf-8")).get("vendor_lib_package_names") or []
+        carpetas = [backend.parent / "vendor" / n for n in nombres if Path(n).name == n]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+    return [str(c) for c in carpetas if c.is_dir()]
+
+
 def llama_local(lmstudio: Path = LMSTUDIO) -> dict | None:
-    """El backend de LM Studio más nuevo con CUDA 12. `--version` con CUDA oculto: no carga modelo ni usa VRAM."""
+    """El backend NVIDIA de LM Studio más nuevo (cualquier CUDA; a igual versión, el CUDA mayor; no mira cuál está seleccionado). `--version` con CUDA oculto: no carga modelo ni usa VRAM."""
     def clave(p: Path) -> tuple:
-        return tuple(int(x) for x in re.findall(r"\d+", p.name.rsplit("-", 1)[-1]))
-    backends = sorted((lmstudio / "extensions" / "backends").glob("llama.cpp-win-x86_64-nvidia-cuda12-avx2-*"), key=clave)
+        cuda = re.search(r"-cuda(\d*)-", p.name)
+        return tuple(int(x) for x in re.findall(r"\d+", p.name.rsplit("-", 1)[-1])), int(cuda.group(1) or 0)
+    backends = sorted((lmstudio / "extensions" / "backends").glob("llama.cpp-win-x86_64-nvidia-cuda*-avx2-*"), key=clave)
     if not backends:
         return None
     b = backends[-1]
@@ -134,6 +145,7 @@ def llama_local(lmstudio: Path = LMSTUDIO) -> dict | None:
     exe = b / "llama-server.exe"
     if exe.is_file():
         entorno = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1"}
+        entorno["PATH"] = os.pathsep.join([*librerias_de(b), os.environ.get("PATH", "")])
         out |= leer_version_llama(_texto([str(exe), "--version"], 30, entorno)) or {}
         if "commit" not in out:  # `--version` imprime la versión en una línea; si no se pudo leer, se dice
             out["aviso"] = "no se pudo leer la versión de llama-server"
@@ -231,7 +243,8 @@ def informe(local: dict, resultados: dict, fuentes: list[dict], ahora: datetime,
             out.append(f"- Comparación con el commit local no disponible: {c['error']}")
         elif c:
             out.append(f"- Tu build está {c['nuevos_en_rama']} commits por detrás de `{c['rama']}`"
-                       + (f" y {c['locales_sobre_release']} commits por encima de la release {c['release']}" if c.get("release") else "") + ".")
+                       + (f". Respecto a la release {c['release']}: le faltan {c['nuevos_en_release']} commits y tiene "
+                          f"{c['locales_sobre_release']} commits por encima" if c.get("release") else "") + ".")
         nuevos = ([f"{m['id']} ({m['fecha']})" for m in r["modelos"]] if "modelos" in r else
                   [f"[{x['tag']}]({x['url']}) ({x['fecha']})" + (f" — {x['nombre']}" if x["nombre"] and x["nombre"] != x["tag"] else "")
                    for x in r["releases"]])

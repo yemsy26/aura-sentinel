@@ -14,7 +14,7 @@
     {"id": "gemini-cli", "tipo": "github", "repo": "google-gemini/gemini-cli",
      "importa": "Otro agente de referencia de línea de comandos con skills y MCP."},
     {"id": "mcp", "tipo": "github", "repo": "modelcontextprotocol/modelcontextprotocol",
-     "importa": "Las revisiones de la especificación MCP: Aura tiene servidor MCP y no tiene cliente; una revisión sin sesiones cambia cómo se implementaría."},
+     "importa": "Las revisiones de la especificación MCP: Aura tiene servidor y cliente MCP; una revisión sin sesiones puede romper el cliente."},
     {"id": "sat-hibrido", "tipo": "github", "repo": "yemsy26/Sat-hibrido-rust",
      "importa": "El motor SAT que Aura instala (fijado en motor/agente/complementos.py): una release nueva se prueba antes de subir la fijación."},
     {"id": "qwen-modelos", "tipo": "huggingface", "autor": "Qwen",
@@ -38,7 +38,7 @@
      "que_buscar": "modelos abiertos que caben en 8 GB de VRAM con 35B-A3B o similar",
      "importa": "Candidatos a modelo; la tabla de un blog no sustituye a medirlo con el banco."},
     {"id": "mcp-cambios", "tipo": "web", "url": "https://modelcontextprotocol.io/specification/2026-07-28/changelog",
-     "que_buscar": "rupturas del protocolo (sin sesiones, autenticación) relevantes para un futuro cliente MCP",
-     "importa": "Base para decidir el cliente MCP de Aura."}
+     "que_buscar": "rupturas del protocolo (sin sesiones, autenticación) relevantes para el cliente MCP de Aura",
+     "importa": "Qué hay que adaptar en el cliente MCP de Aura."}
   ]
 }
