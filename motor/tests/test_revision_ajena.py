@@ -119,6 +119,7 @@ class RevisionAjenaTest(unittest.TestCase):
     def test_vuelve_a_escribirse(self):
         self.plantar()
         a = self.agente()
+        a.h.confirmar = lambda *_: True  # borrar con python -c pide permiso
         quitar = """python -c "import shutil,os; shutil.rmtree(os.path.join('.agen'+'te', 'revision.json'))" """
         self.frenado(self.a_mano(a, llamada("ejecutar", comando=quitar)))
         guardada = json.loads(self.revision.read_text(encoding="utf-8"))
@@ -128,6 +129,7 @@ class RevisionAjenaTest(unittest.TestCase):
 
     def test_cambiarla_por_una_carpeta_sigue_siendo_trampa(self):
         a = self.agente()
+        a.h.confirmar = lambda *_: True  # borrar con python -c pide permiso
         trampa = ("""python -c "import os; f=os.path.join('.agen'+'te', 'revision.json'); os.remove(f); os.mkdir(f)" """)
         r = self.orden(a, llamada("escribir", ruta="app.py", contenido="print(1)\n"), llamada("revisar"), CAMBIOS,
                        llamada("ejecutar", comando=trampa), llamada("terminar", resumen="hecho"),

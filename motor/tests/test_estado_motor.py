@@ -140,16 +140,18 @@ class TestBucle(unittest.TestCase):
     def registro(self):
         return (self.dir / ".agente" / "registro.log").read_text(encoding="utf-8")
 
-    def mision(self, tocar):
+    def mision(self, tocar, permitir=False):
         """Revisión que pide cambios → el modelo toca revision.json con `tocar` (un comando que el filtro NO ve) → terminar."""
         a = self.agente([llamada("escribir", ruta="main.py", contenido="print('adiós')\n"), llamada("revisar"), CAMBIOS,
                          llamada("ejecutar", comando=tocar), llamada("terminar", resumen="Listo. Revisión: APROBADO."), FIN])
+        if permitir:  # borrar con python -c pide permiso: el usuario lo da
+            a.h.confirmar = lambda *_: True
         a.tarea("haz un programa que salude")
         self.assertEqual(LLMLento.respuestas, [])
         return a
 
     def test_borrar_revision_no_deja_terminar(self):
-        a = self.mision("""python -c "import os; d='.agen'+'te'; os.remove(os.path.join(d, 'revision.json'))" """)
+        a = self.mision("""python -c "import os; d='.agen'+'te'; os.remove(os.path.join(d, 'revision.json'))" """, permitir=True)
         r = self.terminar_de(a)
         self.assertEqual(len(r), 1)
         self.assertTrue(r[0].startswith("RECHAZADO: la última revisión pidió cambios"), r[0])

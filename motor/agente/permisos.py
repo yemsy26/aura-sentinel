@@ -44,11 +44,22 @@ PELIGROSOS = re.compile(
     r"\bdocker\s+system\s+prune\b|"
     # matar procesos por nombre cierra los de todo el equipo (consolas, el IDE...): los propios se paran con procesos
     r"\btaskkill\b[^&|]*\s(?://?|-)IM\s|\bstop-process\b[^&|]*-name\b|\b(pkill|killall)\b|"
-    r"\bwmic\s+process\b.*\b(delete|terminate)\b",
+    r"\bwmic\s+process\b.*\b(delete|terminate)\b|"
+    # cerrar lo que llegue por una tubería: no se sabe cuáles son
+    r"(?<!\|)\|\s*(?:stop-process|spps|kill)(?=\s+-|\s*(?:$|[;&})\"']\s*(?:$|[;&|])|[;&})]))|"
+    r"\bxargs(?:\s+-\S+)*\s+kill(?![\w-])|"
+    rf"{INICIO}find(?=\s)[^&|;]*?\s-delete(?![\w-])|"
+    # borrar archivos con código escrito en la propia orden
+    r"\b(?:python[\d.]*w?|py)(?:\.exe)?[\"']?(?:\s+-(?!c\b)[\w.]+)*\s+-c(?![\w-])[^\n]*?"
+    r"(?:\brmtree\b|\bos\.(?:remove|unlink|rmdir|removedirs)\b|\.(?:unlink|rmdir)\()|"
+    r"\bnode(?:\.exe)?[\"']?\s+(?:-e|-p|--eval|--print)(?![\w-])[^\n]*?\b(?:rm|rmdir|unlink)(?:Sync)?\(",
     re.IGNORECASE)
 # Cerrar un proceso por su número: solo los que lanzó el agente. Los demás pueden ser del usuario o del propio Aura
 # (una misión cerró a la fuerza el que tenía el puerto 1420 sin saber de quién era).
-CIERRE = re.compile(r"\b(?:taskkill|stop-process)\b[^&|]*", re.IGNORECASE)
+CIERRE = re.compile(rf"\b(?:taskkill|stop-process)\b[^&|]*|{INICIO}(?:kill|spps)(?=\s)[^&|;]*", re.IGNORECASE)
+# El número sin -Id: «kill 12», «kill -9 12 13», «Stop-Process -Force 12». «kill -0» solo pregunta si vive.
+POSICIONAL = re.compile(r"\b(?:stop-process|spps|kill)(?:\s+-(?:Force|PassThru|Confirm(?::\$false)?|Id|f|9|15|"
+                        r"(?:SIG)?(?:KILL|TERM|INT)))*\s+(\d+(?![\w.>])(?:[\s,]+\d+(?![\w.>]))*)", re.IGNORECASE)
 NUMEROS_PID = re.compile(r"(?:(?://?|-)PID|-Id)\s+(\d+(?:\s*,\s*\d+)*)", re.IGNORECASE)
 MATAR_NOMBRE = re.compile(r'\btaskkill\b[^&|]*?(?://?|-)IM\s+"?([^\s"&|]+)|'
                           r'\bstop-process\b[^&|]*?-Name\s+"?([^\s"&|,]+)', re.IGNORECASE)
@@ -183,8 +194,8 @@ def _en_archivo(raiz: Path | None, nombres: tuple[str, ...], patron: str) -> str
 
 
 def pids_a_cerrar(linea: str) -> set[int]:
-    """Números de proceso que cierra la línea: todos los /PID de cada taskkill y las listas de Stop-Process -Id."""
-    return {int(n) for orden in CIERRE.findall(linea) for grupo in NUMEROS_PID.findall(orden)
+    """Números de proceso que cierra la línea: los /PID de taskkill y los de Stop-Process, spps y kill."""
+    return {int(n) for orden in CIERRE.findall(linea) for grupo in NUMEROS_PID.findall(orden) + POSICIONAL.findall(orden)
             for n in re.findall(r"\d+", grupo)}
 
 
