@@ -175,6 +175,9 @@ def llamadas_en_texto(texto: str, genericos: bool = True) -> list:
     return out
 
 
+CODIGO = r"[\w.]+\((?=(?s:.*)\)\s*(?:<\|eo[mt]_id\|>\s*)?\Z)"  # tras <|python_tag|>: código en vez de JSON
+
+
 def acaba_en_llamada(texto: str) -> bool:
     """La respuesta termina en una llamada (<tool_call> cerrado, o a medias con pinta de llamada; <function=,
     [TOOL_CALLS] o <|python_tag|>): quería usar una herramienta. Con texto detrás, entre comillas o dentro de un
@@ -185,7 +188,7 @@ def acaba_en_llamada(texto: str) -> bool:
     funcion = (r"<function=[\w.-]+>(?=\s*(?:<parameter=|\{|</function>))"
                r"(?:(?:(?!</?function[=>]).)*</function>\s*(?:</tool_call>\s*)?|(?:(?!</function>).)*)\Z")
     mistral = r"\[TOOL_CALLS\](?=\s*(?:[\w.-]+\[ARGS\]|\[\s*\{|\{)).*[}\]]\s*\Z"
-    llama = r"<\|python_tag\|>(?=\s*[\[{]).*(?:[}\]]|<\|eo[mt]_id\|>)\s*\Z"
+    llama = rf"<\|python_tag\|>(?=\s*(?:[\[{{]|{CODIGO})).*(?:[}}\])]|<\|eo[mt]_id\|>)\s*\Z"
     for patron in (funcion, mistral, llama):
         m = re.search(patron, texto, re.DOTALL)
         if m and texto[:m.start()].count("```") % 2 == 0 and not texto[:m.start()].endswith("`"):
@@ -201,14 +204,15 @@ def _ejemplo(texto: str, i: int) -> bool:
 def _jsons_rotos(texto: str, i: int) -> int:
     """De los JSON seguidos desde `i`: los que nombran una herramienta y no dan llamada, más uno si el siguiente no se lee."""
     dec, rotas = json.JSONDecoder(strict=False), 0
-    while m := re.compile(r"(?:[\s,;]|<\|eo[mt]_id\|>|<\|python_tag\|>)*([\[{])").match(texto, i):
+    entre = r"(?:[\s,;]|<\|eo[mt]_id\|>|<\|python_tag\|>)*"
+    while m := re.compile(entre + r"([\[{])").match(texto, i):
         try:
             obj, i = dec.raw_decode(texto, m.start(1))
         except ValueError:
             return rotas + 1
         rotas += sum(1 for o in (obj if isinstance(obj, list) else [obj])
                      if isinstance(o, dict) and {"name", "function", "tool"} & o.keys() and not _de_json(o))
-    return rotas
+    return rotas + bool(re.compile(entre + CODIGO).match(texto, i))  # o código detrás
 
 
 def _mistral_rotas(texto: str, i: int) -> int:
@@ -232,14 +236,19 @@ def llamadas_rotas(texto: str) -> int:
     """Cuántas llamadas con pinta de tal no dan ninguna: junto a una buena se perdían sin aviso."""
     texto = re.sub(r"<parameter=[\w-]+>.*?</parameter>", "", texto, flags=re.DOTALL)  # contenido de un archivo
     formas = {"[TOOL_CALLS]": (r"\s*(?:[\w.-]+\[ARGS\]|\[\s*\{|\{)", _mistral_rotas),
-              "<|python_tag|>": (r"\s*[\[{]", _jsons_rotos)}
+              "<|python_tag|>": (rf"\s*(?:[\[{{]|{CODIGO})", _jsons_rotos)}
     # manda la marca que va primero: las que vengan después pueden ser contenido de sus argumentos
     m = re.search(r"<tool_call>|<function=[\w.-]+>\s*[<{]|" + "|".join(
         f"{re.escape(k)}(?={forma})" for k, (forma, _) in formas.items()), texto)
     if m and m[0] in formas and not _ejemplo(texto, m.start()):
         return formas[m[0]][1](texto, m.end())
-    rotas = sum(1 for b in re.findall(r"<tool_call>(.*?)(?:</tool_call>|$)", texto, re.DOTALL)
-                if b.lstrip().startswith(("{", "[", "<function=")) and not llamadas_en_texto(f"<tool_call>{b}</tool_call>"))
+    if not m and texto.lstrip()[:1] in ("{", "["):  # JSON sueltos
+        return _jsons_rotos(texto, 0) if llamadas_en_texto(texto) else 0
+    rotas = sum(_jsons_rotos(b, 0) for b in re.findall(r"```tool_call[ \t]*\n(.*?)```", texto, re.DOTALL)
+                if "<tool_call>" not in b)
+    for b in re.findall(r"<tool_call>(.*?)(?:</tool_call>|$)", texto, re.DOTALL):
+        if b.lstrip().startswith(("{", "[", "<function=")):  # la mala puede ir detrás de una buena
+            rotas += _jsons_rotos(b, 0) or not llamadas_en_texto(f"<tool_call>{b}</tool_call>")
     fuera = re.sub(r"<tool_call>.*?(?:</tool_call>|$)", "", texto, flags=re.DOTALL)
     suelta = r"<function=[\w.-]+>(?=\s*(?:\{|</function>))(?:(?!<function=).)*?(?:</function>|\Z)"
     return rotas + sum(1 for m in re.finditer(suelta, fuera, re.DOTALL)

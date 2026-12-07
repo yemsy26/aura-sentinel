@@ -10,7 +10,7 @@ from . import compat
 from . import modelo as cargador
 from .contexto import json_valido
 from .esquemas import ESQUEMAS
-from .llamadas import argumentos, llamadas_en_texto
+from .llamadas import acaba_en_llamada, argumentos, llamadas_en_texto, llamadas_rotas
 from .llm import LLM, ErrorLLM, detectar, info_modelo, listar_modelos
 
 HERRAMIENTAS = [e for e in ESQUEMAS if e["function"]["name"] in ("escribir", "terminar")]
@@ -95,7 +95,8 @@ def probar(cfg: dict, clave: str, avisar=print) -> dict:
         ritmo(r1, t)
         nativas = r1["tool_calls"]
         llamadas = nativas or llamadas_en_texto(r1["content"])
-        d["formato"] = "nativo" if nativas else ("texto" if llamadas else "ninguno")
+        escrita = llamadas or llamadas_rotas(r1["content"]) or acaba_en_llamada(r1["content"])  # aunque esté mal
+        d["formato"] = "nativo" if nativas else ("texto" if escrita else "ninguno")
         c = llamadas[0] if llamadas else {}
         args = _args(c)
         d["herramienta_ok"] = c.get("name") == "escribir" and str(args.get("ruta", "")).endswith("hola.txt") \

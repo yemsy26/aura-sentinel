@@ -200,6 +200,10 @@ class ProbarModelo(unittest.TestCase):
         self.assertEqual(r["veredicto"], "apto con límites")
         self.assertTrue(any("como texto" in x for x in r["limites"]))
 
+    def test_la_llamada_mal_escrita_se_dice(self):
+        r = self.probar(BONSAI, [{"content": '<|python_tag|>escribir(ruta="hola.txt", contenido="hola mundo")'}])
+        self.assertIn("como texto y mal", r["motivos"][0])
+
     def test_el_que_no_usa_herramientas_no_es_apto(self):
         r = self.probar(BONSAI, [{"content": "Claro, aquí tienes el archivo hola.txt: hola mundo"}])
         self.assertEqual(r["veredicto"], "no apto")

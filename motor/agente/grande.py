@@ -22,7 +22,16 @@ from .autoria import es_ejecutable
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, ESQUEMAS
 from .herramientas import NO_VERSIONAR, archivos_pedidos, despachar, mover_plan, recortar
-from .llamadas import SOLO_TOOL_CALL, argumentos, coaccionar, llamadas_en_texto, quitar_marcas, sin_llamadas
+from .llamadas import (
+    SOLO_TOOL_CALL,
+    acaba_en_llamada,
+    argumentos,
+    coaccionar,
+    llamadas_en_texto,
+    llamadas_rotas,
+    quitar_marcas,
+    sin_llamadas,
+)
 from .llm import ErrorLLM
 from .proyecto import normalizar
 from .verificacion import informe_proyecto, muertos_ahora
@@ -338,9 +347,15 @@ def planificar(agente, tarea: str) -> dict | str:
         contenido = (sin_llamadas(r["content"]) if llamadas and not r["tool_calls"]
                      else quitar_marcas(r["content"], SOLO_TOOL_CALL).strip())
         ctx.asistente(contenido, llamadas)
+        rotas = 0 if r["tool_calls"] else llamadas_rotas(r["content"])
         if not llamadas:
-            ctx.mensajes.append({"role": "user", "content": "Responde llamando a plan_partes (no escribas el plan en el chat)."})
+            ctx.mensajes.append({"role": "user", "content": (
+                "No pude leer tu llamada: está mal escrita o esa herramienta no existe. Repítela."
+                if rotas or acaba_en_llamada(r["content"])
+                else "Responde llamando a plan_partes (no escribas el plan en el chat).")})
             continue
+        if rotas:
+            agente._salida("nota", f"· {rotas} llamada(s) del modelo no se pudieron leer y no se ejecutaron.", "amarillo")
         for c in llamadas:
             try:
                 args = coaccionar(c["name"], argumentos(c["arguments"]))
@@ -365,6 +380,9 @@ def planificar(agente, tarea: str) -> dict | str:
                     razonar = True
             agente._mostrar(h.paso, c["name"], args, resultado)
             ctx.herramienta(c["id"], resultado)
+        if rotas:
+            ctx.mensajes[-1]["content"] += (f"\n[AVISO: {rotas} llamada(s) de tu respuesta NO se ejecutó: está mal "
+                                            "escrita. Repítela.]")
     return f"Detenido: el modelo no entregó un plan por partes válido en {PASOS_PLAN} pasos."
 
 
