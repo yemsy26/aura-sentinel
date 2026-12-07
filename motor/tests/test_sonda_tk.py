@@ -1,5 +1,6 @@
 """La sonda de tkinter: una peluquería pasó verificar y fallaba nada más entrar (ttk.Notebook.add de un frame nieto),
 porque la app solo se ejecutaba hasta su bucle de eventos."""
+import os
 import shutil
 import sys
 import tempfile
@@ -7,6 +8,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -204,6 +206,25 @@ class SondaTk(unittest.TestCase):
         ''')
         self.assertEqual((inf.errores, inf.avisos), ([], []))
         self.assertIn("1 archivos o programas que abriría fuera de la app (no se abrieron)", inf.ok[0])
+
+    def test_no_deja_carpetas_temporales(self):
+        # cada pasada creaba tk_sonda_* y no la borraba: se acumulaban en %TEMP%
+        temporal = Path(tempfile.mkdtemp(prefix="agente_sonda_tmp_"))
+        self.addCleanup(shutil.rmtree, temporal, ignore_errors=True)
+        with mock.patch.dict(os.environ, TEMP=str(temporal), TMP=str(temporal)), \
+                mock.patch.object(tempfile, "tempdir", str(temporal)):
+            inf = self.probar('''
+                import tkinter as tk
+                from tkinter import filedialog
+                root = tk.Tk()
+                def exportar():
+                    with open(filedialog.asksaveasfilename(defaultextension=".csv"), "w") as f:
+                        f.write("a;b")
+                tk.Button(root, text="Exportar", command=exportar).pack()
+                root.mainloop()
+            ''')
+        self.assertEqual((inf.errores, inf.avisos), ([], []))
+        self.assertEqual(list(temporal.iterdir()), [])
 
     def test_falla_al_abrir_la_ventana(self):
         inf = self.probar('''

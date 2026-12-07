@@ -12,7 +12,6 @@ import re
 import runpy
 import subprocess
 import sys
-import tempfile
 import time
 import tkinter as tk
 import traceback
@@ -124,7 +123,7 @@ def _mensaje(tipo, respuesta):
 for nombre, resp in (("showinfo", "ok"), ("showwarning", "ok"), ("showerror", "ok"), ("askyesno", True),
                      ("askokcancel", True), ("askquestion", "yes"), ("askretrycancel", False), ("askyesnocancel", True)):
     setattr(messagebox, nombre, _mensaje(nombre, resp))
-_salida = tempfile.mkdtemp(prefix="tk_sonda_")
+_salida = os.environ["SONDA_SALIDA"]  # dentro de la carpeta de la copia: la borra quien lanza, aunque mate la sonda
 filedialog.asksaveasfilename = lambda *a, **k: os.path.join(_salida, "informe" + (k.get("defaultextension") or ".txt"))
 filedialog.askopenfilename = lambda *a, **k: ""
 filedialog.askdirectory = lambda *a, **k: _salida

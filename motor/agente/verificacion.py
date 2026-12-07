@@ -1174,8 +1174,10 @@ def _sonda_tk(raiz: Path, entrada: Path, python: str, tramo: int, claves: list[s
     copia = Path(tempfile.mkdtemp(prefix="agente_tk_")) / "p"
     try:
         shutil.copytree(raiz, copia, ignore=shutil.ignore_patterns(*COPIA_FUERA))
+        (copia.parent / "salida").mkdir()  # lo que la app «guarda» con un diálogo
         env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", SONDA_CLAVES=json.dumps(claves),
-                   SONDA_USUARIOS=json.dumps(usuarios), SONDA_EXCLUIR=json.dumps(excluir))
+                   SONDA_USUARIOS=json.dumps(usuarios), SONDA_EXCLUIR=json.dumps(excluir),
+                   SONDA_SALIDA=str(copia.parent / "salida"))
         destino = copia / entrada.relative_to(raiz)
         codigo, salida = correr_texto([python, str(SONDA_TK), str(destino), str(tramo)], destino.parent, tramo + 25, env)
     finally:
