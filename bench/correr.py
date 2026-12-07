@@ -11,6 +11,7 @@
 import argparse
 import collections
 import json
+import os
 import re
 import shutil
 import statistics
@@ -166,6 +167,31 @@ def cargar_modelo(modelo: str, motor: Path) -> None:
     print(f"Modelo cargado: {cargado} contexto={ctx}", flush=True)
 
 
+def correr_agente(orden: list[str], tope: int) -> tuple[str, str]:
+    """Corre el agente y devuelve (texto, parada). La salida va a archivos, no a tuberías: si la misión deja un proceso vivo
+    (una ventana, un servidor), este hereda la tubería y el banco esperaría a que acabe (m4260: 5 h bloqueado). Al cortar o
+    terminar se matan los procesos que cuelgan del agente."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:  # un proceso vivo puede tener aún los archivos abiertos
+        fo, fe = Path(t, "o.txt"), Path(t, "e.txt")
+        with fo.open("wb") as so, fe.open("wb") as se:
+            p = subprocess.Popen(orden, cwd=M.MOTOR, env=M.ENV, stdin=subprocess.DEVNULL, stdout=so, stderr=se)
+            parada = ""
+            try:
+                p.wait(timeout=tope * 60)
+            except subprocess.TimeoutExpired:
+                parada = f"cortada a los {tope} min"
+            finally:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+                else:
+                    p.kill()
+                p.wait()
+        salida_o, salida_e = (f.read_text(encoding="utf-8", errors="replace") for f in (fo, fe))
+    if parada:
+        return salida_o + f"\n[CORTADA a los {tope} min]", parada
+    return salida_o + "\n" + salida_e[-3000:], ""
+
+
 def preparar_perfil(archivo: Path) -> str:
     """Copia el perfil a una carpeta del banco y se la pasa al motor (AGENTE_PERFILES); no toca el motor ni el perfil real."""
     if not archivo.is_file() or archivo.suffix != ".json" or not archivo.stem.replace("_", "").replace("-", "").replace(".", "").isalnum():
@@ -254,14 +280,7 @@ def main() -> None:
             continue
         print(f"### {k} (tope {tope} min) {time.strftime('%H:%M:%S')}", flush=True)
         t0, parada = time.time(), ""
-        try:
-            r = subprocess.run([str(M.PY), "-m", "agente", str(c), "--tarea", mandato, "--modelo", a.modelo], cwd=M.MOTOR, env=M.ENV,
-                               stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=tope * 60, check=False)
-            texto = r.stdout + "\n" + r.stderr[-3000:]
-        except subprocess.TimeoutExpired as e:
-            texto = (e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")) + f"\n[CORTADA a los {tope} min]"
-            parada = f"cortada a los {tope} min"
+        texto, parada = correr_agente([str(M.PY), "-m", "agente", str(c), "--tarea", mandato, "--modelo", a.modelo], tope)
         (salida / f"{c.name}_salida.txt").write_text(texto, encoding="utf-8")
         res = {"mision": k, "min": round((time.time() - t0) / 60, 1), "parada": parada} | metricas(c, texto)
         if perfil_usado:

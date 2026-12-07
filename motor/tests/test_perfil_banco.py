@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -39,6 +40,18 @@ class PerfilDelBanco(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.correr.preparar_perfil(Path(self.t.name) / "falta.json")
         self.assertNotIn("AGENTE_PERFILES", self.M.ENV)
+
+    def test_un_proceso_que_queda_vivo_no_bloquea_el_banco(self):
+        # m4260: la misión dejó una ventana abierta, heredó la tubería y el banco esperó 5 h
+        self.addCleanup(setattr, self.M, "MOTOR", self.M.MOTOR)
+        self.M.ENV = dict(os.environ)
+        self.M.MOTOR = Path.cwd()
+        codigo = "import subprocess,sys;subprocess.Popen([sys.executable,'-c','import time;time.sleep(40)']);print('hola')"
+        t0 = time.time()
+        texto, parada = self.correr.correr_agente([sys.executable, "-c", codigo], 5)
+        self.assertLess(time.time() - t0, 25)
+        self.assertIn("hola", texto)
+        self.assertEqual(parada, "")
 
 
 class MotorUsaLaVariable(unittest.TestCase):
