@@ -163,8 +163,8 @@ class ResolverSat(unittest.TestCase):
             self.assertIn(esperado, self.h.resolver_sat("m.cnf"))
         (self.dir / "a.cnf").write_text("p cnf 2 3\n1 0\n5 0\n", encoding="utf-8")
         r = self.h.resolver_sat("a.cnf")
-        self.assertIn("se usa la 5", r)
-        self.assertIn("hay 2", r)
+        self.assertIn("variable 5", r)  # desde la v0.2.5 el resolvedor rechaza la cabecera corta y dice la línea
+        self.assertIn("2 variables", r)
         self.assertIn("No existe", self.h.resolver_sat("no.cnf"))
 
     def test_una_clausula_vacia_no_pasa_por_un_insatisfacible_de_verdad(self):
