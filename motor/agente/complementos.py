@@ -37,7 +37,7 @@ CATALOGO = {
                    "optimización con coste (.opb), con la solución comprobada contra el archivo."),
         "herramientas": ["resolver_sat"],
         "predeterminado": True,  # CPU, sin VRAM, 2 MB: vale la pena tenerlo siempre
-        "version": "v0.2.3",  # fija: sus órdenes cambian entre versiones, y subirla es un cambio probado de Aura
+        "version": "v0.2.4",  # fija: sus órdenes cambian entre versiones, y subirla es un cambio probado de Aura
         "ejecutable": "motor.exe",
         "variable": "AGENTE_SAT",  # si el usuario la define, usa su propio motor y no se toca el instalado
         "binario_release": "motor-x86_64-pc-windows-msvc.exe",  # con su .sha256 al lado en la release
