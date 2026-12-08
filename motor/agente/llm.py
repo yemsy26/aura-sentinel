@@ -26,8 +26,16 @@ def http_json(url: str, cuerpo: dict | None = None, timeout: float = 10, metodo:
         raise ErrorLLM(f"Sin conexión con {url}: {e}") from e
 
 
+# Modelos cuya ficha dice que no usan herramientas y, medidos con el agente, sí las usan.
+USAN_HERRAMIENTAS = {"qwen/qwen4-35b-a3b"}
+
+
 def listar_modelos(base: str) -> list[dict]:
-    return http_json(f"{base}/api/v1/models", timeout=4).get("models", [])
+    modelos = http_json(f"{base}/api/v1/models", timeout=4).get("models", [])
+    for m in modelos:
+        if m.get("key") in USAN_HERRAMIENTAS:
+            m["capabilities"] = {**(m.get("capabilities") or {}), "trained_for_tool_use": True}
+    return modelos
 
 
 def info_modelo(base: str, modelo: str) -> dict:

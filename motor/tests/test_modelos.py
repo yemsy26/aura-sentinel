@@ -16,6 +16,7 @@ from agente import __main__ as cli
 from agente import compat, config, llm, prueba_modelo
 from agente import modelo as cargador
 from agente.llamadas import llamadas_en_texto, sin_llamadas
+from agente.llm import listar_modelos
 
 QWEN = {"key": "qwen3.6-35b-a3b", "type": "llm", "display_name": "Qwen3.6", "size_bytes": 17 * 2**30,
         "max_context_length": 262144, "architecture": "qwen35moe", "quantization": {"name": "Q3_K_XL"},
@@ -122,6 +123,17 @@ class Avisos(unittest.TestCase):
         sin = {**QWEN, "capabilities": {"trained_for_tool_use": False}}
         self.assertIn("no está entrenado para usar herramientas", " ".join(compat.avisos(sin, 65536, 16384)))
         self.assertIn("8192 tokens", " ".join(compat.avisos(QWEN, 8192, 16384)))
+
+
+class FichaCorregida(unittest.TestCase):
+    def test_qwen4_usa_herramientas_aunque_su_ficha_diga_que_no(self):
+        ficha = lambda clave: {**QWEN, "key": clave, "capabilities": {"trained_for_tool_use": False, "vision": True}}
+        respuesta = {"models": [ficha("qwen/qwen4-35b-a3b"), ficha("otro/modelo")]}
+        with mock.patch("agente.llm.http_json", return_value=respuesta):
+            qwen4, otro = listar_modelos("http://x")
+        self.assertEqual(compat.avisos(qwen4, 65536, 16384), [])
+        self.assertTrue(qwen4["capabilities"]["vision"])
+        self.assertIn("no está entrenado", " ".join(compat.avisos(otro, 65536, 16384)))
 
 
 class FormatosDeLlamada(unittest.TestCase):
