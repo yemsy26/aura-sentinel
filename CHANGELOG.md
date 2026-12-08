@@ -5,6 +5,25 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.39] — 2026-12-08 (`git` en subcarpetas, motor SAT v0.2.4, más permisos y menos llamadas perdidas)
+
+Cambia solo el motor.
+
+- **La herramienta `git` trabaja con un repositorio en una subcarpeta del proyecto.** `estado`, `diff` y `log` usan el único que haya (o el que indique `ruta`); `commit` exige `ruta` y se bloquea si ese repositorio fuera a ejecutar hooks o programas propios.
+- **Pide permiso en más órdenes que cierran procesos o borran archivos.**
+- **Una llamada mal escrita ya no se pierde sin aviso** en más casos: código tras `<|python_tag|>`, un segundo JSON roto, la fase de plan del modo grande y «Probar modelo».
+- **Nombrar una marca de llamada en una frase ya no recorta el texto mostrado.**
+- **La marca de recorte del historial ya no llega a un archivo:** `escribir` y `editar` la rechazan.
+- **Motor SAT v0.2.4**, que demuestra más óptimos en `.opb`. Si no se demuestra, Aura dice cuánto puede faltar según el motor (no lo comprueba).
+- **La sonda de ventanas ya no deja carpetas temporales.**
+- Sin cubrir:
+  - La elección automática de repositorio solo mira un nivel de subcarpetas; `rama` y `otro` no eligen solos.
+  - La detección de órdenes peligrosas reconoce formas escritas, no todas las posibles.
+  - La marca de recorte escrita por un comando no se detecta.
+- **No medido:** estos cambios no se han probado con el modelo real ni desde la aplicación instalada, y no se repitió la tanda de 12 misiones.
+
+---
+
 ## [4.13.38] — 2026-12-07 (`verificar` detecta más fallos de las webs de negocio, perfiles por modelo y skills del usuario)
 
 Cambia solo el motor.

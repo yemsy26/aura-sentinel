@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: Versión de Aura Sentinel
-      placeholder: "4.13.38"
+      placeholder: "4.13.39"
     validations:
       required: true
   - type: input
