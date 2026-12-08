@@ -20,6 +20,7 @@ interface Props {
   files: string[];
   pending: PendingMission | null;
   onSend: (text: string) => void;
+  onIndicate: (text: string) => Promise<boolean>;
   onStop: () => void;
   onQuick: (kind: QuickKind) => void;
   onAnswer: (option: string) => void;
@@ -349,7 +350,11 @@ function Composer(p: Props) {
   };
   const send = () => {
     const t = text.trim();
-    if (!t || p.state.busy) return;
+    if (!t) return;
+    if (p.state.busy) {
+      void p.onIndicate(t).then((sent) => { if (sent) setText((now) => (now.trim() === t ? '' : now)); });
+      return;
+    }
     p.onSend(t);
     setText('');
   };
@@ -383,7 +388,8 @@ function Composer(p: Props) {
         )}
         <label className="sr-only" htmlFor="composer">Instrucción para el agente</label>
         <textarea id="composer" ref={area} rows={2} value={text} disabled={!p.workspace}
-          placeholder={p.workspace ? 'Describe la tarea. @ para mencionar un archivo' : 'Abre una carpeta para empezar'}
+          placeholder={!p.workspace ? 'Abre una carpeta para empezar'
+            : p.state.busy ? 'Escribe para corregir al agente mientras trabaja' : 'Describe la tarea. @ para mencionar un archivo'}
           onChange={(e) => { setText(e.target.value); updateMention(e.target.value, e.target.selectionStart); }}
           onKeyDown={(e) => {
             if (mention && matches.length) {
@@ -404,9 +410,9 @@ function Composer(p: Props) {
           <label className="review-plan" title="El agente te enseña el plan y espera a que lo apruebes o pidas cambios antes de tocar nada">
             <input type="checkbox" checked={!!p.reviewPlan} onChange={(e) => p.onReviewPlan?.(e.target.checked)} />Revisar el plan</label>
           <span className="dim" style={{ fontSize: 12 }}>Enter envía · Shift+Enter salto de línea</span>
-          {p.state.busy
-            ? <button className="send stop" aria-label="Detener" title="Detener" onClick={p.onStop}><Icon name="stop" /></button>
-            : <button className="send" aria-label="Enviar" title="Enviar" onClick={send} disabled={!text.trim() || !p.workspace}><Icon name="send" /></button>}
+          {p.state.busy && <button className="send stop" aria-label="Detener" title="Detener" onClick={p.onStop}><Icon name="stop" /></button>}
+          {(!p.state.busy || text.trim()) &&
+            <button className="send" aria-label="Enviar" title="Enviar" onClick={send} disabled={!text.trim() || !p.workspace}><Icon name="send" /></button>}
         </div>
       </div>
     </div>

@@ -13,7 +13,7 @@ export interface Summary {
   files: string[]; verify: string | null; verifyOk: boolean; review: string | null; capture: string | null; launcher: string | null;
 }
 export type ChatItem =
-  | { kind: 'user'; text: string; time: string }
+  | { kind: 'user'; text: string; time: string; during?: boolean }
   | { kind: 'agent'; text: string; time: string; status: MissionStatus; summary?: Summary }
   | { kind: 'run'; id: number; entries: RunEntry[] };
 export interface PlanItem { text: string; done: boolean }
@@ -43,6 +43,7 @@ export const initialAgent: AgentState = {
 export type AgentAction =
   | { type: 'event'; event: AgentEvent }
   | { type: 'send'; text: string; now: number }
+  | { type: 'indicate'; text: string; now: number }
   | { type: 'done'; text: string; status: MissionStatus }
   | { type: 'ask'; ask: AskEvent | null }
   | { type: 'askClosed'; id: string }
@@ -86,9 +87,10 @@ export function captureOf(output: string): string | null {
 
 /** Resumen de la última misión: su verificación y revisión, la última captura, el lanzador y los archivos cambiados. */
 export function summarize(items: ChatItem[], changed: string[]): Summary | undefined {
-  const userAt = items.map((i) => i.kind).lastIndexOf('user');
-  const run = items.slice(userAt + 1).find((i) => i.kind === 'run');
-  const steps = run?.kind === 'run' ? run.entries.flatMap((e) => (e.kind === 'step' ? [e.step] : [])) : [];
+  // lo escrito durante la misión no la parte en dos
+  const userAt = items.map((i) => i.kind === 'user' && !i.during).lastIndexOf(true);
+  const steps = items.slice(userAt + 1)
+    .flatMap((i) => (i.kind === 'run' ? i.entries.flatMap((e) => (e.kind === 'step' ? [e.step] : [])) : []));
   if (!steps.length) return undefined;
   const last = (tool: string) => [...steps].reverse().find((s) => s.tool === tool);
   const verify = last('verificar');
@@ -153,6 +155,8 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         ...state, busy: true, phase: 'starting', step: 0, chars: 0, startedAt: action.now, changed: [],
         items: [...state.items, { kind: 'user', text: action.text, time: new Date(action.now).toISOString() }],
       };
+    case 'indicate':
+      return { ...state, items: [...state.items, { kind: 'user', text: action.text, time: new Date(action.now).toISOString(), during: true }] };
     case 'done': {
       // sin terminar también deja archivos y lanzador que se pueden usar
       const summary = action.status === 'FINISH' || action.status === 'INCOMPLETE' ? summarize(state.items, state.changed) : undefined;

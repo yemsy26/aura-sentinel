@@ -131,6 +131,24 @@ describe('Aura Sentinel', () => {
     expect(called('save_chat_message').map((a) => (a?.message as { sender: string }).sender)).toEqual(['user', 'agent']);
   });
 
+  it('durante una misión se puede escribir al agente sin detenerla', async () => {
+    responses.send_indication = () => true;
+    render(<App />);
+    await screen.findByText('index.html');
+    await waitFor(() => expect(listeners.has('agent-event')).toBe(true));
+    const box = screen.getByLabelText('Instrucción para el agente') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'crea la tienda', selectionStart: 14 } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(called('process_user_prompt')).toHaveLength(1));
+    fireEvent.change(box, { target: { value: 'usa fondo azul', selectionStart: 14 } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(box.value).toBe(''));
+    expect(called('send_indication')).toEqual([{ text: 'usa fondo azul' }]);
+    expect(called('process_user_prompt')).toHaveLength(1);
+    expect(screen.getByText('usa fondo azul')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Detener/ }).length).toBeGreaterThan(0);
+  });
+
   it('una misión sin terminar se marca como tal y conserva su resultado', async () => {
     render(<App />);
     await screen.findByText('index.html');

@@ -75,6 +75,7 @@ export const api = {
     JSON.parse(await invoke<string>('process_user_prompt', { userMessage, workspacePath, model, reviewPlan })) as MissionResult,
   order: (order: QuickOrder, workspacePath: string) => invoke<FinEvent>('agent_order', { order, workspacePath }),
   cancel: () => invoke<boolean>('cancel_agent_mission'),
+  indicate: (text: string) => invoke<boolean>('send_indication', { text }),
   answer: (id: string, answer: string) => invoke<void>('submit_user_answer', { id, answer }),
   models: () => invoke<string[]>('get_models'),
   probeModel: (model: string) => invoke<ModelProbe>('probe_model', { model }),

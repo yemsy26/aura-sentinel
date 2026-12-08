@@ -28,6 +28,28 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
+/// Lo que el usuario escribe mientras corre una tarea y aún no se ha mandado al motor; `None` si no hay tarea.
+static INDICATIONS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+pub fn send_indication(text: String) -> bool {
+    let text = text.trim();
+    match INDICATIONS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        Some(queue) if !text.is_empty() => {
+            queue.push(text.to_string());
+            true
+        }
+        _ => false,
+    }
+}
+
+fn has_indications() -> bool {
+    INDICATIONS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| !q.is_empty())
+}
+
+fn take_indications() -> Vec<String> {
+    INDICATIONS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(std::mem::take).unwrap_or_default()
+}
 
 /// Una sola misión a la vez; se libera al soltarse.
 struct MissionLock;
@@ -489,6 +511,7 @@ async fn send(session: &mut Session, order: Value) -> Result<(), String> {
 
 enum Next {
     Event(Value),
+    Indications,
     Cancelled,
     Closed,
 }
@@ -500,6 +523,9 @@ async fn next(session: &mut Session) -> Next {
             _ = tokio::time::sleep(Duration::from_millis(250)) => {
                 if is_agent_cancelled() {
                     return Next::Cancelled;
+                }
+                if has_indications() {
+                    return Next::Indications;
                 }
             }
         }
@@ -693,6 +719,7 @@ async fn ready_session(
                 return Err(("ERROR", event["texto"].as_str().unwrap_or("Error al iniciar Agente Local.").to_string()));
             }
             Next::Event(event) => forward(app, workspace, &event, &mut step),
+            Next::Indications => {} // se envían cuando empiece la tarea
             Next::Cancelled => {
                 stop(fresh).await;
                 return Err(("CANCELLED", "Inicio de Agente Local cancelado.".into()));
@@ -710,10 +737,17 @@ async fn run_order(
     order: Value,
     slot: &mut Option<Session>,
 ) -> Result<Value, Halt> {
+    let is_task = order["tipo"] == "tarea";
     send(&mut current, order).await.map_err(|e| ("ERROR", e))?;
     let mut step = 0;
     loop {
+        if is_task {
+            for text in take_indications() {
+                send(&mut current, json!({"tipo": "indicacion", "texto": text})).await.map_err(|e| ("ERROR", e))?;
+            }
+        }
         match next(&mut current).await {
+            Next::Indications => {}
             Next::Event(event) => match event["tipo"].as_str().unwrap_or_default() {
                 "fin" => {
                     let _ = app.emit("agent-event", &event);
@@ -757,6 +791,7 @@ pub async fn process_user_prompt(
         return Ok(finish("FINISH", "⚠️ Ya hay una misión en curso. Espera a que termine o cancélala."));
     };
     CANCELLED.store(false, Ordering::SeqCst);
+    *INDICATIONS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
     let mut message = user_message;
     if message.to_lowercase().starts_with("[user]") {
         message = message[6..].trim().to_string(); // historiales pegados por error
@@ -790,12 +825,18 @@ pub async fn process_user_prompt(
         }
         Err(halt) => Err(halt),
     };
+    let unsent = INDICATIONS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let note = if unsent.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nNo llegué a enviar al agente lo que escribiste: {}", unsent.join(" | "))
+    };
     Ok(match result {
         Ok(fin) => {
             let status = mission_status(fin["estado"].as_str().unwrap_or_default());
-            finish(status, fin["respuesta"].as_str().unwrap_or_default())
+            finish(status, &format!("{}{note}", fin["respuesta"].as_str().unwrap_or_default()))
         }
-        Err((status, text)) => finish(status, &text),
+        Err((status, text)) => finish(status, &format!("{text}{note}")),
     })
 }
 

@@ -2,7 +2,9 @@
 import argparse
 import json
 import os
+import queue
 import sys
+import threading
 from pathlib import Path
 
 from . import __version__, compat, complementos, config, ecosistemas
@@ -39,7 +41,8 @@ def modo_json(cfg: dict, carpeta: str) -> int:
     {"tipo": "respuesta", "si": bool} tras un evento "confirmar" (trae "comando" y "motivo") y
     {"tipo": "respuesta", "texto": "..."} tras un evento "pregunta" (trae "pregunta" y "opciones"). Cada orden acaba con un evento "fin"
     (con "datos" estructurados en "procesos"); mientras tanto llegan "paso", "archivos", "progreso",
-    "aviso" y "nota".
+    "aviso" y "nota". Mientras corre una "tarea" se puede mandar {"tipo": "indicacion", "texto": ...}: el modelo la
+    lee antes de su siguiente paso.
     """
     canal, sys.stdout = sys.stdout, sys.stderr  # cualquier print suelto va a stderr: el canal solo lleva eventos
     try:
@@ -48,22 +51,60 @@ def modo_json(cfg: dict, carpeta: str) -> int:
         sys.stdout = canal
 
 
+def entrada_propia():
+    """Las órdenes se leen en un hilo, y en Windows un hijo que herede una tubería con una lectura pendiente se queda
+    colgado al arrancar: la tubería pasa a un descriptor que no se hereda y la entrada estándar queda vacía."""
+    if sys.stdin is not sys.__stdin__:  # sustituida (pruebas)
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        return sys.stdin
+    propia = os.dup(0)
+    vacia = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(vacia, 0)
+    os.close(vacia)
+    return open(propia, encoding="utf-8", errors="replace")
+
+
 def _protocolo(cfg: dict, carpeta: str, canal) -> int:
-    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    entrada = entrada_propia()
+    cerrojo = threading.Lock()
+    cola: queue.Queue = queue.Queue()
+    indicaciones: queue.Queue = queue.Queue()
 
     def emitir(tipo: str, **datos) -> None:
-        canal.write(json.dumps({"tipo": tipo, **datos}, ensure_ascii=False) + "\n")
-        canal.flush()
+        with cerrojo:
+            canal.write(json.dumps({"tipo": tipo, **datos}, ensure_ascii=False) + "\n")
+            canal.flush()
+
+    def leer() -> None:
+        try:
+            for linea in entrada:
+                if not linea.strip():
+                    continue
+                try:
+                    orden = json.loads(linea)
+                    tipo = orden.get("tipo")
+                except (ValueError, AttributeError):
+                    cola.put({"invalida": linea[:200]})
+                    continue
+                if tipo == "indicacion":
+                    if texto := str(orden.get("texto", "")).strip():
+                        indicaciones.put(texto)
+                    continue
+                if tipo == "tarea":  # una que llegó tarde para la anterior no se cuela en esta
+                    _vaciar(indicaciones)
+                cola.put(orden)
+        finally:
+            cola.put(None)
 
     def leer_ordenes():
-        for linea in sys.stdin:
-            if linea.strip():
-                try:
-                    yield json.loads(linea)
-                except ValueError:
-                    emitir("error", texto=f"Orden JSON inválida: {linea[:200]}")
+        for orden in iter(cola.get, None):
+            if "invalida" in orden:
+                emitir("error", texto=f"Orden JSON inválida: {orden['invalida']}")
+            else:
+                yield orden
 
     ordenes = leer_ordenes()
+    threading.Thread(target=leer, daemon=True).start()
 
     def responder(tipo: str, **datos) -> dict:
         emitir(tipo, **datos)
@@ -80,7 +121,7 @@ def _protocolo(cfg: dict, carpeta: str, canal) -> int:
         emitir("error", texto=str(e))
         return 2
     aislar_temporales(agente.h.dir_agente / "tmp", ecosistemas.ENTORNO)
-    agente.emitir, agente.responder = emitir, responder
+    agente.emitir, agente.responder, agente.indicaciones = emitir, responder, indicaciones
     info = getattr(agente.llm, "info", {})  # ficha del modelo en Bionic/LM Studio
     for aviso in compat.avisos(info, agente.llm.contexto, int(cfg["carga"]["contexto_min"])):
         emitir("aviso", texto=aviso)
@@ -122,11 +163,21 @@ def _protocolo(cfg: dict, carpeta: str, canal) -> int:
             except Exception as e:
                 agente.ctx.reparar()
                 respuesta, estado = f"Error interno: {type(e).__name__}: {e}", "error"
+            if tipo == "tarea" and (sin_leer := _vaciar(indicaciones)):
+                emitir("aviso", texto="La tarea acabó antes de leer lo que escribiste; envíalo otra vez: "
+                                      + " | ".join(sin_leer))
             emitir("fin", orden=tipo, estado=estado, respuesta=respuesta, uso=agente.ctx.uso(), datos=datos)
     finally:
         agente.cerrar()
         soltar_temporales()
     return 0
+
+
+def _vaciar(cola: queue.Queue) -> list:
+    sacadas = []
+    while not cola.empty():
+        sacadas.append(cola.get())
+    return sacadas
 
 
 def probar_modelo(cfg: dict, clave: str) -> int:

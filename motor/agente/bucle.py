@@ -82,9 +82,15 @@ class _Marcha:
     perdidas: int = 0  # respuestas seguidas con una llamada rota junto a una buena
 
 
+INDICACION = ("EL USUARIO TE ESCRIBE MIENTRAS TRABAJAS (es parte del encargo y manda sobre lo anterior; "
+              "si cambia el plan, actualízalo): ")
+
+
 class Agente:
     def __init__(self, cfg: dict, raiz: Path, interactivo: bool = True):
         self.cfg, self.interactivo = cfg, interactivo
+        self.indicaciones = None  # cola con lo que el usuario escribe mientras trabaja (--json)
+        self.indicadas: list[str] = []  # las leídas en este mandato: las partes del modo grande las repiten
         base, modelo, ventana = cliente.detectar(cfg)
         if not modelo:
             raise cliente.ErrorLLM("No hay ningún LLM cargado. Ejecuta cargar_modelo.bat (o carga uno en Bionic/LM Studio).")
@@ -234,6 +240,8 @@ class Agente:
     def tarea(self, texto: str, max_pasos: int | None = None, requeridos: set[str] | None = None,
               etiqueta: str = "") -> str:
         """Un mandato del usuario. Con max_pasos es una parte del modo grande (no se vuelve a enrutar)."""
+        if max_pasos is None:
+            self.indicadas = []
         if max_pasos is None and (como := grande.modo(texto, self._repo_grande(), self.h.dir_agente,
                                                       self.h.archivar_plan_de_partes, self.h.avisar_cb)):
             return grande.ejecutar(self, texto, como)
@@ -248,6 +256,7 @@ class Agente:
         for paso in range(1, limite + 1):
             self.pasos_totales += 1
             self.h.paso = self.pasos_totales  # contador global: válido entre tareas sucesivas
+            self._leer_indicaciones(max_pasos)
             if self.ctx.hace_falta():
                 self._compactar()
             try:
@@ -268,7 +277,7 @@ class Agente:
                 ilegible = "<tool_call>" in r["content"] and not contenido or (  # con una pregunta delante, contesta
                     acaba and not contenido.endswith("?"))  # el usuario
                 respuesta = self._sin_llamadas(contenido, r["finish_reason"], m, ilegible)
-                if respuesta is None:
+                if respuesta is None or self._hay_indicaciones():  # escribió mientras tanto: se sigue
                     continue
                 return respuesta
 
@@ -307,6 +316,22 @@ class Agente:
         self._salida("aviso", msg)
         return msg
 
+    def _hay_indicaciones(self) -> bool:
+        return self.indicaciones is not None and not self.indicaciones.empty()
+
+    def _leer_indicaciones(self, max_pasos: int | None) -> None:
+        """Lo que el usuario escribió mientras trabajaba entra antes del siguiente paso, como parte del encargo."""
+        while self._hay_indicaciones():
+            texto = self.indicaciones.get()
+            self.indicadas.append(texto)
+            self.ctx.mensajes.append({"role": "user", "content": INDICACION + texto})
+            self.ctx.anadidos.append(texto)
+            if max_pasos is None and en_curso.seguimiento(self.ctx.tarea) != "":
+                en_curso.guardar(self.h.dir_agente, self.ctx.tarea, self.ctx.anadidos, self.requeridos,
+                                 self.ctx.lecciones)
+            self._salida("nota", f"· Leí lo que escribiste: {texto[:200]}", "gris")
+            self._log(f"USUARIO (durante la tarea): {texto}")
+
     def _preparar(self, texto: str, max_pasos: int | None, requeridos: set[str] | None, etiqueta: str) -> _Marcha:
         """Deja el contexto y las herramientas listos para una tarea nueva o para seguir la anterior."""
         anadido = en_curso.seguimiento(texto)
@@ -323,6 +348,8 @@ class Agente:
             self.ctx.anadidos.append(anadido)
         if self.con_mapa and max_pasos is None:
             self.ctx.mensajes[-1]["content"] += AVISO_MAPA
+        if max_pasos is not None and self.indicadas:
+            self.ctx.mensajes[-1]["content"] += "".join(f"\n\n{INDICACION}{t}" for t in self.indicadas)
         self._log(etiqueta or f"USUARIO: {texto}")
         if self.h.mcp.aviso:  # mcp.json mal escrito: sin esto el usuario no sabría por qué faltan sus herramientas
             self._salida("aviso", self.h.mcp.aviso, "amarillo")
@@ -479,11 +506,13 @@ class Agente:
         m.repeticiones[clave] = m.repeticiones.get(clave, 0) + 1
 
         if c["name"] == "terminar":
-            motivo = self._puede_terminar(m.rechazos_fin, paso, str(args.get("resumen", "")))
-            if not motivo:
+            motivo = "" if self._hay_indicaciones() else self._puede_terminar(
+                m.rechazos_fin, paso, str(args.get("resumen", "")))
+            if not motivo and not self._hay_indicaciones():  # pudo escribir durante la revisión
                 return self._cerrar_tarea(c, args, paso, t_llamada), False
-            m.rechazos_fin += 1
-            resultado = motivo
+            if motivo:
+                m.rechazos_fin += 1
+            resultado = motivo or "No terminé: el usuario acaba de escribirte. Léelo, atiéndelo y después termina."
         elif m.por_aprobar and c["name"] in CAMBIAN_ARCHIVOS:
             resultado = ("RECHAZADO: el usuario quiere revisar el plan antes de que cambies nada. Lee lo que "
                          "necesites, crea el plan con plan(...) y espera su respuesta.")

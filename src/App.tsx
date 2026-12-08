@@ -203,7 +203,7 @@ export default function App() {
   // ── Agente ──────────────────────────────────────────────────────────────
   const files = useMemo(() => (workspace ? tree.filter((n) => !n.is_dir).map((n) => relativePath(workspace, n.path)) : []),
     [tree, workspace]);
-  const lastObjective = [...agent.items].reverse().find((i) => i.kind === 'user')?.text ?? '';
+  const lastObjective = [...agent.items].reverse().flatMap((i) => (i.kind === 'user' && !i.during ? [i.text] : []))[0] ?? '';
 
   const afterRun = useCallback(() => {
     void refreshTree();
@@ -228,6 +228,19 @@ export default function App() {
     }
     afterRun();
   }, [agent.busy, files, model, reviewPlan, afterRun]);
+
+  const indicate = useCallback(async (text: string) => {
+    const ws = workspaceRef.current;
+    if (!ws) return false;
+    const sent = await api.indicate(text).catch(() => false);
+    if (!sent) {
+      notify('Solo se puede escribir al agente mientras hace una tarea.', true);
+      return false;
+    }
+    dispatch({ type: 'indicate', text, now: Date.now() });
+    void api.saveChat(ws, { sender: 'user', text, timestamp: now() }).catch(() => undefined);
+    return true;
+  }, [notify]);
 
   const runOrder = useCallback(async (order: QuickOrder, label: string) => {
     const ws = workspaceRef.current;
@@ -383,7 +396,7 @@ export default function App() {
         </main>
         <Splitter axis="x" size={agentWidth} onSize={setAgentWidth} min={320} max={760} invert />
         <AgentPanel state={agent} width={agentWidth} workspace={workspace} files={files} pending={pending}
-          onSend={(t) => void runMission(t)} onStop={stop} onQuick={quick} onAnswer={answer}
+          onSend={(t) => void runMission(t)} onIndicate={indicate} onStop={stop} onQuick={quick} onAnswer={answer}
           onDismissPending={() => { if (workspace) void api.dismissPending(workspace).then(() => setPending(null)); }}
           onOpenFile={openFile} onOpenUrl={openUrl} draft={draft}
           reviewPlan={reviewPlan} onReviewPlan={(v) => { setReviewPlan(v); store('aura_revisar_plan', v); }} />
