@@ -33,3 +33,14 @@ pub async fn install_update() -> Result<(), String> {
     let (update, bytes) = ready.as_ref().ok_or("No hay ninguna actualización descargada.")?;
     update.install(bytes).map_err(|e| format!("No pude instalar la actualización: {e}"))
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_configuration_is_one_the_plugin_accepts() {
+        // Una configuración que el plugin no entiende impide que la app arranque.
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let updater = conf["plugins"]["updater"].clone();
+        serde_json::from_value::<tauri_plugin_updater::Config>(updater).unwrap();
+    }
+}
