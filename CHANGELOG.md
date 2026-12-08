@@ -5,6 +5,14 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.42] — 2026-12-08 (varias conversaciones por proyecto)
+
+- **«Nueva conversación» ya no borra:** la actual queda guardada y se reabre con «Anteriores». Al reabrirla, el agente recibe un resumen corto con tu primer mensaje.
+- Se guardan en los datos de la aplicación: si mueves la carpeta del proyecto, la lista no aparece.
+- **No probado:** con un modelo real ni desde la aplicación instalada.
+
+---
+
 ## [4.13.41] — 2026-12-08 (escribir al agente mientras trabaja)
 
 - **Puedes escribir al agente mientras hace una tarea**, sin detenerlo: lo lee antes de su siguiente paso y lo toma como parte del encargo. Con algo sin leer no da la tarea por terminada, y si no llega a leerlo, avisa.
