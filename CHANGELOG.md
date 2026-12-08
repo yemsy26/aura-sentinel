@@ -5,6 +5,13 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.41] — 2026-12-08 (escribir al agente mientras trabaja)
+
+- **Puedes escribir al agente mientras hace una tarea**, sin detenerlo: lo lee antes de su siguiente paso y lo toma como parte del encargo. Con algo sin leer no da la tarea por terminada, y si no llega a leerlo, avisa.
+- **No probado:** con un modelo real ni desde la aplicación instalada.
+
+---
+
 ## [4.13.40] — 2026-12-08 (actualización automática desde GitHub)
 
 - **Aura avisa cuando hay una versión nueva:** la descarga sola y basta con pulsar «Actualizar». La descarga va firmada y se comprueba antes de instalar. **Esta versión hay que instalarla a mano**; el aviso funciona a partir de la siguiente.
