@@ -265,6 +265,27 @@ class TestConducta(Base):
         self.assertIn("no es un repositorio git", h.git("commit", mensaje="x"))
         self.assertFalse((sub / ".git").exists())
 
+    def test_git_con_el_repositorio_en_una_subcarpeta(self):
+        sub = self.dir / "app"
+        sub.mkdir()
+        for orden in (["init", "-q"], ["config", "user.name", "p"], ["config", "user.email", "p@p"]):
+            subprocess.run(["git", *orden], cwd=sub, check=True)
+        self.h.escribir("app/main.py", "print(1)\n")
+        r = self.h.git("estado")
+        self.assertIn("[repositorio: app]", r)
+        self.assertIn("main.py", r)
+        self.assertIn("ruta='app'", self.h.git("commit", mensaje="x"))  # escribir no elige solo
+        self.assertFalse((self.dir / ".git").exists())
+        self.assertIn("[repositorio: app]", self.h.git("commit", mensaje="Base", ruta="app"))
+        self.h.escribir("app/main.py", "print(2)\n")
+        self.assertIn("+print(2)", self.h.git("diff", ruta="app/main.py"))
+        self.assertIn("Base", self.h.git("log"))
+        self.assertIn("-C", self.h.git("rama", nombre="otra", ruta="app"))
+        (sub / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\n", encoding="utf-8")
+        self.assertTrue(self.h.git("commit", mensaje="y", ruta="app").split("\n")[-1].startswith("BLOQUEADO"))
+        (self.dir / "otro" / ".git").mkdir(parents=True)
+        self.assertIn("app, otro", self.h.git("estado"))
+
     def test_no_marcar_creacion_sin_el_archivo(self):
         self.h.plan(["Crear css/styles.css con los estilos", "Crear el hero 3D con Three.js"])
         r = self.h.paso_hecho(1)

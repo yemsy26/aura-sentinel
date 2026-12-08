@@ -85,7 +85,7 @@ ESQUEMAS = [
                                "dice que falta el SDK, una plataforma o el wrapper.", {"ruta": S}, []),
     _f("git", "Git del proyecto (local, nunca push): estado, diff (cambios sin commit), log, commit (añade todo y "
               "confirma; 'mensaje' obligatorio), rama (crea o cambia a 'nombre'), otro ('comando' tras 'git'; lo "
-              "destructivo pide confirmación). 'ruta' limita a un archivo o carpeta.",
+              "destructivo pide confirmación). 'ruta' limita a un archivo o carpeta; si el repositorio está en una subcarpeta, pon ahí 'ruta'.",
        {"accion": {"type": "string", "enum": ["estado", "diff", "log", "commit", "rama", "otro"]}, "mensaje": S,
         "nombre": S, "ruta": S, "comando": S}, ["accion"]),
     _f("preguntar", "Pregunta al usuario y espera su respuesta. Solo si falta un dato imprescindible (servidor, "

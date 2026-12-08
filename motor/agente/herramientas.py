@@ -344,6 +344,7 @@ class Herramientas:
         self.preguntar_cb = None            # preguntar_cb(pregunta, opciones) -> respuesta; lo conecta el bucle
         self.preguntas = 0
         self.fusion_rechazos = 0            # commits de un merge rechazados por dejar fuera cambios del otro lado (por tarea)
+        self._repo: Path | None = None      # repositorio de una subcarpeta mientras git() trabaja en él
         self.errores_previos: set[str] | None = None  # modo grande: errores que ya estaban (no cuentan)
         self.muertos_previos: set[str] = set()  # código sin usar que ya estaba al empezar la tarea (no cuenta)
         self.conocidos: set[str] | None = None  # .py ajenos ya contados en esa foto (None: sin foto)
@@ -1180,15 +1181,16 @@ class Herramientas:
 
     # ---------- git ----------
     def _git(self, *args: str, linea: str = "", extra: dict | None = None) -> tuple[int, str]:
-        """Solo el repositorio de la carpeta del proyecto: nunca sube a uno de una carpeta superior. Las lecturas no ejecutan
-        nada de su .git (git_seguro)."""
-        env = git_seguro.con_config(dict(self._entorno(), GIT_CEILING_DIRECTORIES=str(self.raiz.parent),
+        """Solo el repositorio de la carpeta del proyecto (o el de dentro que elija git()): nunca sube a uno de una carpeta
+        superior. Las lecturas no ejecutan nada de su .git (git_seguro)."""
+        repo = self._repo or self.raiz
+        env = git_seguro.con_config(dict(self._entorno(), GIT_CEILING_DIRECTORIES=str(repo.parent),
                                          GIT_TERMINAL_PROMPT="0", **(extra or {})), git_seguro.SIEMPRE)
         base = ["git", "--no-pager", "-c", "color.ui=false", "-c", "core.quotepath=false"]
 
         def correr(resto, entorno):
             orden = subprocess.list2cmdline(base) + " " + resto if isinstance(resto, str) else base + resto
-            return subprocess.run(orden, cwd=self.raiz, env=entorno, stdin=subprocess.DEVNULL, capture_output=True,
+            return subprocess.run(orden, cwd=repo, env=entorno, stdin=subprocess.DEVNULL, capture_output=True,
                                   timeout=120, creationflags=subprocess.CREATE_NO_WINDOW, check=False)
         resto, env, r = git_seguro.preparar(linea or list(args), env, correr)
         r = r or correr(resto, env)
@@ -1205,7 +1207,7 @@ class Herramientas:
             return False
         return not dentro and self._git("init")[0] == 0
 
-    def _anotar_git(self, accion: str, comando: str, mensaje: str, nombre: str, codigo: int, salida: str) -> None:
+    def _anotar_git(self, accion: str, comando: str, mensaje: str, nombre: str, codigo: int, salida: str, en: str = "") -> None:
         """Lo que se hizo con la herramienta git entra en los comandos que ve el revisor: en m4189 revisar pedía «pruebas» de un
         merge que sí se había hecho (4, 3 y 4 terminar rechazados) porque solo ejecutar y experimentar anotaban evidencia.
         diff no (es largo y no prueba nada); de estado y de cada historial pedido, solo la última."""
@@ -1213,6 +1215,7 @@ class Herramientas:
             return
         etiqueta = {"commit": f"git commit «{mensaje.strip()[:60]}»", "otro": f"git {comando}"[:120],
                     "log": f"git log {str(nombre or '')[:60]}".rstrip()}.get(accion, f"git {accion}")
+        etiqueta += f" (en {en})" if en else ""
         if accion in ("estado", "log"):
             self.evidencia[:] = [e for e in self.evidencia if not e.startswith(etiqueta + " ->")]
         self._anotar(etiqueta, f"exit={codigo}", "\n".join(salida.splitlines()[:3]))
@@ -1238,14 +1241,14 @@ class Herramientas:
         ambos = nombres("HEAD") & nombres("MERGE_HEAD")
         quien = ("HEAD", "la otra rama")
         try:
-            msg = (self.raiz / self._git("rev-parse", "--git-path", "MERGE_MSG")[1].strip()).read_text(encoding="utf-8")
+            msg = ((self._repo or self.raiz) / self._git("rev-parse", "--git-path", "MERGE_MSG")[1].strip()).read_text(encoding="utf-8")
             quien = (self._git("rev-parse", "--abbrev-ref", "HEAD")[1].strip() or "HEAD",
                      (re.search(r"Merge (?:remote-tracking )?(?:branch|commit) '([^']+)'", msg) or [0, "la otra rama"])[1])
         except (OSError, IndexError):
             pass
         por_archivo = {}
         for f in sorted(ambos | sin_resolver):
-            p = self.raiz / f
+            p = (self._repo or self.raiz) / f
             if not p.is_file() or p.stat().st_size > 300_000:
                 continue
             resultado = p.read_text(encoding="utf-8", errors="replace")
@@ -1268,8 +1271,38 @@ class Herramientas:
                 f"{f}: `{p.linea}`" for f, ps in conservar.items() for p in ps[:3]) + ". Dilo en tu resumen.]"
         return "", nota
 
+    def _repos_dentro(self) -> list[str]:
+        """Repositorios en las subcarpetas directas del proyecto."""
+        try:
+            return sorted(d.name for d in self.raiz.iterdir() if not d.name.startswith(".") and (d / ".git").exists()
+                          and self.raiz in d.resolve().parents)
+        except OSError:
+            return []
+
     def git(self, accion: str = "estado", mensaje: str = "", nombre: str = "", ruta: str = "", comando: str = "") -> str:
-        rutas = ["--", self.rel(self.ruta(ruta))] if ruta else NO_VERSIONAR
+        """Con 'ruta' dentro de otro repositorio, trabaja en ese. Sin 'ruta' y sin repositorio en la raíz, las lecturas van
+        al único que haya en una subcarpeta; escribir en él pide decirlo."""
+        destino = self.ruta(ruta) if ruta else self.raiz
+        repo = next((d for d in (destino, *destino.parents) if d == self.raiz or (d / ".git").exists()), self.raiz)
+        if accion != "otro" and repo == self.raiz and not (self.raiz / ".git").exists() and (hay := self._repos_dentro()):
+            if len(hay) > 1 or accion not in ("estado", "diff", "log") or ruta:
+                return (f"La carpeta del proyecto no es un repositorio git; dentro hay: {', '.join(hay[:12])}. Repite con "
+                        f"ruta='{hay[0]}' (o la que toque).")
+            repo = destino = self.raiz / hay[0]
+        if repo != self.raiz and accion == "rama":
+            return (f"Para cambiar de rama en {self.rel(repo)} usa accion='otro', "
+                    f"comando='-C \"{self.rel(repo)}\" switch <rama>'.")
+        self._repo = repo
+        try:
+            salida = self._git_en(accion, mensaje, nombre, destino, comando)
+        finally:
+            self._repo = None
+        return f"[repositorio: {self.rel(repo)}]\n{salida}" if repo != self.raiz and accion != "otro" else salida
+
+    def _git_en(self, accion: str, mensaje: str, nombre: str, destino: Path, comando: str) -> str:
+        repo = self._repo
+        limitado = destino != repo
+        rutas = ["--", str(destino.relative_to(repo))] if limitado else NO_VERSIONAR
         if accion == "estado":
             codigo, salida = self._git("status", "--short", "--branch", *rutas)
         elif accion == "diff":
@@ -1287,18 +1320,21 @@ class Herramientas:
             if nombre and not re.fullmatch(r"\w[\w./~^-]*", nombre):  # nunca una opción: --output=x escribe un archivo
                 return ("En 'nombre' va una rama, etiqueta o commit (sin espacios ni opciones). Para opciones usa "
                         "accion='otro', comando='log ...'.")
-            filtro = rutas if ruta else ["--"] if nombre else []  # con «--», nombre es una revisión y no un archivo
+            filtro = rutas if limitado else ["--"] if nombre else []  # con «--», nombre es una revisión y no un archivo
             codigo, salida = self._git("log", "--oneline", "--decorate", "-n", "15", *([nombre] if nombre else []), *filtro)
         elif accion == "commit":
             if not mensaje.strip():
                 return "Indica 'mensaje' para el commit (una frase: qué cambia y por qué)."
+            if repo != self.raiz and git_seguro.propios(repo, self._git) != []:
+                return (f"BLOQUEADO: un commit en {self.rel(repo)} ejecutaría hooks o programas que trae ese repositorio. "
+                        "Hazlo tú cuando los hayas revisado.")
             rechazado, nota = self._comprobar_fusion()
             if rechazado:
                 return rechazado
-            creado = self._crear_repo()
+            creado = repo == self.raiz and self._crear_repo()
             codigo, salida = self._git("add", "-A", *rutas)
             if codigo == 0:
-                codigo, salida = self._git("commit", "-m", mensaje.strip(), *(rutas if ruta else []))
+                codigo, salida = self._git("commit", "-m", mensaje.strip(), *(rutas if limitado else []))
                 if codigo == 0 and creado:
                     salida = "Repositorio git creado en la carpeta del proyecto.\n" + salida
                 if codigo == 0:
@@ -1326,10 +1362,13 @@ class Herramientas:
                 salida += nota
         else:
             return "accion debe ser: estado, diff, log, commit, rama u otro."
-        self._anotar_git(accion, comando, mensaje, nombre, codigo, salida)
+        self._anotar_git(accion, comando, mensaje, nombre, codigo, salida, "" if repo == self.raiz else self.rel(repo))
         if re.search(r"CONFLICT \(|Automatic merge failed", salida):
             salida += self._pista_conflicto()
         if "not a git repository" in salida:
+            if hay := self._repos_dentro():
+                return (f"exit=128 La carpeta del proyecto no es un repositorio git; dentro hay: {', '.join(hay[:12])}. "
+                        f"Usa comando='-C {hay[0]} ...'.")
             return "exit=128 La carpeta del proyecto no es un repositorio git. Créalo con git(accion='otro', comando='init')."
         return f"exit={codigo} git {accion}\n{recortar(salida, self.max_chars)}" if codigo else recortar(salida or "OK", self.max_chars)
 
