@@ -243,6 +243,23 @@ describe('Aura Sentinel', () => {
     await waitFor(() => expect(screen.queryByText('anterior')).toBeNull());
   });
 
+  it('reabre una conversación anterior y se la recuerda al agente solo en el primer mensaje', async () => {
+    responses.list_chats = () => [{ id: '1000', title: 'catálogo de la tienda', messages: 2 }];
+    responses.open_chat = () => [{ sender: 'user', text: 'haz el catálogo', timestamp: '10:00' }];
+    render(<App />);
+    await screen.findByText('anterior');
+    fireEvent.click(screen.getByRole('button', { name: 'Anteriores' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /catálogo de la tienda/ }));
+    await screen.findByText('haz el catálogo');
+    expect(called('open_chat')[0]).toMatchObject({ id: '1000' });
+    const box = screen.getByLabelText('Instrucción para el agente');
+    fireEvent.change(box, { target: { value: 'añade precios' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(called('process_user_prompt')).toHaveLength(1));
+    expect(JSON.stringify(called('process_user_prompt')[0])).toContain('haz el catálogo');
+    expect(called('save_chat_message')[0]).toMatchObject({ message: { text: 'añade precios' } });
+  });
+
   it('probar modelo dice si el elegido sirve y por qué', async () => {
     render(<App />);
     await screen.findByText('index.html');

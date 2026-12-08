@@ -262,6 +262,7 @@ code, pre, .mono { font-family: var(--mono); }
 .launcher-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .mentions { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 4px); max-height: 220px; overflow: auto;
   background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 4px; z-index: 5; }
+.mentions.chats { position: static; margin: 6px; }
 .mentions button { display: block; width: 100%; padding: 5px 8px; background: transparent; border: 0; border-radius: 4px;
   text-align: left; }
 .mentions button[aria-selected='true'], .mentions button:hover { background: var(--hover); }

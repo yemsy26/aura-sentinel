@@ -26,7 +26,7 @@ const BINARY: [&str; 15] =
     ["pyc", "exe", "dll", "bin", "iso", "png", "jpg", "jpeg", "gif", "ico", "wasm", "pdf", "zip", "tar", "gz"];
 
 /// Marca el archivo como oculto en Windows (el historial no debe ensuciar la carpeta del usuario).
-fn hide_file(path: &Path) {
+pub(crate) fn hide_file(path: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -114,14 +114,6 @@ pub async fn save_chat_message(workspace_path: String, message: ChatMessage) -> 
     messages.push(message);
     let json = serde_json::to_string_pretty(&messages).map_err(|e| e.to_string())?;
     fs::write(&file, json).await.map_err(|e| format!("Error guardando chat: {e}"))?;
-    hide_file(&file);
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn clear_chat_history(workspace_path: String) -> Result<(), String> {
-    let file = Path::new(&workspace_path).join(".fenix_chat.json");
-    fs::write(&file, "[]").await.map_err(|e| e.to_string())?;
     hide_file(&file);
     Ok(())
 }

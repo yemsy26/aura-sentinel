@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PHASE_LABEL, toolLabel, type AgentState, type ChatItem, type PlanItem, type RunEntry, type Step, type Summary } from '../lib/agent';
-import { api, type PendingMission } from '../lib/api';
+import { api, type PendingMission, ChatInfo } from '../lib/api';
 import { formatElapsed, formatTokens, joinPath, markdown, relativePath } from '../lib/text';
 import { Meter } from './Bars';
 import { Icon, type IconName } from './Icon';
@@ -23,6 +23,8 @@ interface Props {
   onIndicate: (text: string) => Promise<boolean>;
   onStop: () => void;
   onQuick: (kind: QuickKind) => void;
+  onListChats?: () => Promise<ChatInfo[]>;
+  onOpenChat?: (id: string) => void;
   onAnswer: (option: string) => void;
   onDismissPending: () => void;
   onOpenFile: (path: string) => void;
@@ -367,19 +369,32 @@ function Composer(p: Props) {
     if (refs.length) setText((t) => `${t}${t && !t.endsWith(' ') ? ' ' : ''}${refs.join(' ')} `);
   };
 
+  const [chats, setChats] = useState<ChatInfo[] | null>(null);
+  useEffect(() => { setChats(null); }, [p.workspace]);
+  const toggleChats = async () => setChats(chats ? null : (await p.onListChats?.()) ?? []);
+
   const quick: { kind: QuickKind; label: string; title: string }[] = [
     { kind: 'verificar', label: 'Verificar', title: 'Ejecuta las comprobaciones del proyecto (tests, sintaxis, errores de la web)' },
     { kind: 'revisar', label: 'Revisar código', title: 'Revisión del código frente a lo que pediste' },
     { kind: 'continuar', label: 'Continuar', title: 'Sigue con la misión donde se quedó' },
-    { kind: 'nuevo', label: 'Nueva conversación', title: 'Olvida el historial (los archivos y el plan se conservan)' },
+    { kind: 'nuevo', label: 'Nueva conversación', title: 'Guarda esta y empieza otra (los archivos y el plan se conservan)' },
   ];
   return (
     <div className="composer-zone">
       <div className="quick">
         {quick.map((q) => <button key={q.kind} className="btn chip" title={q.title} disabled={p.state.busy || !p.workspace}
           onClick={() => p.onQuick(q.kind)}>{q.label}</button>)}
+        <button className="btn chip" title="Conversaciones anteriores de este proyecto" aria-expanded={!!chats}
+          disabled={p.state.busy || !p.workspace} onClick={() => void toggleChats()}>Anteriores</button>
       </div>
       <div className="composer">
+        {chats && !p.state.busy && (
+          <div className="mentions chats" role="menu" aria-label="Conversaciones anteriores">
+            {chats.length === 0 && <span className="dim">No hay conversaciones anteriores.</span>}
+            {chats.map((c) => <button key={c.id} role="menuitem" onClick={() => { setChats(null); p.onOpenChat?.(c.id); }}>
+              {c.title} <span className="dim">· {new Date(Number(c.id)).toLocaleDateString()} · {c.messages} mensajes</span></button>)}
+          </div>
+        )}
         {mention && matches.length > 0 && (
           <div className="mentions" role="listbox" aria-label="Archivos">
             {matches.map((f, i) => <button key={f} role="option" aria-selected={i === mention.index}

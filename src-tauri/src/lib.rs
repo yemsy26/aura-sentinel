@@ -1,8 +1,9 @@
 pub mod agent;
 pub mod ask_user;
+mod conversations;
 mod diagnostics;
-mod updater;
 pub mod ide;
+mod updater;
 pub mod user_profile;
 pub mod workspace;
 
@@ -138,7 +139,9 @@ pub fn run() {
             workspace::get_current_directory,
             workspace::load_chat_history,
             workspace::save_chat_message,
-            workspace::clear_chat_history,
+            conversations::clear_chat_history,
+            conversations::list_chats,
+            conversations::open_chat,
             workspace::read_file_content,
             workspace::save_file_content,
             agent::process_user_prompt,

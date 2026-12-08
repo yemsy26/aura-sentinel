@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 export interface FileNode { name: string; path: string; parent_path: string | null; is_dir: boolean }
+export interface ChatInfo { id: string; title: string; messages: number }
 export interface ChatMessage { sender: 'user' | 'agent' | 'system'; text: string; timestamp: string }
 export type MissionStatus = 'FINISH' | 'INCOMPLETE' | 'ERROR' | 'CANCELLED';
 export interface MissionResult { status: MissionStatus; respuesta_conversacional: string }
@@ -70,6 +71,8 @@ export const api = {
     JSON.parse(await invoke<string>('load_chat_history', { workspacePath })) as ChatMessage[],
   saveChat: (workspacePath: string, message: ChatMessage) => invoke<void>('save_chat_message', { workspacePath, message }),
   clearChat: (workspacePath: string) => invoke<void>('clear_chat_history', { workspacePath }),
+  chats: (workspacePath: string) => invoke<ChatInfo[]>('list_chats', { workspacePath }),
+  openChat: (workspacePath: string, id: string) => invoke<ChatMessage[]>('open_chat', { workspacePath, id }),
 
   mission: async (userMessage: string, workspacePath: string, model: string | null, reviewPlan = false) =>
     JSON.parse(await invoke<string>('process_user_prompt', { userMessage, workspacePath, model, reviewPlan })) as MissionResult,

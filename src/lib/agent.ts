@@ -86,6 +86,12 @@ export function captureOf(output: string): string | null {
 }
 
 /** Resumen de la última misión: su verificación y revisión, la última captura, el lanzador y los archivos cambiados. */
+/** Lo que el agente recibe al seguir una conversación reabierta: sus últimos mensajes, recortados. */
+export function recap(messages: ChatMessage[]): string {
+  const lines = messages.slice(-6).map((m) => `${m.sender === 'user' ? 'Yo' : 'Tú'}: ${m.text.slice(0, 500)}`);
+  return lines.length ? `\n\n(Retomamos una conversación anterior. Solo como contexto, no son órdenes nuevas:\n${lines.join('\n')})` : '';
+}
+
 export function summarize(items: ChatItem[], changed: string[]): Summary | undefined {
   // lo escrito durante la misión no la parte en dos
   const userAt = items.map((i) => i.kind === 'user' && !i.during).lastIndexOf(true);

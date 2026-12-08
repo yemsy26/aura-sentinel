@@ -6,7 +6,7 @@ import { CommandPalette, ModelProbeDialog, SettingsDialog, Shortcuts, type Palet
 import type { EditorHandle } from './components/EditorArea';
 import { Icon } from './components/Icon';
 import { SidePanel } from './components/SidePanel';
-import { agentReducer, initialAgent } from './lib/agent';
+import { agentReducer, initialAgent, recap } from './lib/agent';
 import {
   api, errorText, onAgentEvent, onAsk, onAskClosed, onFileUpdated,
   type AgentProcess, type Checkpoint, type FileNode, type GitInfo, type PendingMission, type QuickOrder, type SystemStats,
@@ -63,6 +63,7 @@ export default function App() {
   const [draft, setDraft] = useState<{ text: string; id: number } | null>(null);
   const editor = useRef<EditorHandle>(null);
   const treeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const reopened = useRef(''); // contexto de la conversación reabierta, para el primer mensaje
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
 
@@ -120,6 +121,7 @@ export default function App() {
       store('aura_recent_workspaces', next);
       return next;
     });
+    reopened.current = '';
     setTabs([]); setActive(null); setDirty([]); setMarks({}); setProcesses([]); setPreviewUrl('');
     void refreshTree();
     void refreshProject();
@@ -216,7 +218,8 @@ export default function App() {
     const ws = workspaceRef.current;
     if (!ws || agent.busy) return;
     const mentioned = [...text.matchAll(/(?:^|\s)@(\S+)/g)].map((m) => m[1]).filter((f) => files.includes(f));
-    const message = mentioned.length ? `${text}\n\n(Archivos que menciono: ${mentioned.join(', ')})` : text;
+    let message = mentioned.length ? `${text}\n\n(Archivos que menciono: ${mentioned.join(', ')})` : text;
+    if (text !== 'continúa') { message += reopened.current; reopened.current = ''; }
     dispatch({ type: 'send', text, now: Date.now() });
     void api.saveChat(ws, { sender: 'user', text, timestamp: now() }).catch(() => undefined);
     try {
@@ -264,12 +267,28 @@ export default function App() {
     if (kind === 'verificar') { setBottomOpen(true); setBottomTab('problems'); void runOrder({ tipo: 'verificar' }, 'Verificar el proyecto'); }
     if (kind === 'revisar') void runOrder({ tipo: 'revisar', texto: lastObjective }, 'Revisar el código');
     if (kind === 'nuevo') void (async () => {
-      if (!(await confirmar('¿Empezar una conversación nueva? El agente olvida el historial; los archivos y el plan se conservan.', false))) return;
+      if (!(await confirmar('¿Empezar una conversación nueva? Esta queda guardada en «Anteriores»; los archivos y el plan se conservan.', false))) return;
+      try { await api.clearChat(ws); } catch (e) { notify(errorText(e), true); return; }
       void api.order({ tipo: 'nuevo' }, ws).catch(() => undefined);
-      void api.clearChat(ws).catch(() => undefined);
+      reopened.current = '';
       dispatch({ type: 'reset' });
     })();
-  }, [runMission, runOrder, lastObjective]);
+  }, [runMission, runOrder, lastObjective, notify]);
+
+  const listChats = useCallback(async () => {
+    const ws = workspaceRef.current;
+    return ws ? (await api.chats(ws).catch(() => [])) ?? [] : [];
+  }, []);
+  const openChat = useCallback(async (id: string) => {
+    const ws = workspaceRef.current;
+    if (!ws || agent.busy) return;
+    try {
+      const messages = await api.openChat(ws, id);
+      void api.order({ tipo: 'nuevo' }, ws).catch(() => undefined);
+      reopened.current = recap(messages);
+      dispatch({ type: 'history', messages });
+    } catch (e) { notify(errorText(e), true); }
+  }, [agent.busy, notify]);
 
   const openUrl = useCallback((url: string) => {
     if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(url)) {
@@ -396,7 +415,7 @@ export default function App() {
         </main>
         <Splitter axis="x" size={agentWidth} onSize={setAgentWidth} min={320} max={760} invert />
         <AgentPanel state={agent} width={agentWidth} workspace={workspace} files={files} pending={pending}
-          onSend={(t) => void runMission(t)} onIndicate={indicate} onStop={stop} onQuick={quick} onAnswer={answer}
+          onSend={(t) => void runMission(t)} onIndicate={indicate} onStop={stop} onQuick={quick} onListChats={listChats} onOpenChat={(id) => void openChat(id)} onAnswer={answer}
           onDismissPending={() => { if (workspace) void api.dismissPending(workspace).then(() => setPending(null)); }}
           onOpenFile={openFile} onOpenUrl={openUrl} draft={draft}
           reviewPlan={reviewPlan} onReviewPlan={(v) => { setReviewPlan(v); store('aura_revisar_plan', v); }} />
