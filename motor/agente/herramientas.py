@@ -18,6 +18,7 @@ from . import android, conocimiento, git_seguro, inversa, lecciones, matematicas
 from . import mapa as mapa_repo
 from .autoria import Autoria, es_ejecutable
 from .borrados import aviso, peligrosos
+from .contexto import MARCA_RECORTE
 from .en_curso import sello
 from .estado_motor import MENSAJE as BLOQUEO_ESTADO
 from .estado_motor import bloqueo as bloqueo_estado
@@ -522,6 +523,14 @@ class Herramientas:
             antes = set()
         self.autoria.recordar(antes)
 
+    def _copia_recorte(self, p: Path, antes: str, nuevo: str) -> str:
+        """El modelo copia de su historial un resultado ya recortado y lo entrega como contenido del archivo."""
+        if nuevo.count(MARCA_RECORTE) <= antes.count(MARCA_RECORTE):
+            return ""
+        return (f"BLOQUEADO: lo que ibas a escribir en {self.rel(p)} lleva la marca con la que Aura recorta resultados "
+                "antiguos del historial: ahí falta texto. Vuelve a leer el original (leer, buscar o repite la orden) y "
+                "escribe el contenido real, sin la marca.")
+
     # ---------- archivos ----------
     def listar(self, ruta: str = ".", profundidad: int = 2) -> str:
         base = self.ruta(ruta)
@@ -612,6 +621,8 @@ class Herramientas:
         antes = p.read_text(encoding="utf-8", errors="replace") if existia else ""
         if anadir:  # archivo largo por partes: cada parte cabe en una respuesta del modelo
             completo = antes + ("" if not antes or antes.endswith("\n") else "\n") + contenido
+            if aviso := self._copia_recorte(p, antes, completo):
+                return aviso
             self._escribir_propio(p, completo)
             return (f"OK añadido a {self.rel(p)}: ahora tiene {completo.count(chr(10)) + 1} líneas. Sigue con la "
                     "siguiente parte; cuando esté completo, verifica.")
@@ -626,6 +637,8 @@ class Herramientas:
         if (existia and es_codigo(p) and len(antes) > 800 and len(contenido) < len(antes) * 0.15):
             return (f"BLOQUEADO: el nuevo {self.rel(p)} tendría {len(contenido)} caracteres frente a {len(antes)} "
                     "actuales: parece truncado y destruiría el archivo. Usa editar para cambiar solo la parte necesaria.")
+        if aviso := self._copia_recorte(p, antes, contenido):
+            return aviso
         veces = self.reescrituras.get(self.rel(p), 0)
         if existia and veces >= 3 and self._compila(p, antes):
             return (f"BLOQUEADO: ya reescribiste {self.rel(p)} entero {veces} veces en esta tarea y eso reintroduce "
@@ -713,6 +726,8 @@ class Herramientas:
             return (f"Sin cambios en {ruta}: 'reemplazar' deja el archivo exactamente igual (ya está así). Si este cambio ya "
                     "está hecho, sigue con el siguiente paso; si querías cambiar algo, 'reemplazar' tiene que ser distinto "
                     f"de 'buscar'.{self._racha_de_fallos(p)}")
+        if aviso := self._copia_recorte(p, texto, nuevo):
+            return aviso
         self._escribir_propio(p, nuevo)
         return f"OK editado: {self.rel(p)}.{self._validar(p, nuevo)}"
 

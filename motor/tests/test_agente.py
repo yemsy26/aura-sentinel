@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agente import lecciones
-from agente.contexto import Contexto
+from agente.contexto import MARCA_RECORTE, Contexto
 from agente.herramientas import INSTALACIONES, MIN_INSTALACION, Herramientas, archivos_pedidos, despachar, recortar
 from agente.llamadas import coaccionar, llamadas_en_texto
 from agente.modelo import fraccion_expertos, guardar_config, leer_gguf
@@ -132,6 +132,20 @@ class TestHerramientas(unittest.TestCase):
         self.assertIn("RECHAZADO", self.h.paso_hecho("2"))  # "probar" exige una ejecución real
         self.h.ejecutar("echo ok")
         self.assertIn("Todos los pasos hechos", self.h.paso_hecho("2"))
+
+    def test_la_marca_de_recorte_no_llega_a_un_archivo(self):
+        ctx = Contexto(32768, "sistema", 0)
+        ctx.herramienta("1", "línea\n" * 100)
+        ctx._acortar_antiguos(0)
+        copiado = ctx.mensajes[-1]["content"]  # lo que el modelo ve y copia
+        self.assertTrue(self.h.escribir("informe.md", copiado).startswith("BLOQUEADO"))
+        self.assertFalse((self.dir / "informe.md").exists())
+        self.h.escribir("informe.md", "uno\ndos\n")
+        self.assertTrue(self.h.escribir("informe.md", copiado, anadir=True).startswith("BLOQUEADO"))
+        self.assertTrue(self.h.editar("informe.md", "dos", copiado).startswith("BLOQUEADO"))
+        self.assertEqual("uno\ndos\n", (self.dir / "informe.md").read_text(encoding="utf-8"))
+        (self.dir / "ya.md").write_text(f"{MARCA_RECORTE}\nfin\n", encoding="utf-8")  # ya la tenía: se puede editar
+        self.assertTrue(self.h.editar("ya.md", "fin", "final").startswith("OK"))
 
     def test_recortar_conserva_final(self):
         r = recortar("A" * 5000 + "ERROR FINAL", 1000)

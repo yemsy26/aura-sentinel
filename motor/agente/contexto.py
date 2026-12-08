@@ -31,6 +31,7 @@ def json_valido(crudo: str | None) -> str:
 
 
 COLA = 6  # mensajes recientes que nunca se tocan
+MARCA_RECORTE = "[...resultado antiguo recortado]"  # escribir y editar no la dejan llegar a un archivo
 
 
 def _largo(m: dict) -> int:
@@ -127,7 +128,7 @@ class Contexto:
     def _acortar_antiguos(self, conservar: int) -> None:
         for m in self.mensajes[1:len(self.mensajes) - conservar]:
             if m["role"] == "tool" and len(m["content"]) > 300:
-                m["content"] = m["content"][:240] + " [...resultado antiguo recortado]"
+                m["content"] = m["content"][:240] + " " + MARCA_RECORTE
             for tc in m.get("tool_calls") or []:
                 f = tc["function"]
                 if len(f["arguments"]) <= 400:
