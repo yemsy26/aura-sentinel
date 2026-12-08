@@ -5,6 +5,15 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.40] — 2026-12-08 (actualización automática desde GitHub)
+
+- **Aura avisa cuando hay una versión nueva:** la descarga sola y basta con pulsar «Actualizar». La descarga va firmada y se comprueba antes de instalar. **Esta versión hay que instalarla a mano**; el aviso funciona a partir de la siguiente.
+- **El motor SAT instalado se pone al día al abrir Aura.**
+- **Aviso «Reinstalar motor»** cuando una versión nueva cambia las dependencias del motor.
+- **No probado:** la actualización de principio a fin (necesita una versión posterior publicada) ni estos avisos desde la aplicación instalada.
+
+---
+
 ## [4.13.39] — 2026-12-08 (`git` en subcarpetas, motor SAT v0.2.4, más permisos y menos llamadas perdidas)
 
 Cambia solo el motor.
