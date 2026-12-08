@@ -16,7 +16,7 @@ export interface SystemStats {
 export interface SearchHit { path: string; line: number; text: string }
 export interface CommandOutput { code: number; output: string; ms: number }
 export interface AgentProcess { id: number; vivo: boolean; comando: string }
-export interface AgentSettings { carpeta: string; instalado: boolean; motor: boolean }
+export interface AgentSettings { carpeta: string; instalado: boolean; motor: boolean; dependencias?: boolean }
 export interface Addon {
   id: string; nombre: string; repo: string; aporta: string; herramientas: string[];
   usa: { nombre: string; repo: string; papel: string }[]; activo: boolean; origen: string;
@@ -82,6 +82,9 @@ export const api = {
   saveAgentSettings: (carpeta: string) => invoke<AgentSettings>('save_agent_settings', { carpeta }),
   installEngine: () => invoke<string>('install_engine'),
   addons: () => invoke<Addon[]>('get_addons'),
+  updateAddons: () => invoke<Addon[]>('update_addons'),
+  checkUpdate: () => invoke<string | null>('check_update'),
+  installUpdate: () => invoke<void>('install_update'),
   activateAddon: (id: string) => invoke<void>('activate_addon', { id }),
   deactivateAddon: (id: string) => invoke<Addon[]>('deactivate_addon', { id }),
   openAddonRepo: (id: string) => invoke<void>('open_addon_repo', { id }),

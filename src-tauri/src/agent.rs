@@ -157,7 +157,31 @@ fn installation(app: &AppHandle) -> Result<PathBuf, String> {
 pub fn get_agent_settings(app: AppHandle) -> Value {
     let dir = installation_dir(&app);
     let path = Path::new(&dir);
-    json!({"carpeta": dir, "instalado": is_installation(path), "motor": has_engine(path)})
+    json!({"carpeta": dir, "instalado": is_installation(path), "motor": has_engine(path),
+        "dependencias": is_installation(path) && requirements_changed(path)})
+}
+
+/// Las dependencias que pide el motor ya no son las que se instalaron (`instalar.bat` deja la copia en su .venv).
+/// Una instalación anterior a esa copia se da por al día y la estrena aquí.
+fn requirements_changed(dir: &Path) -> bool {
+    let Ok(wanted) = std::fs::read_to_string(dir.join("requisitos.txt")) else { return false };
+    let copy = dir.join(".venv").join("requisitos.instalados.txt");
+    match std::fs::read_to_string(&copy) {
+        Ok(installed) => installed.replace('\r', "") != wanted.replace('\r', ""),
+        Err(_) => {
+            let _ = std::fs::write(&copy, wanted);
+            false
+        }
+    }
+}
+
+/// Cierra el agente si está ocioso, para que el instalador pueda sustituir sus archivos. Con una misión en curso, no.
+pub(crate) async fn stop_idle_session() -> Result<(), String> {
+    let mut slot = session().try_lock().map_err(|_| "Hay una misión en curso: actualiza cuando termine.")?;
+    if let Some(old) = slot.take() {
+        stop(old).await;
+    }
+    Ok(())
 }
 
 /// Abre en una consola visible el instalador del motor (crea su .venv, instala dependencias, pasa sus pruebas y
@@ -203,6 +227,12 @@ fn valid_addon(id: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn get_addons(app: AppHandle) -> Result<Value, String> {
     run_addons(&app, &["listar"]).await
+}
+
+/// Al abrir Aura: pone los complementos instalados en la versión que fija este motor, sin esperar a una misión.
+#[tauri::command]
+pub async fn update_addons(app: AppHandle) -> Result<Value, String> {
+    run_addons(&app, &["actualizar"]).await
 }
 
 /// Abre en una consola visible la activación (descarga la versión publicada o compila desde el repositorio).
@@ -806,6 +836,19 @@ pub fn get_agent_rules(app: AppHandle) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_changed_engine_requirements() {
+        let dir = std::env::temp_dir().join(format!("aura-requisitos-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".venv")).unwrap();
+        std::fs::write(dir.join("requisitos.txt"), "a==1\r\n").unwrap();
+        assert!(!requirements_changed(&dir)); // instalación anterior a la copia: la estrena
+        std::fs::write(dir.join("requisitos.txt"), "a==1\n").unwrap();
+        assert!(!requirements_changed(&dir));
+        std::fs::write(dir.join("requisitos.txt"), "a==2\n").unwrap();
+        assert!(requirements_changed(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn statuses_match_the_interface_palette() {

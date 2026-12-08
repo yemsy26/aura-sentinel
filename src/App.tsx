@@ -55,6 +55,8 @@ export default function App() {
   const [palette, setPalette] = useState(false);
   const [settings, setSettings] = useState<'engine' | 'profile' | 'keys' | null>(null);
   const [probing, setProbing] = useState<string | null>(null);
+  const [update, setUpdate] = useState<string | null>(null);
+  const [staleEngine, setStaleEngine] = useState(false);
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [reviewPlan, setReviewPlan] = useState(() => stored('aura_revisar_plan', false));
@@ -136,6 +138,9 @@ export default function App() {
     void (last ? Promise.resolve(last) : api.currentDirectory()).then(openWorkspace).catch(() => undefined);
     void refreshModels();
     void api.rules().then(setRules).catch(() => undefined);
+    void api.checkUpdate().then(setUpdate).catch(() => undefined); // sin red o sin publicar: se reintenta al reabrir
+    void api.updateAddons().catch(() => undefined);
+    void api.agentSettings().then((s) => setStaleEngine(!!s?.dependencias)).catch(() => undefined);
     // Con la ventana minimizada u oculta no se consulta nada (nvidia-smi cuesta un proceso por consulta).
     const visible = () => document.visibilityState === 'visible';
     const poll = () => { if (visible()) void api.stats().then(setStats).catch(() => undefined); };
@@ -393,6 +398,21 @@ export default function App() {
       {settings && <SettingsDialog initialTab={settings} workspace={workspace} onClose={() => setSettings(null)} onToast={notify}
         onEngineChanged={() => void refreshModels()} />}
       {probing && <ModelProbeDialog model={probing} onClose={() => setProbing(null)} onDone={() => void refreshModels()} />}
+      {(update || staleEngine) && (
+        <div className="notice" role="status">
+          {update ? <>
+            <span>Aura {update} ya está descargada.</span>
+            <button className="btn primary" disabled={agent.busy} title={agent.busy ? 'Hay una misión en curso' : undefined}
+              onClick={() => void api.installUpdate().catch((e) => notify(errorText(e), true))}>Actualizar</button>
+            <button className="btn" onClick={() => setUpdate(null)}>Más tarde</button>
+          </> : <>
+            <span>Las dependencias del motor han cambiado.</span>
+            <button className="btn primary" disabled={agent.busy}
+              onClick={() => void api.installEngine().then(() => setStaleEngine(false)).catch((e) => notify(errorText(e), true))}>Reinstalar motor</button>
+            <button className="btn" onClick={() => setStaleEngine(false)}>Más tarde</button>
+          </>}
+        </div>
+      )}
       {toast && <div className={`toast${toast.error ? ' err' : ''}`} role="status">{toast.text}</div>}
     </div>
   );

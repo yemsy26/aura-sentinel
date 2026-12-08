@@ -213,7 +213,7 @@ def main() -> int:
     for flujo in (sys.stdout, sys.stderr):  # tildes en el JSON aunque la salida vaya a una tubería
         flujo.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Motores complementarios del agente")
-    ap.add_argument("accion", choices=["listar", "asegurar", "activar", "desactivar"])
+    ap.add_argument("accion", choices=["listar", "asegurar", "actualizar", "activar", "desactivar"])
     ap.add_argument("id", nargs="?")
     ap.add_argument("--json", action="store_true", help="salida JSON (para Aura)")
     ap.add_argument("--pausa", action="store_true", help="espera Intro al terminar (consola de Aura)")
@@ -226,6 +226,9 @@ def main() -> int:
                 f"{'[activo] ' if d['activo'] else '[ -- ]   '}{d['id']}: {d['nombre']} — {d['repo']}" for d in datos))
         elif a.accion == "asegurar":
             mensajes = asegurar(aviso=(lambda _: None) if a.json else print)
+            print(json.dumps(listar(), ensure_ascii=False) if a.json else "\n".join(f"[info] {m}" for m in mensajes))
+        elif a.accion == "actualizar":  # al abrir Aura: pone los instalados en la versión del catálogo
+            mensajes = actualizar_instalados()
             print(json.dumps(listar(), ensure_ascii=False) if a.json else "\n".join(f"[info] {m}" for m in mensajes))
         elif not a.id:
             ap.error("falta el ID del complemento")

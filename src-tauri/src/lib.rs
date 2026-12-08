@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod ask_user;
 mod diagnostics;
+mod updater;
 pub mod ide;
 pub mod user_profile;
 pub mod workspace;
@@ -124,6 +125,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
+            if updater::configured(&handle) {
+                handle.plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             if let Some(job_path) = std::env::args().skip_while(|arg| arg != "--diagnose-mission").nth(1) {
                 diagnostics::start(&handle, &job_path).map_err(std::io::Error::other)?;
             }
@@ -149,6 +153,9 @@ pub fn run() {
             agent::get_agent_rules,
             agent::install_engine,
             agent::get_addons,
+            agent::update_addons,
+            updater::check_update,
+            updater::install_update,
             agent::activate_addon,
             agent::deactivate_addon,
             agent::open_addon_repo,

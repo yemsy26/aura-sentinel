@@ -6,6 +6,7 @@ const listeners = new Map<string, (e: { payload: unknown }) => void>();
 const calls: [string, Record<string, unknown> | undefined][] = [];
 let missionDone: (value: string) => void = () => undefined;
 
+let nuevaVersion: string | null = null;
 const responses: Record<string, (args?: Record<string, unknown>) => unknown> = {
   get_workspace_tree: () => JSON.stringify([
     { name: 'index.html', path: 'C:\\ws\\index.html', parent_path: 'C:\\ws', is_dir: false },
@@ -34,6 +35,8 @@ const responses: Record<string, (args?: Record<string, unknown>) => unknown> = {
     aporta: 'Resolvedor SAT.', herramientas: ['resolver_sat'], usa: [{ nombre: 'Chronos-VFS', repo: '', papel: 'trazas' }],
     activo: false, origen: '' }],
   deactivate_addon: () => [],
+  check_update: () => nuevaVersion,
+  install_update: () => null,
 };
 let respuestaAsk = false;
 vi.mock('@tauri-apps/plugin-dialog', () => ({  // la confirmación nativa de Windows
@@ -78,6 +81,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Aura Sentinel', () => {
+  it('al abrir actualiza los complementos y ofrece instalar la versión ya descargada', async () => {
+    nuevaVersion = '9.9.9';
+    render(<App />);
+    expect(await screen.findByText('Aura 9.9.9 ya está descargada.')).toBeTruthy();
+    expect(calls.some(([c]) => c === 'update_addons')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+    expect(calls.some(([c]) => c === 'install_update')).toBe(true);
+    nuevaVersion = null;
+  });
+
   it('abre la última carpeta con su árbol, historial y modelos', async () => {
     render(<App />);
     expect(await screen.findByText('index.html')).toBeTruthy();

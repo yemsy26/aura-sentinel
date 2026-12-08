@@ -22,6 +22,7 @@ if defined UV (
   if not exist ".venv\Scripts\python.exe" python -m venv .venv || goto :error
   ".venv\Scripts\python.exe" -m pip install -q -r requisitos.txt || goto :error
 )
+copy /y requisitos.txt .venv\requisitos.instalados.txt >nul
 echo [info] Las pruebas web usan Edge o Chrome ya instalados (sin descargas extra).
 echo [info] Motores complementarios predeterminados (Sat-hibrido-rust: se descarga de su repositorio de GitHub)...
 ".venv\Scripts\python.exe" -m agente.complementos asegurar
