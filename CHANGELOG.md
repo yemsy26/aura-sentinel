@@ -5,6 +5,14 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.43] — 2026-12-08 (motor SAT v0.2.5)
+
+- **Motor SAT v0.2.5:** soluciones mucho mejores en problemas `.opb` grandes. Es más estricto: un CNF que usa una variable mayor que la declarada en `p cnf` ahora se rechaza, indicando la línea y cómo arreglarlo.
+- **Qwen4 35B A3B:** ya no sale el aviso falso sobre las herramientas.
+- **No probado:** con un modelo real ni desde la aplicación instalada.
+
+---
+
 ## [4.13.42] — 2026-12-08 (varias conversaciones por proyecto)
 
 - **«Nueva conversación» ya no borra:** la actual queda guardada y se reabre con «Anteriores». Al reabrirla, el agente recibe un resumen corto con tu primer mensaje.
