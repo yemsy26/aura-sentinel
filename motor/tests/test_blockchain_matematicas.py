@@ -246,6 +246,18 @@ class ResolverSat(unittest.TestCase):
         self.assertIn("PyPI x 1", conocimiento.version(H(), "x"))
         self.assertGreater(pedidos[0], 3_000_000)  # python-sat pasa de 3 MB: cortado no era JSON válido
 
+    def test_opb_sin_demostrar_dice_cuanto_puede_faltar(self):
+        (self.dir / "q.opb").write_text("min: -3 x1 +1 x2 ;\n+1 x1 +1 x2 >= 1 ;\n", encoding="utf-8")
+        for cota, esperado in ((-7, "como mucho a 4 del óptimo"), (None, None), (-3, None), (5, None), ("-7", None)):
+            salida = json.dumps({"model": [1, -2], "cost": -3, "lower_bound": cota})
+            with mock.patch.object(matematicas.subprocess, "run", lambda orden, salida=salida, **_: subprocess.CompletedProcess(orden, 124, salida, "")):
+                r = self.h.resolver_sat("q.opb")
+            self.assertTrue(r.startswith("MEJOR ENCONTRADA: coste -3"), r)
+            if esperado:
+                self.assertIn(esperado, r)
+            else:
+                self.assertNotIn("del óptimo", r)
+
     def test_opb_mal_escrito_dice_donde(self):
         for texto, esperado in (("+1 x1 x2 >= 1 ;\n", "restricción 1"), ("+1 x1 >= 1\n", "falta el ';'"), ("+1 x1 >= 1 ;\n+1 x2 ! 1 ;\n", "restricción 2")):
             (self.dir / "m.opb").write_text(texto, encoding="utf-8")

@@ -158,8 +158,12 @@ def _resolver_opb(h, exe: str, p: Path, destino: Path, limite: int) -> str:
         h._anotar(f"resolver_sat {h.rel(p)}", "ÓPTIMO", f"coste {coste}, modelo comprobado en {h.rel(destino)}")
         return f"ÓPTIMO: coste {coste}, el menor posible ({tamano}). {final}"
     if codigo == 124 or objetivo:
+        cota, margen = datos.get("lower_bound"), ""
+        if type(cota) is int and cota < coste:  # Aura no puede comprobar la cota: se dice de quién es
+            margen = (f" Según el motor (Aura no lo comprueba), el óptimo no baja de {cota}: está como mucho a "
+                      f"{coste - cota} del óptimo.")
         h._anotar(f"resolver_sat {h.rel(p)}", f"MEJOR ENCONTRADA {limite}s", f"coste {coste}, sin demostrar")
-        return (f"MEJOR ENCONTRADA: coste {coste} en {limite} s, sin demostrar que sea la óptima ({tamano}). Dilo así al "
+        return (f"MEJOR ENCONTRADA: coste {coste} en {limite} s, sin demostrar que sea la óptima ({tamano}).{margen} Dilo así al "
                 f"usuario o prueba con más segundos (máx. {MAX_SAT}). {final}")
     h._anotar(f"resolver_sat {h.rel(p)}", "SATISFACIBLE", f"modelo comprobado en {h.rel(destino)}")
     return f"SATISFACIBLE ({tamano}). {final}"
