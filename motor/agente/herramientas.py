@@ -322,7 +322,8 @@ class Herramientas:
         self.dir_agente = self.raiz / ".agente"
         self.max_chars, self.timeout, self.confirmar = max_chars, timeout, confirmar
         self.procesos: dict[int, dict] = {}
-        self.paso = 0               # lo actualiza el bucle
+        self.seguidos_404: dict[str, int] = {}  # web_leer: direcciones que no existen, seguidas, por sitio
+        self.paso = 0             # lo actualiza el bucle
         self.paso_escritura = -1    # último paso que modificó archivos
         self.paso_prueba = -1       # último paso que ejecutó algo con éxito tras escribir
         self.verificacion = {"paso": -1, "errores": -1, "informe": ""}
@@ -1421,7 +1422,16 @@ class Herramientas:
         try:
             cuerpo, tipo = self._descargar(url)
         except Exception as e:
-            return f"No se pudo descargar {url}: {e}"
+            aviso = ""
+            if "404" in str(e):  # direcciones inventadas una tras otra (p. ej. por fecha): no aparecerá ninguna
+                sitio = urllib.parse.urlsplit(url).netloc
+                self.seguidos_404[sitio] = self.seguidos_404.get(sitio, 0) + 1
+                if self.seguidos_404[sitio] >= 3:
+                    aviso = (f"\nLLEVAS {self.seguidos_404[sitio]} DIRECCIONES SEGUIDAS DE {sitio} QUE NO EXISTEN: no adivines "
+                             "más. Abre una página de índice o de lista de ese sitio, o una fuente oficial que dé el dato "
+                             "(p. ej. /releases/latest en GitHub, una API o la página de descargas).")
+            return f"No se pudo descargar {url}: {e}{aviso}"
+        self.seguidos_404.clear()
         if "html" in tipo:
             parser = _HtmlATexto()
             parser.feed(cuerpo)
