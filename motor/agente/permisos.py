@@ -23,7 +23,9 @@ def _antes(programas: str, opciones: str = OPCIONES) -> str:
 
 
 # Git que pierde trabajo o reescribe historia (o publica: push).
-GIT_DESTRUCTIVO = (r"push|reset\b[^&|;]*?\s--hard|clean\b[^&|;]*?\s(?:-\w*f|--force\b)|"
+GIT_DESTRUCTIVO = (r"push|reset\b[^&|;]*?(?:\s--(?:hard|soft|mixed|keep|merge)\b|"
+                   # mover la rama a otra confirmación (también con --soft) deja fuera las que había encima
+                   r"\s(?:HEAD[~^@]\S*|@\{\S*|origin/\S+|(?=[0-9a-f]*\d)[0-9a-f]{7,40})(?=$|[\s&|;\"']))|clean\b[^&|;]*?\s(?:-\w*f|--force\b)|"
                    r"checkout\b[^&|;]*?\s(?:-f\b|--force\b|--(?=\s|$)|\.(?=$|[\s&|;\"']))|restore\b(?!.*--staged)|"
                    r"branch\b[^&|;]*?\s(?:-D|--delete\b)|stash\s+(drop|clear)|rebase|filter-branch|update-ref\s+-d|"
                    r"reflog\s+expire|rm\b|commit\b.*--amend|switch\b.*(\s-f\b|--discard-changes)")

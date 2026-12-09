@@ -22,6 +22,8 @@ BORRAN = [
     "git clean -d -f", "git clean -x -d -f", "git clean --force -d", "git --git-dir=.git --work-tree . clean -fd",
     "git checkout -q -f", "git checkout HEAD -- a.py", "git checkout HEAD .", "git branch --delete --force x",
     'echo x && "git" reset --hard',
+    "git reset --soft eb48889", "git reset --soft HEAD~2", "git reset --mixed", "git reset HEAD~1", "git reset 0e94fc0",
+    "git -C sub reset origin/main", "git reset --keep abc1234",
 ]
 SALEN = [
     "git -C . push", "git.exe push", '"git" push', "git --no-pager push", '"C:\\Program Files\\Git\\bin\\git.exe" push',
@@ -62,7 +64,8 @@ CORRIENTES = [
     # archivos, ramas o textos que se llaman como una orden peligrosa
     "git --no-pager grep push", "git --no-pager show rm", "git -C . log --grep push", 'grep "git" push.py',
     'findstr "kubectl" delete.txt', "solana --keypair deploy.json balance",
-    "git status", "git clean -n", "git clean -n -e *.pdf", "git stash push -m wip", "git checkout main",
+    "git reset", "git reset HEAD", "git reset -q", "git reset a.py", "git reset HEAD -- a.py", "git reset decade.txt",
+    "git status", "git clean -n","git clean -n -e *.pdf", "git stash push -m wip", "git checkout main",
     "git checkout -b feature/x", "git restore --staged a.py", "git config alias.p push", "git --no-pager diff -- a.py",
     "kubectl -n x get pods", "kubectl --context a logs pod -f", "docker compose -f c.yml up -d", "helm -n a list",
     "terraform -chdir=infra plan", "npm -w pkg test", "npm run test -- --recursive",
