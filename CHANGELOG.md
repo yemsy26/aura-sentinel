@@ -5,6 +5,14 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.44] — 2026-12-09 (git reset y direcciones web que no existen)
+
+- **`git reset` hacia otra confirmación pide permiso**, igual que `reset --hard`. Quitar archivos del área de preparación sigue sin preguntar.
+- **Búsquedas web:** si el agente encadena direcciones que no existen en un mismo sitio, se le pide que deje de adivinar, y no vuelve a pedir una que ya dio 404 en la tarea (las de `localhost` sí).
+- **No probado:** desde la aplicación instalada; lo último (no repetir una dirección) tampoco con un modelo real.
+
+---
+
 ## [4.13.43] — 2026-12-08 (motor SAT v0.2.5)
 
 - **Motor SAT v0.2.5:** soluciones mucho mejores en problemas `.opb` grandes. Es más estricto: un CNF que usa una variable mayor que la declarada en `p cnf` ahora se rechaza, indicando la línea y cómo arreglarlo.
