@@ -279,8 +279,11 @@ class _HtmlATexto(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
         self.partes, self.omitir = [], 0
+        self.enlaces: list[str] = []  # no van en el texto; sirven para corregir una dirección que da 404
 
     def handle_starttag(self, tag, attrs):
+        if tag == "a" and (destino := dict(attrs).get("href")):
+            self.enlaces.append(destino)
         if tag in self.OMITIR:
             self.omitir += 1
         elif tag in self.BLOQUE:
@@ -324,6 +327,8 @@ class Herramientas:
         self.procesos: dict[int, dict] = {}
         self.seguidos_404: dict[str, int] = {}  # web_leer: direcciones que no existen, seguidas, por sitio
         self.no_existen: set[str] = set()       # web_leer: direcciones que ya dieron 404 en la tarea
+        self.leido_web: dict[str, set[str]] = {}  # web_leer: párrafos ya mostrados de cada página en la tarea
+        self.enlaces_web: set[str] = set()  # web_leer: direcciones enlazadas en las páginas leídas en la tarea
         self.paso = 0             # lo actualiza el bucle
         self.paso_escritura = -1    # último paso que modificó archivos
         self.paso_prueba = -1       # último paso que ejecutó algo con éxito tras escribir
@@ -358,6 +363,8 @@ class Herramientas:
         self.leidos.clear()
         self.evidencia.clear()
         self.no_existen.clear()
+        self.leido_web.clear()
+        self.enlaces_web.clear()
         self.seguidos_404.clear()
         self.preguntas = 0
         self.fusion_rechazos = 0
@@ -1419,12 +1426,22 @@ class Herramientas:
                     ". Prueba otra consulta más corta (en inglés suele haber más).")
         return "\n".join(f"{i}. {t}\n   {u}\n   {s[:220]}" for i, (t, u, s) in enumerate(res[:6], 1))
 
+    def _parecidas(self, url: str) -> str:
+        """m4282: el índice listaba «Rust 1.100.0», web_leer no daba el enlace y el modelo lo inventaba acabado en .html."""
+        sitio = urllib.parse.urlsplit(url).netloc
+        mismas = [e for e in self.enlaces_web if e != url and urllib.parse.urlsplit(e).netloc == sitio]
+        cerca = difflib.get_close_matches(url, sorted(mismas), n=3, cutoff=0.8)
+        if not cerca:
+            return ""
+        return ("\nDirecciones parecidas que SÍ están enlazadas en las páginas que leíste (abre una de estas, no "
+                "la inventes):\n" + "\n".join(cerca))
+
     def web_leer(self, url: str, buscar: str = "") -> str:
         if not url.startswith(("http://", "https://")):
             return "URL inválida: debe empezar por http:// o https://"
         if url in self.no_existen:
             return (f"No se pudo descargar {url}: YA LA PEDISTE y dio 404; no se vuelve a pedir. Usa otra dirección: "
-                    "una página de índice o de lista del sitio, o una fuente oficial que dé el dato.")
+                    "una página de índice o de lista del sitio, o una fuente oficial que dé el dato." + self._parecidas(url))
         try:
             cuerpo, tipo = self._descargar(url)
         except Exception as e:
@@ -1439,12 +1456,20 @@ class Herramientas:
                     aviso = (f"\nLLEVAS {self.seguidos_404[sitio]} DIRECCIONES SEGUIDAS DE {sitio} QUE NO EXISTEN: no adivines "
                              "más. Abre una página de índice o de lista de ese sitio, o una fuente oficial que dé el dato "
                              "(p. ej. /releases/latest en GitHub, una API o la página de descargas).")
+                aviso += self._parecidas(url)
             return f"No se pudo descargar {url}: {e}{aviso}"
         self.seguidos_404.clear()
         if "html" in tipo:
             parser = _HtmlATexto()
             parser.feed(cuerpo)
             texto = parser.texto()
+            for enlace in parser.enlaces:
+                try:
+                    destino = urllib.parse.urldefrag(urllib.parse.urljoin(url, enlace)).url
+                except ValueError:  # href mal formado (p. ej. un corchete suelto)
+                    continue
+                if destino.startswith(("http://", "https://")):
+                    self.enlaces_web.add(destino)
         else:
             texto = cuerpo
         if buscar:  # párrafos con más palabras clave distintas, en su orden original
@@ -1453,7 +1478,16 @@ class Herramientas:
             mejores = sorted((x for x in puntuados if x[0] > 0), key=lambda x: (-x[0], x[1]))[:14]
             if mejores:
                 texto = "\n\n".join(p for _, _, p in sorted(mejores, key=lambda x: x[1]))
-        return recortar(f"{url}\n{texto}", self.max_chars)
+        salida = recortar(f"{url}\n{texto}", self.max_chars)
+        # m4281: 12 lecturas de la misma página cambiando `buscar`; las últimas no traían ni un párrafo nuevo.
+        if urllib.parse.urlsplit(url).hostname not in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):  # la propia cambia
+            vistos = self.leido_web.setdefault(url, set())
+            mostrados = {p for p in texto.split("\n\n") if p.strip() and p in salida}
+            if mostrados and mostrados <= vistos:
+                salida = ("YA LEÍSTE TODO ESTO DE ESTA PÁGINA: volver a pedirla, igual o con otras palabras en `buscar`, "
+                          "no te está dando nada nuevo. Usa otra fuente o escribe con lo que ya tienes.\n" + salida)
+            vistos |= mostrados
+        return salida
 
     # ---------- servidores externos (MCP) ----------
     def mcp_listar(self, servidor: str = "") -> str:
