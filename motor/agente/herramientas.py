@@ -323,6 +323,7 @@ class Herramientas:
         self.max_chars, self.timeout, self.confirmar = max_chars, timeout, confirmar
         self.procesos: dict[int, dict] = {}
         self.seguidos_404: dict[str, int] = {}  # web_leer: direcciones que no existen, seguidas, por sitio
+        self.no_existen: set[str] = set()       # web_leer: direcciones que ya dieron 404 en la tarea
         self.paso = 0             # lo actualiza el bucle
         self.paso_escritura = -1    # último paso que modificó archivos
         self.paso_prueba = -1       # último paso que ejecutó algo con éxito tras escribir
@@ -356,6 +357,8 @@ class Herramientas:
         self.reescrituras.clear()
         self.leidos.clear()
         self.evidencia.clear()
+        self.no_existen.clear()
+        self.seguidos_404.clear()
         self.preguntas = 0
         self.fusion_rechazos = 0
         self.inicio_tarea = paso_inicio
@@ -1419,12 +1422,18 @@ class Herramientas:
     def web_leer(self, url: str, buscar: str = "") -> str:
         if not url.startswith(("http://", "https://")):
             return "URL inválida: debe empezar por http:// o https://"
+        if url in self.no_existen:
+            return (f"No se pudo descargar {url}: YA LA PEDISTE y dio 404; no se vuelve a pedir. Usa otra dirección: "
+                    "una página de índice o de lista del sitio, o una fuente oficial que dé el dato.")
         try:
             cuerpo, tipo = self._descargar(url)
         except Exception as e:
             aviso = ""
             if "404" in str(e):  # direcciones inventadas una tras otra (p. ej. por fecha): no aparecerá ninguna
-                sitio = urllib.parse.urlsplit(url).netloc
+                partes = urllib.parse.urlsplit(url)
+                sitio = partes.netloc
+                if partes.hostname not in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):  # el propio puede crearse luego
+                    self.no_existen.add(url)
                 self.seguidos_404[sitio] = self.seguidos_404.get(sitio, 0) + 1
                 if self.seguidos_404[sitio] >= 3:
                     aviso = (f"\nLLEVAS {self.seguidos_404[sitio]} DIRECCIONES SEGUIDAS DE {sitio} QUE NO EXISTEN: no adivines "
