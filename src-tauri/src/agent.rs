@@ -400,9 +400,28 @@ fn probe_result(stdout: &str) -> Option<Value> {
 
 // ── Misiones pendientes (plan de Agente Local con pasos sin marcar) ─────────
 
+/// El mismo criterio que `seguimiento` (motor/agente/en_curso.py): si difieren, la app añade el perfil a un «ok, sigue»
+/// y rehace la base de «Ver cambios» en mitad de la tarea.
 fn is_resume(text: &str) -> bool {
-    let lower = text.trim().to_lowercase();
-    ["contin", "sigue", "retoma", "resume"].iter().any(|w| lower.starts_with(w))
+    const ONE_WORD: &str = "conti sigu segu retom reanud termin finaliz";
+    const FILLER: &str = "ok okey vale bien bueno si ya ahora entonces por favor porfa y";
+    const VERBS: &str = "continua continue continuar continuemos continuamos continuen sigue siga sigamos sigan \
+        seguimos seguir segui retoma retome retomar retomemos retomamos reanuda reanude reanudar reanudemos reanudamos \
+        termina termine terminar terminemos terminamos finaliza finalizar finalice finalicemos finalizamos";
+    let plain: String = text.to_lowercase().chars().map(|c| match c {
+        'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', other => other,
+    }).collect();
+    let mut words = plain.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).peekable();
+    let Some(&first) = words.peek() else { return false };
+    // Una sola palabra no puede ser un encargo nuevo: así también valen las erratas («contiua»).
+    if words.clone().count() == 1 && (first == "resume" || ONE_WORD.split(' ').any(|stem| first.starts_with(stem))) {
+        return true;
+    }
+    let Some(verb) = words.find(|w| !FILLER.split(' ').any(|f| f == *w)) else { return false };
+    VERBS.split_whitespace().filter_map(|form| verb.strip_prefix(form)).any(|rest| {
+        let rest = ["me", "nos", "se"].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or(rest);
+        ["", "lo", "la", "los", "las", "le"].contains(&rest)
+    })
 }
 
 /// Misión a medio hacer en la carpeta: el plan tiene pasos sin marcar. El objetivo es la última
@@ -965,6 +984,25 @@ mod tests {
         let out = "No hay modelo cargado: lo cargo ...\nServidor: x\n{\"tipo\": 1}\n{\"modelo\": \"m\", \"veredicto\": \"apto\"}\n";
         assert_eq!(probe_result(out).unwrap()["veredicto"], "apto");
         assert!(probe_result("Servidor: x\n[OK] cargado\n").is_none());
+    }
+
+    // Lo esperado es lo que responde `seguimiento` en motor/agente/en_curso.py a cada frase.
+    #[test]
+    fn resume_is_recognized_like_the_engine_does() {
+        for text in [
+            "continúa", "Continua", "ok, sigue", "reanuda", "termina lo que falta", "¡Sí, continúa!",
+            "vale sigue con la tarea", "por favor retoma", "continau", "contiua", "sigamos", "termínalo",
+            "finalízalo", "ya, síguelo", "resume", "continúa y añade un botón", "Seguir", "finaliza",
+        ] {
+            assert!(is_resume(text), "{text}");
+        }
+        for text in [
+            "Seguridad: revisa el login", "Terminal de ventas en Python", "continuidad de negocio: haz un informe",
+            "resume este documento", "crea una web", "ok", "sí", "arregla el error", "seguimiento de pedidos en una web",
+            "",
+        ] {
+            assert!(!is_resume(text), "{text}");
+        }
     }
 
     #[test]
