@@ -245,6 +245,8 @@ class Web(BaseHTTPRequestHandler):
         if self.path == "/productos/nuevo":
             CREADOS.append(datos)
             return self.responder(302, "", [("Location", "/productos")])
+        if MODO.endswith("+lento"):  # un equipo cargado: la respuesta tarda más que la espera fija tras pulsar
+            __import__("time").sleep(1.5)
         if "+vacio" in MODO and not (datos.get("cliente_id") or [""])[0]:  # lo que hace la web cuando el cliente llega vacío
             como = MODO.split("+vacio")[1]
             if como == "500":
@@ -543,6 +545,10 @@ class VentaEnPantalla(unittest.TestCase):
 
     def test_el_valor_por_defecto_que_funciona_no_dice_nada(self):
         v = self.directa("defecto_fetch")
+        self.assertEqual((v["errores"], v["defecto"], v["guardadas"]), ([], [("/ventas", "guardada")], 1))
+
+    def test_una_respuesta_lenta_a_fetch_se_espera(self):
+        v = self.directa("defecto_fetch+lento")
         self.assertEqual((v["errores"], v["defecto"], v["guardadas"]), ([], [("/ventas", "guardada")], 1))
 
     def test_un_alert_que_pide_cliente_no_se_acusa(self):

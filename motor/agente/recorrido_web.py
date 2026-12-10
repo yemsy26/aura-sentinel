@@ -1472,6 +1472,10 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
             pag.on("response", lambda resp: malas.append((resp.request.method, resp.url, resp.status)) if resp.status >= 500 else None)
             pag.on("response", lambda resp: envios.append((resp.request.method, urllib.parse.urlsplit(resp.url).path, resp.status))
                    if resp.request.method != "GET" and resp.request.resource_type in ("document", "fetch", "xhr") else None)
+            pendientes = set()  # lo enviado que aún no tiene respuesta
+            pag.on("request", lambda q: pendientes.add(q) if q.method != "GET" and q.resource_type in ("document", "fetch", "xhr") else None)
+            pag.on("requestfinished", lambda q: pendientes.discard(q))
+            pag.on("requestfailed", lambda q: pendientes.discard(q))
             _entrar_con_navegador(pag, base, usuario, clave)
 
             def texto() -> str:
@@ -1606,10 +1610,17 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                 malas.clear()
                 envios.clear()
                 dialogos.clear()
+                pendientes.clear()
                 desde = log.stat().st_size
                 if not _clic(pag, guardar["i"]):
                     return {**res, "estado": "sin_guardar"}
                 _esperar(pag)
+                # «networkidle» ya se había cumplido antes de pulsar: con el servidor lento, la respuesta aún no ha llegado.
+                if pendientes:
+                    tope = time.time() + 8
+                    while pendientes and time.time() < tope:
+                        pag.wait_for_timeout(100)
+                    _esperar(pag)  # lo que la pantalla haga con la respuesta (recargar, avisar)
                 with open(log, "rb") as f:
                     f.seek(desde)
                     traza = _traza(f.read().decode("utf-8", "replace"))
