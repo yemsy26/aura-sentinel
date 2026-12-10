@@ -33,6 +33,27 @@ def cierra_fusion(comando: str) -> bool:
     return bool(CIERRA_FUSION.search(re.sub(r"(?i)\becho\b[^&|;]*", " ", comando)))
 
 
+# `-X ours|theirs` resuelve los conflictos quedándose con un lado y `-s ours` tira la otra rama entera; git hace el commit solo,
+# así que la comprobación del merge no llega a correr (m4285: --strategy-option=theirs tras un commit rechazado).
+_GIT = (r"(?:^|[&|;(\s\"])(?i:git(?:\.exe)?)(?:\s+-{1,2}[\w-]+(?:[= ][^\s&|;-]\S*)?)*\s+")
+DESCARTA_LADO = re.compile(
+    _GIT + r"(?:(?:merge|pull|rebase|cherry-pick)(?![\w-])[^&|;\n]*?\s(?:-X\s*|--strategy-option(?:=|\s+))[\"']?(?:ours|theirs)"
+    r"|(?:merge|pull|rebase)(?![\w-])[^&|;\n]*?\s(?:-s\s*|--strategy(?:=|\s+))[\"']?ours)(?![\w-])")
+MENSAJE = re.compile(r"(?<=\s)(?:-m|--message)[= ]?(?:\"[^\"]*\"|'[^']*')")
+
+
+def descarta_un_lado(comando: str) -> bool:
+    """¿El comando junta ramas tirando lo de un lado? Sin contar lo que dicen un echo o el mensaje del commit."""
+    return bool(DESCARTA_LADO.search(MENSAJE.sub(" ", re.sub(r"(?i)\becho\b[^&|;]*", " ", comando))))
+
+
+RECHAZO_LADO = ("RECHAZADO: con -X ours/theirs (o -s ours) git descarta lo de un lado sin enseñártelo y hace el commit solo. "
+                "Repite sin esa opción: si no hay conflicto sale igual, y si lo hay resuélvelo en los archivos conservando lo "
+                "que cambió cada rama y haz el commit. (Si el usuario te pidió quedarte con un lado entero, repite el comando.)")
+AVISO_LADO = ("\n[AVISO: git resolvió quedándose con un lado entero: lo que el otro lado tenía en esas partes se ha perdido. "
+              "Dilo en tu resumen.]")
+
+
 def marcas_sin_quitar(texto: str) -> bool:
     return bool(MARCA.search(texto))
 

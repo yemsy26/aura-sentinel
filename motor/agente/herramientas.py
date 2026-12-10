@@ -23,7 +23,8 @@ from .en_curso import sello
 from .estado_motor import MENSAJE as BLOQUEO_ESTADO
 from .estado_motor import bloqueo as bloqueo_estado
 from .estado_motor import bloqueo_argumentos, es_estado
-from .fusion import cierra_fusion, marcas_sin_quitar, nota_de_conflictos, perdidas, rechazo
+from .fusion import (AVISO_LADO, RECHAZO_LADO, cierra_fusion, descarta_un_lado, marcas_sin_quitar, nota_de_conflictos,
+                     perdidas, rechazo)
 from .idiomas import resumen_idiomas
 from .mapa import PATRONES_MAPA
 from .permisos import (
@@ -351,6 +352,7 @@ class Herramientas:
         self.preguntar_cb = None            # preguntar_cb(pregunta, opciones) -> respuesta; lo conecta el bucle
         self.preguntas = 0
         self.fusion_rechazos = 0            # commits de un merge rechazados por dejar fuera cambios del otro lado (por tarea)
+        self.lado_rechazos = 0              # merges con -X ours/theirs o -s ours rechazados (por tarea)
         self._repo: Path | None = None      # repositorio de una subcarpeta mientras git() trabaja en él
         self.errores_previos: set[str] | None = None  # modo grande: errores que ya estaban (no cuentan)
         self.muertos_previos: set[str] = set()  # código sin usar que ya estaba al empezar la tarea (no cuenta)
@@ -368,6 +370,7 @@ class Herramientas:
         self.seguidos_404.clear()
         self.preguntas = 0
         self.fusion_rechazos = 0
+        self.lado_rechazos = 0
         self.inicio_tarea = paso_inicio
         if texto.strip():
             self.autoria.nueva()  # «continúa» conserva que la tarea ya cambió código y su foto de errores
@@ -932,6 +935,10 @@ class Herramientas:
             rechazado, nota = self._comprobar_fusion()
             if rechazado:
                 return rechazado
+        rechazado, de_lado = self._comprobar_lado(comando)
+        if rechazado:
+            return rechazado
+        nota += de_lado
         r = self._ejecutar(comando, segundos, fondo)
         if re.search(r"CONFLICT \(|Automatic merge failed", r):
             r += self._pista_conflicto()
@@ -1237,6 +1244,15 @@ class Herramientas:
                 "Lo que solo cambió un lado se conserva; solo si los DOS cambiaron la misma línea eliges una y lo dices. Al hacer "
                 "commit el motor comprueba que no dejas fuera cambios del otro lado.]")
 
+    def _comprobar_lado(self, comando: str) -> tuple[str, str]:
+        """(rechazo, nota) para un comando que junta ramas descartando un lado; a la tercera se ejecuta con aviso."""
+        if not descarta_un_lado(comando):
+            return "", ""
+        if self.lado_rechazos < 2:
+            self.lado_rechazos += 1
+            return RECHAZO_LADO, ""
+        return "", AVISO_LADO
+
     def _comprobar_fusion(self) -> tuple[str, str]:
         """(rechazo, nota) para el commit de un merge en curso: marcas de conflicto sin quitar, o cambios de un lado que el
         resultado deja fuera sin que el otro lado los tocara (m4185 git_conflicto: se perdió `"nombre": "demo-main"`). El 3.er
@@ -1368,6 +1384,10 @@ class Herramientas:
                 rechazado, nota = self._comprobar_fusion()
                 if rechazado:
                     return rechazado
+            rechazado, de_lado = self._comprobar_lado("git " + comando)
+            if rechazado:
+                return rechazado
+            nota += de_lado
             codigo, salida = self._git(linea=comando)
             if codigo == 0:
                 salida += nota
