@@ -5,6 +5,7 @@ el lado de la otra rama entero y perdió `"nombre": "demo-main"`, una línea que
 contiguas en un solo bloque y no enseña la base). Aquí se compara, línea a línea, la base, cada lado y el resultado.
 """
 import difflib
+import json
 import re
 from dataclasses import dataclass
 
@@ -18,6 +19,7 @@ class Perdida:
     linea: str         # la línea que falta en el resultado
     original: str | None  # la línea de la base a la que sustituía, si se sabe
     otro_la_toco: bool    # el otro lado también cambió esa parte de la base: es un conflicto de verdad
+    clave: str = ""      # en un JSON, la clave en la que tiene que estar
 
 
 # `git commit` o `git merge --continue` (con opciones de git delante: -c k=v, -C dir, --no-pager), también dentro de una cadena
@@ -37,8 +39,40 @@ def marcas_sin_quitar(texto: str) -> bool:
 
 def perdidas(base: str, nuestro: str, suyo: str, resultado: str, nombres: tuple[str, str] = ("HEAD", "la otra rama")) -> list[Perdida]:
     """Líneas que un lado añadió o cambió respecto a la base y que el resultado no tiene."""
-    return (_de_un_lado(base, nuestro, suyo, resultado, nombres[0])
-            + _de_un_lado(base, suyo, nuestro, resultado, nombres[1]))
+    por_lineas = (_de_un_lado(base, nuestro, suyo, resultado, nombres[0])
+                  + _de_un_lado(base, suyo, nuestro, resultado, nombres[1]))
+    ya = {(p.lado, p.linea.rstrip(",")) for p in por_lineas}
+    por_claves = _por_claves(base, nuestro, resultado, suyo, nombres[0]) + _por_claves(base, suyo, resultado, nuestro, nombres[1])
+    return por_lineas + [p for p in por_claves if (p.lado, p.linea) not in ya]
+
+
+def _claves(texto: str) -> dict[tuple[str, ...], str] | None:
+    """{ruta de claves: valor} de un objeto JSON; None si el texto no lo es."""
+    def bajar(valor, ruta):
+        if isinstance(valor, dict) and (valor or not ruta):
+            for k, v in valor.items():
+                bajar(v, (*ruta, k))
+        else:
+            hojas[ruta] = json.dumps(valor, ensure_ascii=False, sort_keys=True)
+    hojas = {}
+    try:
+        objeto = json.loads(texto.lstrip("﻿"))
+        if not isinstance(objeto, dict):
+            return None
+        bajar(objeto, ())
+    except (ValueError, RecursionError):
+        return None
+    return hojas
+
+
+def _por_claves(base: str, lado: str, resultado: str, otro: str, nombre: str) -> list[Perdida]:
+    """En un JSON no basta con que la línea esté: tiene que estar en su clave (m4279: version 2 metida en un bloque anidado)."""
+    b, x, r, o = (_claves(t) for t in (base, lado, resultado, otro))
+    if b is None or x is None or r is None or o is None:
+        return []
+    par = lambda ruta, valor: f"{json.dumps(ruta[-1], ensure_ascii=False)}: {valor}"
+    return [Perdida(nombre, par(ruta, v), par(ruta, b[ruta]) if ruta in b else None, o.get(ruta) != b.get(ruta), ".".join(ruta))
+            for ruta, v in x.items() if b.get(ruta) != v and r.get(ruta) != v]
 
 
 def _de_un_lado(base: str, lado: str, otro: str, resultado: str, nombre: str) -> list[Perdida]:
@@ -67,6 +101,9 @@ def _de_un_lado(base: str, lado: str, otro: str, resultado: str, nombre: str) ->
 
 
 def _linea(p: Perdida, archivo: str) -> str:
+    if p.clave:
+        return (f"- {archivo}: la clave `{p.clave}` tiene que quedar como `{p.linea}` (de {p.lado}; la otra rama no la cambió). "
+                "Que esa línea esté dentro de otro bloque no cuenta.")
     if p.original is not None and not p.otro_la_toco:
         return f"- {archivo}: `{p.linea}` (de {p.lado}); en la base era `{p.original}` y la otra rama no la cambió."
     return f"- {archivo}: `{p.linea}` (de {p.lado}), que la otra rama no cambió."
