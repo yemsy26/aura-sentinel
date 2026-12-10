@@ -5,6 +5,15 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.45] — 2026-12-10 (fusiones de JSON, ventas lentas y lectura de páginas)
+
+- **Conflictos de git en archivos JSON:** al fusionar, cada cambio tiene que quedar en su clave; que la línea esté dentro de otro bloque ya no cuenta.
+- **Revisión de ventas en pantalla:** si el servidor tarda en responder, se espera antes de dar la venta por no enviada.
+- **Búsquedas web:** avisa cuando releer una página no trae nada nuevo y, ante una dirección que no existe, ofrece direcciones parecidas enlazadas en lo ya leído.
+- **No probado:** desde la aplicación instalada; lo de las fusiones JSON no llegó a actuar con un modelo real.
+
+---
+
 ## [4.13.44] — 2026-12-09 (git reset y direcciones web que no existen)
 
 - **`git reset` hacia otra confirmación pide permiso**, igual que `reset --hard`. Quitar archivos del área de preparación sigue sin preguntar.
