@@ -38,6 +38,11 @@ const responses: Record<string, (args?: Record<string, unknown>) => unknown> = {
     aporta: 'Resolvedor SAT.', herramientas: ['resolver_sat'], usa: [{ nombre: 'Chronos-VFS', repo: '', papel: 'trazas' }],
     activo: false, origen: '' }],
   deactivate_addon: () => [],
+  get_extensions: () => ({ mcp: [{ nombre: 'web', command: 'uvx', args: 1, claves: [], activo: true }],
+    skills: [{ nombre: 'mi-guia', descripcion: 'Mi guía', activo: true, carpeta: false }],
+    catalogo: [{ nombre: 'memoria', command: 'npx', args: ['-y', 'x'], aporta: 'Memoria.', requiere: 'npx' }] }),
+  extension_action: () => ({ mcp: [{ nombre: 'web', command: 'uvx', args: 1, claves: [], activo: false }], skills: [], catalogo: [] }),
+  add_mcp_server: () => ({ mcp: [{ nombre: 'web', command: 'uvx', args: 1, claves: [], activo: true }], skills: [], catalogo: [] }),
   check_update: () => nuevaVersion,
   install_update: () => null,
 };
@@ -361,6 +366,26 @@ describe('Aura Sentinel', () => {
     await waitFor(() => expect(called('activate_addon')).toEqual([{ id: 'sat-hibrido' }]));
     fireEvent.click(screen.getByRole('button', { name: /Ver en GitHub/ }));
     await waitFor(() => expect(called('open_addon_repo')).toEqual([{ id: 'sat-hibrido' }]));
+  });
+
+  it('los servidores MCP y skills se gestionan desde Configuración y agregar uno pide confirmación', async () => {
+    render(<App />);
+    await screen.findByText('index.html');
+    fireEvent.click(screen.getByRole('button', { name: 'Configuración' }));
+    const seccion = await screen.findByRole('region', { name: 'Servidores MCP y skills' });
+    expect(await within(seccion).findByText('web')).toBeTruthy();
+    expect(seccion.textContent).toContain('mi-guia');
+    respuestaAsk = false;
+    fireEvent.click(within(seccion).getByRole('button', { name: 'Agregar' }));
+    await waitFor(() => expect(seccion.textContent).toContain('Memoria.'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(called('add_mcp_server')).toEqual([]); // sin confirmar no se agrega nada
+    respuestaAsk = true;
+    fireEvent.click(within(seccion).getByRole('button', { name: 'Agregar' }));
+    await waitFor(() => expect(called('add_mcp_server')).toEqual([{ server: { nombre: 'memoria', command: 'npx', args: ['-y', 'x'] } }]));
+    respuestaAsk = false;
+    fireEvent.click(within(seccion).getAllByRole('button', { name: 'Desactivar' })[0]);
+    await waitFor(() => expect(called('extension_action')).toEqual([{ action: 'mcp-desactivar', name: 'web' }]));
   });
 
   it('la terminal no tumba la interfaz aunque scrollIntoView devuelva una Promise (WebView2 reciente)', async () => {

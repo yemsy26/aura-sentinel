@@ -295,6 +295,59 @@ pub async fn open_addon_repo(app: AppHandle, id: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// `python -m agente.extensiones <acción> [nombre]` (con datos por stdin): los servidores MCP y skills del usuario.
+/// Contesta siempre con el estado completo.
+async fn run_extensions(app: &AppHandle, args: &[&str], stdin: Option<String>) -> Result<Value, String> {
+    let dir = installation(app)?;
+    let mut command = Command::new(dir.join(".venv").join("Scripts").join("python.exe"));
+    command.current_dir(&dir).env("PYTHONUTF8", "1").args(["-m", "agente.extensiones"]).args(args).arg("--json");
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let mut child = command.spawn().map_err(|e| format!("No pude consultar los MCP y skills: {e}"))?;
+    if let Some(mut pipe) = child.stdin.take() {
+        if let Some(text) = stdin {
+            pipe.write_all(text.as_bytes()).await.map_err(|e| e.to_string())?;
+        }
+    }
+    let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| format!("Respuesta no válida de los MCP y skills: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_extensions(app: AppHandle) -> Result<Value, String> {
+    run_extensions(&app, &["listar"], None).await
+}
+
+const EXTENSION_ACTIONS: [&str; 6] =
+    ["mcp-activar", "mcp-desactivar", "mcp-quitar", "skill-activar", "skill-desactivar", "skill-quitar"];
+
+/// Activar, desactivar o quitar un servidor MCP o un skill por su nombre.
+#[tauri::command]
+pub async fn extension_action(app: AppHandle, action: String, name: String) -> Result<Value, String> {
+    let name_ok = !name.is_empty()
+        && name.len() <= 40
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.');
+    if !EXTENSION_ACTIONS.contains(&action.as_str()) || !name_ok {
+        return Err("Acción o nombre no válidos.".into());
+    }
+    run_extensions(&app, &[&action, &name], None).await
+}
+
+/// Un servidor MCP es un programa que se ejecutará en este equipo: la interfaz pide confirmación con la orden completa antes.
+#[tauri::command]
+pub async fn add_mcp_server(app: AppHandle, server: Value) -> Result<Value, String> {
+    run_extensions(&app, &["mcp-agregar"], Some(server.to_string())).await
+}
+
+#[tauri::command]
+pub async fn add_skill(app: AppHandle, name: String, text: String) -> Result<Value, String> {
+    run_extensions(&app, &["skill-agregar"], Some(json!({"nombre": name, "texto": text}).to_string())).await
+}
+
 #[tauri::command]
 pub async fn save_agent_settings(app: AppHandle, carpeta: String) -> Result<Value, String> {
     if !has_engine(Path::new(&carpeta)) {

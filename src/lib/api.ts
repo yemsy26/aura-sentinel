@@ -35,6 +35,10 @@ export interface Addon {
   id: string; nombre: string; repo: string; aporta: string; herramientas: string[];
   usa: { nombre: string; repo: string; papel: string }[]; activo: boolean; origen: string;
 }
+export interface McpServer { nombre: string; command: string; args: number; claves: string[]; activo: boolean }
+export interface Skill { nombre: string; descripcion: string; activo: boolean; carpeta: boolean }
+export interface McpSuggestion { nombre: string; command: string; args: string[]; aporta: string; requiere: string }
+export interface Extensions { mcp: McpServer[]; skills: Skill[]; catalogo: McpSuggestion[] }
 export interface UserProfile {
   displayName?: string | null; city?: string | null; homeCountry?: string | null; preferredLanguage?: string | null;
   timeZone?: string | null; responseStyle?: string | null; autoRememberFacts: boolean;
@@ -112,6 +116,11 @@ export const api = {
   activateAddon: (id: string) => invoke<void>('activate_addon', { id }),
   deactivateAddon: (id: string) => invoke<Addon[]>('deactivate_addon', { id }),
   openAddonRepo: (id: string) => invoke<void>('open_addon_repo', { id }),
+  extensions: () => invoke<Extensions>('get_extensions'),
+  extensionAction: (action: string, name: string) => invoke<Extensions>('extension_action', { action, name }),
+  addMcpServer: (server: { nombre: string; command: string; args: string[]; env?: Record<string, string> }) =>
+    invoke<Extensions>('add_mcp_server', { server }),
+  addSkill: (name: string, text: string) => invoke<Extensions>('add_skill', { name, text }),
   rules: () => invoke<{ reglas: string; lecciones: string }>('get_agent_rules'),
   pendingMission: (workspacePath: string) => invoke<PendingMission | null>('get_pending_mission', { workspacePath }),
   dismissPending: (workspacePath: string) => invoke<void>('dismiss_pending_mission', { workspacePath }),

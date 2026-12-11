@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { confirmar } from '../lib/confirmar';
-import { api, errorText, type Addon, type AgentSettings, type BrainStatus, type ModelProbe, type ProfileSnapshot, type UserProfile } from '../lib/api';
+import { api, errorText, type Addon, type AgentSettings, type Extensions, type McpSuggestion, type BrainStatus, type ModelProbe, type ProfileSnapshot, type UserProfile } from '../lib/api';
 import { BrainTab } from './Brain';
 import { Icon, type IconName } from './Icon';
 
@@ -138,6 +138,7 @@ export function SettingsDialog({ initialTab, workspace, onClose, onToast, onEngi
             )}
             {engine && !engine.motor && <div className="err">✗ Aquí no está Agente Local (falta agente\__main__.py).</div>}
             {engine?.instalado && <Addons onToast={onToast} />}
+            {engine?.instalado && <ExtensionsPanel onToast={onToast} />}
           </div>
           <div className="dialog-foot"><button className="btn primary" onClick={saveEngine} disabled={!folder.trim()}>Guardar</button></div>
         </>}
@@ -223,6 +224,108 @@ function Addons({ onToast }: { onToast: (t: string, error?: boolean) => void }) 
           </div>
         </div>
       ))}
+    </section>
+  );
+}
+
+/** Servidores MCP y skills del usuario: se guardan en la instalación del motor y valen desde la siguiente misión. */
+function ExtensionsPanel({ onToast }: { onToast: (t: string, error?: boolean) => void }) {
+  const [ext, setExt] = useState<Extensions | null>(null);
+  const [name, setName] = useState('');
+  const [command, setCommand] = useState('');
+  const [args, setArgs] = useState('');
+  const [skillName, setSkillName] = useState('');
+  const [skillText, setSkillText] = useState('');
+  useEffect(() => { void api.extensions().then(setExt).catch((e) => onToast(errorText(e), true)); }, []);
+  const run = async (job: () => Promise<Extensions>, done: string) => {
+    try { setExt(await job()); onToast(done); return true; } catch (e) { onToast(errorText(e), true); return false; }
+  };
+  const addServer = async (nombre: string, comando: string, argumentos: string[]) => {
+    const orden = [comando, ...argumentos].join(' ');
+    const sure = await confirmar(`Un servidor MCP es un programa que se ejecutará en este equipo cada vez que Aura lo use.\n\n`
+      + `Se agregará «${nombre}» con la orden:\n${orden}\n\n¿Confías en él?`);
+    if (!sure) return false;
+    return run(() => api.addMcpServer({ nombre, command: comando, args: argumentos }), `Servidor ${nombre} agregado.`);
+  };
+  const suggest = (c: McpSuggestion) => void addServer(c.nombre, c.command, c.args);
+  const custom = async () => {
+    const lineas = args.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (await addServer(name.trim(), command.trim(), lineas)) { setName(''); setCommand(''); setArgs(''); }
+  };
+  const remove = async (kind: 'mcp' | 'skill', n: string) => {
+    if (await confirmar(`¿Quitar ${kind === 'mcp' ? 'el servidor' : 'el skill'} «${n}»?`)) {
+      void run(() => api.extensionAction(`${kind}-quitar`, n), `«${n}» quitado.`);
+    }
+  };
+  const addSkill = async () => {
+    if (await run(() => api.addSkill(skillName.trim(), skillText), `Skill ${skillName.trim()} agregado.`)) {
+      setSkillName(''); setSkillText('');
+    }
+  };
+  return (
+    <section className="card" aria-label="Servidores MCP y skills">
+      <strong>Servidores MCP</strong>
+      <span className="muted">Herramientas externas para el agente. Cada servidor es un programa que se ejecuta aquí: agrega solo
+        los que conozcas. Los cambios valen desde la siguiente misión.</span>
+      {ext?.mcp.length === 0 && <span className="muted">Ninguno configurado.</span>}
+      {ext?.mcp.map((m) => (
+        <div key={m.nombre} className="addon">
+          <div className="field-row">
+            <strong className="grow">{m.nombre}</strong>
+            {m.activo ? <span className="ok">✓ Activo</span> : <span className="muted">Desactivado</span>}
+          </div>
+          <span className="muted mono">{m.command}{m.args ? ` (+${m.args} argumentos)` : ''}{m.claves.length ? ` · claves: ${m.claves.join(', ')}` : ''}</span>
+          <div className="field-row">
+            <button className="btn" onClick={() => void run(() => api.extensionAction(m.activo ? 'mcp-desactivar' : 'mcp-activar', m.nombre),
+              `${m.nombre} ${m.activo ? 'desactivado' : 'activado'}.`)}>{m.activo ? 'Desactivar' : 'Activar'}</button>
+            <button className="btn" onClick={() => void remove('mcp', m.nombre)}>Quitar</button>
+          </div>
+        </div>
+      ))}
+      {ext && ext.catalogo.length > 0 && <>
+        <span className="muted">Sugeridos (necesitan npx o uvx instalado):</span>
+        {ext.catalogo.map((c) => (
+          <div key={c.nombre} className="field-row">
+            <span className="grow"><strong>{c.nombre}</strong> <span className="muted">{c.aporta}</span></span>
+            <button className="btn" onClick={() => suggest(c)}>Agregar</button>
+          </div>
+        ))}
+      </>}
+      <details>
+        <summary>Agregar otro servidor</summary>
+        <label className="field"><span>Nombre (minúsculas y guiones)</span>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+        <label className="field"><span>Programa</span>
+          <input className="input mono" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx" /></label>
+        <label className="field"><span>Argumentos (uno por línea)</span>
+          <textarea className="input mono" rows={3} value={args} onChange={(e) => setArgs(e.target.value)} /></label>
+        <button className="btn" disabled={!name.trim() || !command.trim()} onClick={() => void custom()}>Agregar servidor</button>
+      </details>
+      <strong>Skills</strong>
+      <span className="muted">Guías propias que el agente puede abrir cuando la tarea las pide.</span>
+      {ext?.skills.length === 0 && <span className="muted">Ninguno.</span>}
+      {ext?.skills.map((k) => (
+        <div key={k.nombre} className="addon">
+          <div className="field-row">
+            <strong className="grow">{k.nombre}</strong>
+            {k.activo ? <span className="ok">✓ Activo</span> : <span className="muted">Desactivado</span>}
+          </div>
+          {k.descripcion && <span className="muted">{k.descripcion}</span>}
+          <div className="field-row">
+            <button className="btn" onClick={() => void run(() => api.extensionAction(k.activo ? 'skill-desactivar' : 'skill-activar', k.nombre),
+              `${k.nombre} ${k.activo ? 'desactivado' : 'activado'}.`)}>{k.activo ? 'Desactivar' : 'Activar'}</button>
+            {!k.carpeta && <button className="btn" onClick={() => void remove('skill', k.nombre)}>Quitar</button>}
+          </div>
+        </div>
+      ))}
+      <details>
+        <summary>Agregar un skill</summary>
+        <label className="field"><span>Nombre (minúsculas, números, guiones)</span>
+          <input className="input" value={skillName} onChange={(e) => setSkillName(e.target.value)} /></label>
+        <label className="field"><span>Contenido (la primera línea es su descripción)</span>
+          <textarea className="input" rows={6} value={skillText} onChange={(e) => setSkillText(e.target.value)} /></label>
+        <button className="btn" disabled={!skillName.trim() || !skillText.trim()} onClick={() => void addSkill()}>Agregar skill</button>
+      </details>
     </section>
   );
 }
