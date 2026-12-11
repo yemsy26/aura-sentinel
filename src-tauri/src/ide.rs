@@ -25,7 +25,7 @@ fn quiet(command: &mut Command) -> &mut Command {
 }
 
 /// Salida de un programa (stdout y stderr juntos) o None si no arranca o tarda más de `secs`.
-async fn output(program: &str, args: &[&str], cwd: &Path, secs: u64) -> Option<(i32, String)> {
+pub(crate) async fn output(program: &str, args: &[&str], cwd: &Path, secs: u64) -> Option<(i32, String)> {
     let mut command = Command::new(program);
     quiet(&mut command).args(args).current_dir(cwd);
     let out = tokio::time::timeout(Duration::from_secs(secs), command.output()).await.ok()?.ok()?;

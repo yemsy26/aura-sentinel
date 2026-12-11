@@ -17,7 +17,16 @@ export interface SystemStats {
 export interface SearchHit { path: string; line: number; text: string }
 export interface CommandOutput { code: number; output: string; ms: number }
 export interface AgentProcess { id: number; vivo: boolean; comando: string }
+export interface Hardware {
+  gpu: { name: string; vramGib: number } | null;
+  ramGib: number;
+  diskGib: number | null;
+  disk: string | null;
+  basaltProblem: string | null;
+}
+
 export interface BrainStatus {
+  usa: 'lm' | 'basalt';
   lm: string | null; basalt: 'off' | 'starting' | 'ready'; percent: number | null; mine: boolean;
   error: string | null; carpeta: string; modelo: string;
 }
@@ -87,7 +96,10 @@ export const api = {
   models: () => invoke<string[]>('get_models'),
   probeModel: (model: string) => invoke<ModelProbe>('probe_model', { model }),
   brain: () => invoke<BrainStatus | null>('get_brain_status'),
-  saveBrain: (carpeta: string, modelo: string) => invoke<void>('save_brain_settings', { carpeta, modelo }),
+  saveBrain: (carpeta: string, modelo: string, usa: BrainStatus['usa']) =>
+    invoke<void>('save_brain_settings', { carpeta, modelo, usa }),
+  hardware: () => invoke<Hardware | null>('get_hardware'),
+  openBrainPage: (page: string) => invoke<void>('open_brain_page', { page }),
   startBasalt: () => invoke<void>('start_basalt'),
   stopBasalt: () => invoke<void>('stop_basalt'),
   agentSettings: () => invoke<AgentSettings>('get_agent_settings'),

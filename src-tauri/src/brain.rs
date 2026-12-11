@@ -2,6 +2,7 @@
 //! Aura solo apaga el Basalt que ella encendió: va en un trabajo de Windows que se cierra con la app.
 
 use crate::agent::{MissionLock, BASALT, SERVERS};
+use crate::ide::output;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -31,21 +32,30 @@ fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_config_dir().map_err(|e| e.to_string())
 }
 
-fn saved(app: &AppHandle) -> (String, String) {
+/// Carpeta de Basalt, modelo y cerebro elegido («lm» o «basalt»).
+fn saved(app: &AppHandle) -> (String, String, String) {
     let value = config_dir(app)
         .ok()
         .and_then(|dir| std::fs::read_to_string(dir.join("cerebro.json")).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .unwrap_or_default();
     let text = |key: &str| value[key].as_str().unwrap_or_default().to_string();
-    (text("carpeta"), text("modelo"))
+    let carpeta = text("carpeta");
+    let usa = chosen(&text("usa"), &carpeta);
+    (carpeta, text("modelo"), usa)
+}
+
+/// Sin elección guardada: Basalt si ya estaba configurado; si no, LM Studio o Bionic.
+fn chosen(usa: &str, carpeta: &str) -> String {
+    let basalt = usa == "basalt" || (usa.is_empty() && !carpeta.is_empty());
+    if basalt { "basalt" } else { "lm" }.into()
 }
 
 #[tauri::command]
-pub fn save_brain_settings(app: AppHandle, carpeta: String, modelo: String) -> Result<(), String> {
+pub fn save_brain_settings(app: AppHandle, carpeta: String, modelo: String, usa: String) -> Result<(), String> {
     let dir = config_dir(&app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let value = json!({"carpeta": carpeta.trim(), "modelo": modelo.trim()});
+    let value = json!({"carpeta": carpeta.trim(), "modelo": modelo.trim(), "usa": usa});
     std::fs::write(dir.join("cerebro.json"), value.to_string()).map_err(|e| e.to_string())
 }
 
@@ -94,7 +104,7 @@ pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
     }
     let mine = slot.running.is_some();
     let seen = health.as_ref().and_then(health_state);
-    let (carpeta, modelo) = saved(&app);
+    let (carpeta, modelo, usa) = saved(&app);
     Ok(json!({
         "lm": lm.map(|(name, _)| name),
         "basalt": seen.unwrap_or(if mine { "starting" } else { "off" }),
@@ -103,6 +113,7 @@ pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
         "error": slot.failure,
         "carpeta": carpeta,
         "modelo": modelo,
+        "usa": usa,
     }))
 }
 
@@ -164,7 +175,7 @@ pub async fn start_basalt(app: AppHandle) -> Result<(), String> {
     let Some(_lock) = MissionLock::try_lock() else {
         return Err("Hay una misión en curso: enciende Basalt cuando termine.".into());
     };
-    let (carpeta, modelo) = saved(&app);
+    let (carpeta, modelo, _) = saved(&app);
     let (exe, model) = check_files(&carpeta, &modelo)?;
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     let program_files = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default());
@@ -222,6 +233,70 @@ pub async fn stop_basalt() -> Result<(), String> {
     };
     let _ = running.child.kill().await;
     Ok(()) // al soltar el trabajo, Windows cierra el resto de procesos de Basalt
+}
+
+/// Nombre, VRAM en MiB y `compute_cap` de la primera GPU, tal como los da nvidia-smi.
+fn parse_card(csv: &str) -> Option<(String, u64, String)> {
+    let mut fields = csv.lines().next()?.split(',').map(str::trim);
+    let (name, vram, cap) = (fields.next()?, fields.next()?.parse().ok()?, fields.next()?);
+    Some((name.into(), vram, cap.into()))
+}
+
+/// Por qué Basalt-Ada no sirve en este equipo. `None`: sirve.
+fn basalt_problem(card: Option<&(String, u64, String)>, ram_gib: f64) -> Option<String> {
+    let Some((name, vram, cap)) = card else { return Some("No detecto una GPU NVIDIA.".into()) };
+    if cap != "8.9" {
+        Some(format!("{name} no es una RTX 40, la única serie para la que está hecho Basalt-Ada."))
+    } else if *vram < 8000 {
+        Some(format!("La GPU tiene {vram} MiB de VRAM y hacen falta 8 GB."))
+    } else if ram_gib < 31.0 {
+        Some(format!("El equipo tiene {ram_gib:.0} GB de RAM y hacen falta 32."))
+    } else {
+        None
+    }
+}
+
+/// GiB libres del disco que contiene `path` (el de montaje más largo que lo contenga).
+fn free_gib(path: &Path) -> Option<f64> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let disk = disks.iter().filter(|d| path.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len())?;
+    Some(disk.available_space() as f64 / 1_073_741_824.0)
+}
+
+#[tauri::command]
+pub async fn get_hardware(app: AppHandle) -> Result<Value, String> {
+    let query = ["--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits"];
+    let card = output("nvidia-smi", &query, &std::env::temp_dir(), 5).await.and_then(|(_, text)| parse_card(&text));
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let ram = system.total_memory() as f64 / 1_073_741_824.0;
+    // El disco donde está el modelo; sin modelo, el de la configuración de Aura.
+    let model = PathBuf::from(saved(&app).1);
+    let place = if model.is_file() { model } else { config_dir(&app)? };
+    Ok(json!({
+        "gpu": card.as_ref().map(|(name, vram, _)| json!({"name": name, "vramGib": *vram as f64 / 1024.0})),
+        "ramGib": ram,
+        "diskGib": free_gib(&place),
+        "disk": place.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()),
+        "basaltProblem": basalt_problem(card.as_ref(), ram),
+    }))
+}
+
+/// Las únicas direcciones que abre esta pantalla: la interfaz pide una por su nombre.
+fn page_url(page: &str) -> Option<String> {
+    const MODELS: [&str; 8] = ["Qwen4-35B-A3B", "Qwen3.6-35B-A3B", "Qwen3.8-27B", "Inkling-2-Mini", "Gemma-4",
+        "Qwen3.8-Flash-Next", "Hy4-flash", "DeepSeek-V4.1-Flash-1017"];
+    match page {
+        "lmstudio" => Some("https://lmstudio.ai/download".into()),
+        "basalt" => Some("https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.7.2-ada.6".into()),
+        repo => MODELS.contains(&repo).then(|| format!("https://huggingface.co/jesdga/{repo}-Basalt")),
+    }
+}
+
+#[tauri::command]
+pub fn open_brain_page(page: String) -> Result<(), String> {
+    let url = page_url(&page).ok_or("Página desconocida.")?;
+    Command::new("explorer").arg(&url).spawn().map(drop).map_err(|e| format!("No pude abrir {url}: {e}"))
 }
 
 /// Trabajo de Windows: al cerrarse su manejador (o morir Aura) se cierra el proceso y todo lo que haya lanzado.
@@ -317,6 +392,23 @@ mod tests {
         }
         assert_eq!(find_cublas(&basalt, "".as_ref(), &root), Some(kit.join("v13.2").join("bin").join("x64")));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn basalt_fits_only_an_rtx_40_with_8_and_32() {
+        let card = parse_card("NVIDIA GeForce RTX 4060 Laptop GPU, 8188, 8.9\n").unwrap();
+        assert_eq!(basalt_problem(Some(&card), 31.7), None);
+        assert!(basalt_problem(Some(&card), 15.8).unwrap().contains("RAM"));
+        assert!(basalt_problem(Some(&("RTX 4050".into(), 6141, "8.9".into())), 31.7).unwrap().contains("VRAM"));
+        assert!(basalt_problem(Some(&("RTX 5090".into(), 32607, "12.0".into())), 63.0).unwrap().contains("RTX 40"));
+        assert!(basalt_problem(None, 63.0).unwrap().contains("NVIDIA"));
+    }
+
+    #[test]
+    fn only_known_pages_open_and_the_choice_has_a_default() {
+        assert!(page_url("Gemma-4").unwrap().ends_with("jesdga/Gemma-4-Basalt"));
+        assert_eq!(page_url("https://example.com"), None);
+        assert_eq!((chosen("", ""), chosen("", "C:\\b"), chosen("lm", "C:\\b")), ("lm".into(), "basalt".into(), "lm".into()));
     }
 
     #[cfg(windows)]

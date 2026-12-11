@@ -457,7 +457,7 @@ export default function App() {
       {noBrain && !brainDismissed && !update && !staleEngine && !settings && (
         <div className="notice" role="status">
           <span>{brain.error ? 'Basalt se cerró solo.' : 'No hay ningún cerebro encendido. Abre Bionic o LM Studio, o usa Basalt.'}</span>
-          {brain.carpeta && brain.modelo && !brain.error
+          {brain.usa === 'basalt' && brain.carpeta && brain.modelo && !brain.error
             ? <button className="btn primary" disabled={agent.busy}
               onClick={() => void api.startBasalt().catch((e) => notify(errorText(e), true)).then(refreshBrain)}>Encender Basalt</button>
             : <button className="btn primary" onClick={() => setSettings('brain')}>{brain.error ? 'Ver por qué' : 'Configurar'}</button>}

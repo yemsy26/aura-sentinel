@@ -8,7 +8,7 @@ let missionDone: (value: string) => void = () => undefined;
 
 let nuevaVersion: string | null = null;
 let cerebro: Record<string, unknown> | null = null;
-const sinCerebro = { lm: null, basalt: 'off', percent: null, mine: false, error: null, carpeta: '', modelo: '' };
+const sinCerebro = { lm: null, basalt: 'off', percent: null, mine: false, error: null, carpeta: '', modelo: '', usa: 'lm' };
 const responses: Record<string, (args?: Record<string, unknown>) => unknown> = {
   get_workspace_tree: () => JSON.stringify([
     { name: 'index.html', path: 'C:\\ws\\index.html', parent_path: 'C:\\ws', is_dir: false },
@@ -102,12 +102,39 @@ describe('Aura Sentinel', () => {
     expect(screen.queryByText(/No hay ningún cerebro/)).toBeNull();
   });
 
+  it('la pestaña muestra el equipo, qué modelos caben y abre páginas por su nombre', async () => {
+    cerebro = { ...sinCerebro, carpeta: 'C:\\basalt' };
+    responses.get_hardware = () => ({ gpu: { name: 'RTX 4060', vramGib: 8 }, ramGib: 31.7, diskGib: 120, disk: 'C:', basaltProblem: 'No detecto una GPU NVIDIA.' });
+    const abiertas: unknown[] = [];
+    responses.open_brain_page = (args?: unknown) => { abiertas.push(args); return null; };
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Configurar' }));
+    expect(await screen.findByText(/RTX 4060 · 8 GB de VRAM/)).toBeTruthy();
+    expect(screen.getByText(/Te recomiendo LM Studio/)).toBeTruthy();
+    expect(screen.queryByText('Modelos para Basalt')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar LM Studio' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Basalt' }));
+    expect(screen.getAllByText('cabe').length).toBe(7);
+    expect(screen.getAllByText('no cabe en memoria').length).toBe(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Página de Hy4 flash' }));
+    expect(abiertas).toEqual([{ page: 'lmstudio' }, { page: 'Hy4-flash' }]);
+  });
+
+  it('con LM Studio elegido el aviso no ofrece encender Basalt', async () => {
+    cerebro = { ...sinCerebro, carpeta: 'C:\\basalt', modelo: 'C:\\m.basalt' };
+    render(<App />);
+    expect(await screen.findByText(/No hay ningún cerebro/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Encender Basalt' })).toBeNull();
+  });
+
   it('sin cerebro avisa, ofrece configurarlo y el aviso se puede cerrar', async () => {
     cerebro = sinCerebro;
     render(<App />);
     expect(await screen.findByText(/No hay ningún cerebro/)).toBeTruthy();
     expect(screen.getByText('Sin cerebro ✗')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Configurar' }));
+    expect(screen.queryByLabelText('Carpeta de Basalt')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Basalt' }));
     expect(screen.getByLabelText('Carpeta de Basalt')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar aviso' }));
@@ -115,7 +142,7 @@ describe('Aura Sentinel', () => {
   });
 
   it('con Basalt configurado lo enciende desde el aviso y muestra cómo va cargando', async () => {
-    cerebro = { ...sinCerebro, carpeta: 'C:\\basalt', modelo: 'C:\\m.basalt' };
+    cerebro = { ...sinCerebro, usa: 'basalt', carpeta: 'C:\\basalt', modelo: 'C:\\m.basalt' };
     responses.start_basalt = () => { cerebro = { ...cerebro, basalt: 'starting', percent: 40, mine: true }; return null; };
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'Encender Basalt' }));

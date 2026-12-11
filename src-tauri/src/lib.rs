@@ -153,6 +153,8 @@ pub fn run() {
             brain::save_brain_settings,
             brain::start_basalt,
             brain::stop_basalt,
+            brain::get_hardware,
+            brain::open_brain_page,
             agent::probe_model,
             agent::get_agent_settings,
             agent::save_agent_settings,
