@@ -730,6 +730,11 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
 
 
 def entrada_python(raiz: Path, rutas: list[Path]) -> Path | None:
+    # main.py puede ser solo un blueprint (carpeta 33) y el servidor arrancar en app.py: primero el que tiene __main__.
+    for nombre in ("main.py", "app.py", "juego.py", "game.py", "run.py", "__main__.py"):
+        c = [p for p in rutas if p.name == nombre and "__main__" in p.read_text(encoding="utf-8", errors="replace")]
+        if c:
+            return min(c, key=lambda p: len(p.parts))
     for nombre in ("main.py", "app.py", "juego.py", "game.py", "run.py", "__main__.py"):
         c = [p for p in rutas if p.name == nombre]
         if c:
@@ -865,7 +870,7 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
         inf.errores.append(f"la plantilla {p['plantilla']} no compila (línea {p['linea']}: {p['error']}): toda página que "
                            f"la use da error 500.{pista}")
     for p in plantillas_sin_sustituir(entrada.parent, raiz)[:2]:
-        inf.avisos.append(f"la plantilla {p['plantilla']} (línea {p['linea']}) enseña «{p['texto']}» tal cual: Jinja no lo sustituye (es sintaxis "
+        inf.aviso_arriba(f"la plantilla {p['plantilla']} (línea {p['linea']}) enseña «{p['texto']}» tal cual: Jinja no lo sustituye (es sintaxis "
                           "de Python o de JavaScript) y quien abre la página ve el marcador escrito, no el valor. En una plantilla Jinja se escribe "
                           "{{ '%.2f'|format(x) }} (con el $ delante si es dinero).")
     externos = recursos_externos(entrada.parent, raiz)
@@ -873,7 +878,7 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
         hosts = ", ".join(sorted({e["host"] for e in externos}))
         donde = ", ".join(f"{e['recurso']} ({e['archivo']})" for e in externos[:4]) + (" y más" if len(externos) > 4 else "")
         cuantos = "1 archivo se carga" if len(externos) == 1 else f"{len(externos)} archivos se cargan"
-        inf.avisos.append(f"{cuantos} de internet ({hosts}): {donde}. Un sistema que se abre con doble clic en una computadora de negocio no debería depender de la "
+        inf.aviso_arriba(f"{cuantos} de internet ({hosts}): {donde}. Un sistema que se abre con doble clic en una computadora de negocio no debería depender de la "
                           "red: sin conexión la web pierde el estilo, o los menús y los scripts dejan de funcionar. Copia esos archivos a static/ (bájalos una vez con curl) "
                           "y enlázalos con url_for('static', filename=...), o escribe tu propio CSS; si la web necesita internet por otra razón, ignora este aviso.")
     for p in url_for_sin_ruta(entrada.parent, raiz)[:3]:

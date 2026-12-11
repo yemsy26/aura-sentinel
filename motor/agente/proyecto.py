@@ -36,6 +36,12 @@ class Informe:
         self.ejecutar = True  # False en código ajeno que la tarea no ha cambiado (autoria.py): solo se lee
         self.omitido: list[str] = []  # lo que no se ejecutó por eso
         self.abrir_docker = None  # () -> (abierto, nota); lo pone Herramientas
+        self.arriba: set[str] = set()  # avisos que cambian cómo se ve o funciona la web: salen antes que el ruido de ruff
+
+    def aviso_arriba(self, texto: str) -> None:
+        """Un aviso que no debe quedar enterrado entre veinte de «variable sin usar» (el CDN de la carpeta 33 lo ignoró así)."""
+        self.avisos.append(texto)
+        self.arriba.add(texto)
 
     def texto(self, maximo: int) -> str:
         cab = (f"VERIFICACIÓN ({', '.join(self.tipos) or 'sin código'}): {len(self.errores)} ERRORES, "
@@ -50,8 +56,9 @@ class Informe:
         viejos = (f"{VIEJOS} ({len(self.viejos)}; no son de esta tarea. Si te pidieron auditar o revisar, ponlos en tu "
                   "informe; corrígelos solo si te lo pidieron)")
         # Los viejos antes que los avisos: un informe recortado no puede perderlos.
+        avisos = sorted(self.avisos, key=lambda a: a not in self.arriba)  # estable: el resto conserva su orden
         for titulo, lista in (("ERRORES (corrígelos todos)", self.errores), (viejos, self.viejos),
-                              ("AVISOS (revisa cada uno)", self.avisos), ("OK", self.ok)):
+                              ("AVISOS (revisa cada uno)", avisos), ("OK", self.ok)):
             if lista:
                 partes.append(f"{titulo}:\n" + "\n".join(f"- {x}" for x in lista[:25]))
         if self.previos:
