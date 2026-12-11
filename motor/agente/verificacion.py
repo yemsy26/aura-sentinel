@@ -2647,11 +2647,11 @@ def claves_inventadas(raiz: Path, resumen: str) -> str:
 
 def verificar(raiz: Path, python: str, ruta: str = ".", segundos: int = 8, maximo: int = 6000,
               previos: set[str] | None = None, idiomas_parcial: list[str] | None = None,
-              ejecutar: bool = True, ya_estaba: Callable[[str], bool] | None = None) -> tuple[str, int]:
+              ejecutar: bool = True, ya_estaba: Callable[[str], bool] | None = None, abrir_docker=None) -> tuple[str, int]:
     """Devuelve (informe, número de errores). previos = errores y avisos normalizados que ya estaban: no cuentan.
     ejecutar=False: no lanza nada del proyecto, solo lo analiza (código ajeno que la tarea no ha cambiado).
     ya_estaba: en una auditoría, dice si un error lo tenía ya el código: se enseña, pero no cuenta."""
-    inf = informe_proyecto(raiz, python, ruta, segundos, idiomas_parcial, previos, ejecutar)
+    inf = informe_proyecto(raiz, python, ruta, segundos, idiomas_parcial, previos, ejecutar, abrir_docker)
     if isinstance(inf, str):
         return inf, 1
     if previos:
@@ -2666,7 +2666,7 @@ def verificar(raiz: Path, python: str, ruta: str = ".", segundos: int = 8, maxim
 
 def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8,
                      idiomas_parcial: list[str] | None = None, previos: set[str] | None = None,
-                     ejecutar: bool = True) -> "Informe | str":
+                     ejecutar: bool = True, abrir_docker=None) -> "Informe | str":
     """El informe estructurado de verificar (o un texto si la ruta no existe)."""
     base = (raiz / ruta).resolve() if ruta not in ("", ".") else raiz
     if not base.exists():
@@ -2675,6 +2675,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         base = raiz
     inf = Informe()
     inf.ejecutar = ejecutar
+    inf.abrir_docker = abrir_docker
     pys, htmls = archivos(base, ".py"), archivos(base, ".html", ".htm")
     jss, javas, bat = archivos(base, ".js", ".mjs"), archivos(base, ".java"), archivos(base, ".bat", ".cmd")
     if pys:

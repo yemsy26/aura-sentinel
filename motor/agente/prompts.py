@@ -4,7 +4,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import android, ecosistemas, inversa, matematicas
+from . import android, docker_app, ecosistemas, inversa, matematicas
 from .config import RAIZ_INSTALACION
 from .permisos import red_solana_por_defecto
 
@@ -62,7 +62,9 @@ def entorno() -> str:
     node, java = _version(["node", "--version"]), _version(["java", "-version"])
     docker = ""
     if shutil.which("docker"):
-        docker = "Docker (en marcha)" if ecosistemas.docker_activo() else "Docker (APAGADO: pide al usuario que abra Docker Desktop)"
+        apagado = ("Docker (APAGADO: usa docker con normalidad; el motor pide permiso al usuario para abrir Docker Desktop)"
+                   if docker_app.programa() else "Docker (APAGADO: pide al usuario que arranque Docker)")
+        docker = "Docker (en marcha)" if ecosistemas.docker_activo() else apagado
     partes = [_version(["python", "--version"]), f"Node {node}" if node else "", java, _corta(_version(["git", "--version"]), 3),
               "uv" if shutil.which("uv") else "", "Maven" if shutil.which("mvn") else "",
               "Gradle" if shutil.which("gradle") else "", _corta(_version(["cargo", "--version"])),

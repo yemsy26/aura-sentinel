@@ -735,9 +735,11 @@ def docker(base: Path, raiz: Path, inf: Informe) -> None:
     if not dockerfiles or len(inf.errores) > errores_antes:  # con COPY rotos el build falla igual: primero eso
         return
     if not docker_activo():
-        inf.avisos.append("Docker está instalado pero NO en marcha: solo se revisó el Dockerfile. Pide al usuario que "
-                          "abra Docker Desktop y vuelve a verificar para construir la imagen.")
-        return
+        abierto, nota = inf.abrir_docker() if inf.abrir_docker else (False, "")
+        if not abierto:
+            inf.avisos.append("Docker está instalado pero NO en marcha: solo se revisó el Dockerfile. " + (nota or
+                              "Pide al usuario que abra Docker Desktop y vuelve a verificar para construir la imagen."))
+            return
     for f in dockerfiles:
         etiqueta = "aura-verificar-" + hashlib.sha1(str(f).encode()).hexdigest()[:10]
         codigo, salida = correr_texto(["docker", "build", "-f", str(f), "-t", etiqueta, str(f.parent)], f.parent,

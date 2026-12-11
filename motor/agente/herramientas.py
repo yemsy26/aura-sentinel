@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import android, conocimiento, git_seguro, inversa, lecciones, matematicas, mcp_cliente, pantalla, procesos
+from . import android, conocimiento, docker_app, ecosistemas, git_seguro, inversa, lecciones, matematicas, mcp_cliente, pantalla, procesos
 from . import mapa as mapa_repo
 from .autoria import Autoria, es_ejecutable
 from .borrados import aviso, peligrosos
@@ -353,6 +353,7 @@ class Herramientas:
         self.preguntas = 0
         self.fusion_rechazos = 0            # commits de un merge rechazados por dejar fuera cambios del otro lado (por tarea)
         self.lado_rechazos = 0              # merges con -X ours/theirs o -s ours rechazados (por tarea)
+        self.docker_negado = ""             # no se abrió Docker en esta tarea: no se vuelve a preguntar
         self._repo: Path | None = None      # repositorio de una subcarpeta mientras git() trabaja en él
         self.errores_previos: set[str] | None = None  # modo grande: errores que ya estaban (no cuentan)
         self.muertos_previos: set[str] = set()  # código sin usar que ya estaba al empezar la tarea (no cuenta)
@@ -371,6 +372,7 @@ class Herramientas:
         self.preguntas = 0
         self.fusion_rechazos = 0
         self.lado_rechazos = 0
+        self.docker_negado = ""
         self.inicio_tarea = paso_inicio
         if texto.strip():
             self.autoria.nueva()  # «continúa» conserva que la tarea ya cambió código y su foto de errores
@@ -970,27 +972,58 @@ class Herramientas:
             return cerrado
         if (bloqueo := self._permitido(comando) or self._npm_fuera(comando) or self._sin_borrados()):
             return bloqueo
+        docker = any(docker_app.usa_docker(x) for x in [comando, *(linea for _, linea in self._scripts(comando))])
         if fondo:
-            return self._fondo(comando)
+            nota = self._abrir_docker()[1] if docker else ""
+            return self._fondo(comando) + (f"\n[{nota}]" if nota else "")
         limite = max(5, min(int(segundos or self.timeout), 900))
         if INSTALACIONES.search(comando):
             limite = max(limite, MIN_INSTALACION)
         t0 = time.time()
         quedan = []
         codigo, salida = correr(comando, self.raiz, limite, self._entorno(), quedan)
+        de_docker = ""
+        if codigo and docker:
+            arrancado, nota = self._abrir_docker()
+            if arrancado and docker_app.repetible(comando):
+                codigo, salida = correr(comando, self.raiz, limite, self._entorno(), quedan)
+                nota += " He repetido el comando."
+            elif arrancado:
+                nota += " El comando hace más cosas que llamar a docker y no lo he repetido: ejecútalo otra vez."
+            de_docker = f"\n[{nota}]" if nota else ""
         abierto = self._registrar_abiertos(comando, quedan)
         if codigo is None:
             self._anotar(comando, f"TIMEOUT {limite}s", decodificar(salida))
             return (f"TIMEOUT tras {limite}s (proceso detenido). Si es un servidor o programa que no termina, usa "
-                    f"fondo=true. Salida parcial:\n{recortar(decodificar(salida), self.max_chars)}")
+                    f"fondo=true. Salida parcial:\n{recortar(decodificar(salida), self.max_chars)}{de_docker}")
         self._anotar(comando, f"exit={codigo}", decodificar(salida))
         if codigo == 0:
             self.paso_prueba = self.paso
         elif self.checkpoints:
             self.fallos_desde_verde += 1
         texto = decodificar(salida).strip() or "(sin salida)"
-        return (f"exit={codigo} ({time.time() - t0:.1f}s)\n{recortar(texto, self.max_chars)}{abierto}"
+        return (f"exit={codigo} ({time.time() - t0:.1f}s)\n{recortar(texto, self.max_chars)}{abierto}{de_docker}"
                 + (self._sugerir_restaurar() if codigo else ""))
+
+    def _abrir_docker(self) -> tuple[bool, str]:
+        """(abierto ahora, qué decir). Con Docker en marcha: (False, '') y no cambia nada."""
+        if not shutil.which("docker"):
+            return False, ("Docker no está instalado en este equipo: dile al usuario que instale Docker Desktop "
+                           "(https://docs.docker.com/desktop/).")
+        if ecosistemas.docker_activo():
+            return False, ""
+        if self.docker_negado:
+            return False, self.docker_negado
+        ruta = docker_app.programa()
+        if ruta and not (self.confirmar and self._pedir_permiso(str(ruta), docker_app.MOTIVO)):
+            self.docker_negado = ("Docker está cerrado y no tengo permiso para abrirlo: no insistas. Sigue sin Docker "
+                                  "o pide al usuario que abra Docker Desktop.")
+            return False, self.docker_negado
+        error = docker_app.abrir(self.avisar_cb)
+        if error:
+            self.docker_negado = error
+            return False, error
+        return True, "Docker estaba cerrado: lo he abierto con permiso del usuario."
 
     def _registrar_abiertos(self, comando: str, quedan: list) -> str:
         """Lo que el comando dejó abierto (una ventana con start, un demonio de compilación) queda como proceso propio."""
@@ -1566,7 +1599,8 @@ class Herramientas:
                      if not ejecutar and self.errores_previos is None else None)
         informe, errores = verificar(self.raiz, self.python_proyecto(), ruta, max(4, min(int(segundos), 60)), self.max_chars,
                                      previos=self.muertos_previos if self.errores_previos is None else self.errores_previos,
-                                     idiomas_parcial=self.idiomas_parcial, ejecutar=ejecutar, ya_estaba=ya_estaba)
+                                     idiomas_parcial=self.idiomas_parcial, ejecutar=ejecutar, ya_estaba=ya_estaba,
+                                     abrir_docker=self._abrir_docker)
         subcarpeta = ruta not in ("", ".") and (self.raiz / ruta).is_dir()  # un archivo verifica todo el proyecto
         self.verificacion = {"paso": self.paso, "errores": errores, "informe": informe, "ruta": ruta if subcarpeta else "."}
         if errores == 0 and VIEJOS in informe:  # no es un estado «sin errores»: sin checkpoint al que volver

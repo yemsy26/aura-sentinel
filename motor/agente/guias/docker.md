@@ -1,5 +1,5 @@
 # Docker y Compose (2026)
-- Antes de nada mira el Entorno: si dice "Docker (APAGADO...)", pide al usuario que abra Docker Desktop; sin el servicio no se pueden construir ni ejecutar contenedores.
+- Antes de nada mira el Entorno: si dice "Docker (APAGADO...)", haz lo que dice ahí: ejecuta docker con normalidad (el motor pide permiso para abrir Docker Desktop) o pide al usuario que lo arranque; si no da permiso, no insistas.
 - Imagen base oficial con versión fija, nunca `latest`: `python:3.12-slim`, `node:24-alpine`; para Go y Rust la misma versión que la instalada. Las etiquetas reales: `version("golang:alpine", "docker")`.
 - Orden para aprovechar la caché: primero los archivos de dependencias (`requirements.txt`, `package*.json`, `go.mod`/`go.sum`, `Cargo.toml`/`Cargo.lock`), instala, y después `COPY . .`.
 - Lenguajes compilados en varias etapas: `FROM golang:<v>-alpine AS build` ... `RUN CGO_ENABLED=0 go build -o /app .` y `FROM alpine:<v>` (o distroless) con `COPY --from=build /app /app`.

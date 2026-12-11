@@ -35,6 +35,7 @@ class Informe:
         self.viejos: list[str] = []  # auditoría: errores que ya tenía el código ajeno (no cuentan, pero son hallazgos)
         self.ejecutar = True  # False en código ajeno que la tarea no ha cambiado (autoria.py): solo se lee
         self.omitido: list[str] = []  # lo que no se ejecutó por eso
+        self.abrir_docker = None  # () -> (abierto, nota); lo pone Herramientas
 
     def texto(self, maximo: int) -> str:
         cab = (f"VERIFICACIÓN ({', '.join(self.tipos) or 'sin código'}): {len(self.errores)} ERRORES, "
