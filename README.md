@@ -64,8 +64,8 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
 
 1. Comprueba los requisitos de arriba y dice dónde conseguir lo que falte.
 2. `npm install` de la interfaz.
-3. Instala el motor (`motor\instalar.bat`): crea `motor\.venv`, instala sus dependencias, pasa sus pruebas y
-   registra el MCP `agente-local` en Bionic y LM Studio.
+3. Instala el motor (`motor\instalar.bat`): crea `motor\.venv`, instala sus dependencias y pasa sus pruebas.
+   No toca el MCP de Bionic ni de LM Studio (opcional: `motor\instalar.bat --mcp`).
 4. Descarga y verifica el modelo recomendado (`motor\descargar_modelo.bat`: Qwen3.6-35B-A3B
    UD-Q3_K_XL, 16,8 GB, y su visión, 0,9 GB, desde Hugging Face; reanuda si se corta y comprueba el SHA-256).
 5. Con Bionic abierto, lo ajusta a tu equipo (`motor\cargar_modelo.bat`): mide la VRAM, elige el contexto que

@@ -117,6 +117,24 @@ def _ejecutar(orden: list[str], limite: int) -> tuple[int, str, str]:
         return 124, "", ""
 
 
+def _conflicto(exe: str, p: Path, limite: int, nombre: str, elementos: list[tuple[int, str]]) -> str:
+    """Qué restricciones o cláusulas chocan entre sí, según --core; '' si el motor no lo dice.
+    elementos[i] es (número, texto) de lo que el motor cuenta como el i+1."""
+    _, salida, _ = _ejecutar([exe, "solve", str(p), "--no-verify", "--json", "--core", "--timeout", str(limite)], limite)
+    try:
+        datos = json.loads(salida.strip().splitlines()[-1])
+        chocan = sorted({elementos[i - 1] for i in datos["core"] if i >= 1})
+    except (ValueError, IndexError, KeyError, TypeError):
+        return ""
+    if not chocan:
+        return ""
+    lista = "; ".join(f"{n} ({t if len(t) <= 80 else t[:77] + '...'})" for n, t in chocan[:15])
+    if len(chocan) > 15:
+        lista += f"; y {len(chocan) - 15} más"
+    sobra = "quitando cualquiera de ellas dejan de chocar" if datos.get("core_minimal") is True else "puede que sobre alguna"
+    return f" Según el motor (Aura no lo comprueba), chocan entre sí estas {nombre}: {lista} ({sobra})."
+
+
 def _resolver_opb(h, exe: str, p: Path, destino: Path, limite: int) -> str:
     try:
         objetivo, restricciones = leer_opb(p.read_text(encoding="utf-8", errors="replace"))
@@ -131,8 +149,13 @@ def _resolver_opb(h, exe: str, p: Path, destino: Path, limite: int) -> str:
         datos = {}
     if codigo == 20:
         h._anotar(f"resolver_sat {h.rel(p)}", "INSATISFACIBLE", "")
+        elementos = []
+        for i, (terminos, op, b) in enumerate(restricciones, 1):
+            texto = " ".join(f"{c:+d} {'~' if lit < 0 else ''}x{abs(lit)}" for c, lit in terminos) + f" {op} {b}"
+            elementos += [(i, texto)] * (2 if op == "=" else 1)  # el motor cuenta cada '=' como >= y <=
         return (f"INSATISFACIBLE ({tamano}): ninguna asignación cumple todas las restricciones. Si debería tenerla, revisa "
-                "la codificación con un caso pequeño de solución conocida.")
+                "la codificación con un caso pequeño de solución conocida."
+                f"{_conflicto(exe, p, limite, 'restricciones', elementos)}")
     if codigo not in (10, 30, 124):
         h._anotar(f"resolver_sat {h.rel(p)}", f"exit={codigo}", errores)
         return f"ERROR del resolvedor (código {codigo}): {(salida + errores).strip()[-600:] or 'sin salida'}"
@@ -214,9 +237,10 @@ def resolver_sat(h, archivo: str, segundos: int = 60, modelo: str = "") -> str:
                 f"(línea 'v': 5 = x5 verdadera, -5 = falsa). Variables verdaderas: {lista or 'ninguna'}{aviso}")
     if codigo == 20:
         h._anotar(f"resolver_sat {h.rel(p)}", "INSATISFACIBLE", "")
+        elementos = [(i, " ".join(map(str, c)) + " 0") for i, c in enumerate(clausulas, 1)]
         return (f"INSATISFACIBLE ({tamano}): ninguna asignación cumple todas las cláusulas, así que el problema no "
                 f"tiene solución con esas restricciones. Si debería tenerla, revisa la codificación con un caso pequeño "
-                f"de solución conocida.{aviso}")
+                f"de solución conocida.{_conflicto(exe, p, limite, 'cláusulas', elementos)}{aviso}")
     if codigo == 124:
         h._anotar(f"resolver_sat {h.rel(p)}", f"TIMEOUT {limite}s", "")
         return (f"SIN RESPUESTA en {limite} s ({n} variables, {len(clausulas)} cláusulas): prueba con más segundos "

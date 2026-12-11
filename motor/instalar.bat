@@ -28,8 +28,8 @@ echo [info] Motores complementarios predeterminados (Sat-hibrido-rust: se descar
 ".venv\Scripts\python.exe" -m agente.complementos asegurar
 echo [1/2] Pruebas internas...
 ".venv\Scripts\python.exe" -m unittest discover -s tests || goto :error
-echo [2/2] Registrando MCP agente-local en Bionic y LM Studio...
-".venv\Scripts\python.exe" -m agente.instalar --desactivar-bionic-core %* || goto :error
+echo [2/2] Ajustes para Bionic y LM Studio...
+".venv\Scripts\python.exe" -m agente.instalar %* || goto :error
 echo.
 echo [OK] Instalado. Siguiente: cargar_modelo.bat y luego agente.bat "C:\ruta\de\tu\proyecto"
 goto :fin

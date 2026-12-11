@@ -18,7 +18,7 @@ Lo más sencillo es `setup.ps1` en la raíz del repositorio: hace todo lo de aba
    `vulture`, `playwright`...). Usa `uv` aunque no esté en el PATH; si no hay, descarga `uv` 0.13.0 de su
    repositorio (solo lo usa si cuadra su SHA-256) y `uv` trae Python 3.12 si falta. Sin conexión a GitHub, usa
    `py -3.12` o `python`. `playwright` usa el Edge o Chrome del equipo (no descarga navegadores). Después pasa las
-   pruebas y registra el MCP.
+   pruebas. El MCP solo se registra con `instalar.bat --mcp`.
 2. `descargar_modelo.bat`: baja de Hugging Face (`unsloth/Qwen3.6-35B-A3B-GGUF`) el modelo (16,8 GB) y su visión
    (`mmproj-F16.gguf`, 0,9 GB) a la carpeta de modelos de LM Studio. Reanuda si se corta y comprueba el SHA-256
    publicado; si ya están y cuadran, no baja nada. `--sin-vision` omite la visión.
@@ -35,10 +35,10 @@ Todo lo que se toca guarda antes una copia `.bak` junto al original (y no la pis
 
 | Qué | Dónde (`%USERPROFILE%\.lmstudio\...`) | Lo hace |
 |---|---|---|
-| MCP `agente-local` (este motor como herramienta del chat) | `mcp.json` y `apps\bionic\.internal\ng-mcp.json` | `instalar.bat` |
-| `bionic-core` desactivado (choca con las herramientas del agente) | `apps\bionic\.internal\ng-mcp.json` | `instalar.bat` |
+| MCP `agente-local` (este motor como herramienta del chat) | `mcp.json` y `apps\bionic\.internal\ng-mcp.json` | solo `instalar.bat --mcp` |
+| `bionic-core` desactivado (duplica las herramientas del agente) | `apps\bionic\.internal\ng-mcp.json` | solo `instalar.bat --mcp --desactivar-bionic-core` |
 | Carga del modelo: contexto medido, caché KV q8_0, flash attention, 1 sesión, sin mlock, 8 puntos de caché y, en MoE, cuántas capas de expertos van a la RAM/CPU | `apps\bionic\.internal\user-concrete-model-default-config\<repo>\<gguf>.json` | `cargar_modelo.bat` (en cada carga) |
-| Chat: prompt de sistema del MCP, muestreo recomendado, razonamiento máx. 2048 tokens | el mismo archivo | `agente.instalar --configurar-modelo` |
+| Chat: muestreo recomendado, razonamiento máx. 2048 tokens y, con `--mcp`, prompt de sistema del MCP | el mismo archivo | `agente.instalar --configurar-modelo` |
 | Visión apagada/encendida (aparta o devuelve el `mmproj`) | `models\...` ↔ `mmproj-desactivados\...` | `vision.bat off` / `on` |
 
 Deshacer: restaura los `.bak` (con Bionic cerrado) y borra la entrada `agente-local` de los dos JSON del MCP. Las
@@ -48,7 +48,7 @@ medidas de VRAM se guardan aquí en `.cache_modelos.json` (de cada equipo; `carg
 
 | Archivo | Para qué |
 |---|---|
-| `instalar.bat` | Crea `.venv`, pasa las pruebas y registra el MCP `agente-local` en Bionic y LM Studio |
+| `instalar.bat` | Crea `.venv` y pasa las pruebas; con `--mcp` registra además `agente-local` en Bionic y LM Studio |
 | `descargar_modelo.bat` | Descarga y verifica el modelo de `agente.json` y su visión |
 | `cargar_modelo.bat` | Carga el modelo con el **mayor contexto que cabe en tu VRAM libre** (sin desbordar a RAM compartida) |
 | `agente.bat "C:\ruta\proyecto"` | Abre el agente en esa carpeta (consola interactiva) |
@@ -298,10 +298,13 @@ Para usar un servidor MCP (stdio), crea `mcp.json` en la carpeta del motor (en l
 
 ## Usarlo desde Bionic / LM Studio (MCP)
 
-`instalar.bat` registra `agente-local` (mismas herramientas + `proyecto(ruta)`) y desactiva `bionic-core` en Bionic
-para no duplicar herramientas (copia en `ng-mcp.json.bak`). Pega `PROMPT_SISTEMA_MCP.txt` como prompt de sistema del modelo.
+Es opcional: Aura no lo usa. `instalar.bat --mcp` registra `agente-local` (mismas herramientas + `proyecto(ruta)`)
+para el chat de Bionic o LM Studio. Con Bionic, añade `--desactivar-bionic-core` para no duplicar herramientas
+(copia en `ng-mcp.json.bak`). Pega `PROMPT_SISTEMA_MCP.txt` como prompt de sistema del modelo.
 Para dejar también listos los ajustes de inferencia del modelo en Bionic:
-`instalar.bat --configurar-modelo Manojb/Qwen3.5-9B-UD-Q3_K_XL.gguf/Qwen3.5-9B-UD-Q3_K_XL.gguf.json`
+`instalar.bat --mcp --configurar-modelo Manojb/Qwen3.5-9B-UD-Q3_K_XL.gguf/Qwen3.5-9B-UD-Q3_K_XL.gguf.json`
+
+Si ya estaba registrado, reinstalar no lo toca: se apaga o se quita desde Bionic.
 
 El agente de consola (`agente.bat`) es mejor que el chat + MCP para tareas largas: controla el contexto y verifica.
 

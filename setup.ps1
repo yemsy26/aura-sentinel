@@ -69,7 +69,7 @@ if ($LASTEXITCODE) { Pop-Location; Falta "npm install falló."; exit 1 }
 Pop-Location
 Ok "node_modules al día"
 
-Paso "3/5 Motor: Agente Local (entorno de Python, dependencias, pruebas, registro MCP en Bionic/LM Studio)"
+Paso "3/5 Motor: Agente Local (entorno de Python, dependencias, pruebas)"
 & cmd /c "`"$motor\instalar.bat`""
 if ($LASTEXITCODE) { Falta "La instalación del motor falló (mira el mensaje de arriba)."; exit 1 }
 Ok "Motor instalado en $motor"

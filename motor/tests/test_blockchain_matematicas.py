@@ -208,6 +208,23 @@ class ResolverSat(unittest.TestCase):
         (self.dir / "c.opb").write_text("+1 x1 >= 1 ;\n+1 ~x1 >= 1 ;\n", encoding="utf-8")
         self.assertTrue(self.h.resolver_sat("c.opb").startswith("INSATISFACIBLE"))
 
+    def test_insatisfacible_dice_que_choca(self):
+        (self.dir / "r.opb").write_text("+1 x4 +1 x5 >= 1 ;\n+1 x1 +1 x2 = 1 ;\n+1 x3 +1 x4 >= 1 ;\n"
+                                        "+1 x1 +1 x2 >= 2 ;\n+1 x5 >= 1 ;\n", encoding="utf-8")
+        self.assertIn("estas restricciones: 2 (+1 x1 +1 x2 = 1); 4 (+1 x1 +1 x2 >= 2) (", self.h.resolver_sat("r.opb"))
+        # una tautología y una repetida delante no cambian la numeración
+        (self.dir / "r.cnf").write_text("p cnf 3 5\n3 -3 0\n2 3 0\n2 3 0\n1 0\n-1 0\n", encoding="utf-8")
+        self.assertIn("estas cláusulas: 4 (1 0); 5 (-1 0) (", self.h.resolver_sat("r.cnf"))
+
+    def test_insatisfacible_sin_nucleo(self):
+        (self.dir / "f.cnf").write_text("p cnf 1 2\n1 0\n-1 0\n", encoding="utf-8")
+        for salida in ("s UNSATISFIABLE\n", '{"core":null}\n', '{"core":[9]}\n'):
+            with mock.patch.object(matematicas.subprocess, "run",
+                                   lambda orden, s=salida, **_: subprocess.CompletedProcess(orden, 20, s, "")):
+                r = self.h.resolver_sat("f.cnf")
+            self.assertTrue(r.startswith("INSATISFACIBLE (1 variables"), r)
+            self.assertNotIn("chocan", r)
+
     def test_importar_la_herramienta_avisa_de_como_se_usa(self):
         self.assertIn("es una herramienta tuya", aviso_herramienta("ModuleNotFoundError: No module named 'resolver_sat'"))
         self.assertEqual("", aviso_herramienta("ModuleNotFoundError: No module named 'pygame'"))
