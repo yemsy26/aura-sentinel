@@ -5,10 +5,24 @@
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB.svg)
 
 Entorno de desarrollo con agente: interfaz Tauri (React + TypeScript), editor Monaco y **Agente Local** como
-motor de las misiones (carpeta `motor/`), con el modelo servido por Bionic (LM Studio) en tu equipo. Todo es
-local: el código, el modelo y tus proyectos no salen del ordenador.
+motor de las misiones (carpeta `motor/`), con el modelo servido en tu equipo por LM Studio o Bionic y, como
+opción para GPU NVIDIA RTX 40, por [Basalt](#el-cerebro-lm-studio-bionic-o-basalt). El modelo se ejecuta en tu
+ordenador: no se envía tu código a ningún servicio de IA en la nube.
 
 Creado por **Ramón Antonio Burgos Jerez** ([@yemsy26](https://github.com/yemsy26)), Licenciado en Informática.
+
+## Novedades
+
+| Versión | Qué hay de nuevo |
+|---|---|
+| 4.13.47 | Pestaña **Cerebro**: ver tu equipo, elegir LM Studio / Bionic o Basalt, encender y apagar Basalt desde Aura; la barra dice qué cerebro responde |
+| 4.13.46 | Basalt como servidor opcional; el agente pide permiso para abrir Docker Desktop; se rechazan los `git merge` que descartan un lado sin revisarlo |
+| 4.13.44 – 45 | `git reset` a otra confirmación pide permiso; mejores fusiones de JSON y búsquedas web |
+| 4.13.42 | Varias conversaciones por proyecto (**Anteriores**) |
+| 4.13.41 | Escribir al agente mientras trabaja |
+| 4.13.40 | Actualización automática desde GitHub |
+
+El detalle de cada versión, incluido lo que **no se ha probado**, está en el [registro de cambios](CHANGELOG.md).
 
 ## Instalación en un equipo nuevo
 
@@ -27,8 +41,8 @@ Tools solo hacen falta para compilar.
 3. Se instala en `%LOCALAPPDATA%\AuraSentinel`, sin permisos de administrador.
 4. Instala Bionic o LM Studio y, si no los tienes, Edge o Chrome (tabla de abajo). Python no hace falta: si no
    encuentra `uv` ni Python 3.12, el motor descarga `uv` (verificado con su SHA-256) y este trae Python 3.12.
-5. Abre Aura → **Configuración → Motor → Instalar motor**: crea el entorno de Python del motor, pasa sus pruebas
-   y lo registra en Bionic / LM Studio. Al terminar, pulsa **Comprobar de nuevo**.
+5. Abre Aura → **Configuración → Motor → Instalar motor**: crea el entorno de Python del motor y pasa sus
+   pruebas. No cambia la configuración MCP de Bionic ni de LM Studio. Al terminar, pulsa **Comprobar de nuevo**.
 6. Descarga el modelo con `descargar_modelo.bat` (en `%LOCALAPPDATA%\AuraSentinel\motor`) y, con Bionic abierto,
    ejecuta `cargar_modelo.bat` en esa misma carpeta para ajustarlo a tu VRAM.
 
@@ -47,7 +61,7 @@ Sigue los pasos 1 a 4. La tabla de requisitos también vale para el instalador.
 | Build Tools de Visual Studio con «Desarrollo para el escritorio con C++» | compilar Rust en Windows | https://visualstudio.microsoft.com/visual-cpp-build-tools/ |
 | WebView2 Runtime (viene con Windows 11) | ventana de la app | https://developer.microsoft.com/microsoft-edge/webview2/ |
 | `uv` o Python 3.12 (opcional: si faltan, `instalar.bat` descarga `uv` y Python 3.12) | entorno del motor | https://docs.astral.sh/uv/ |
-| Bionic o LM Studio | sirve el modelo (puertos 1235 / 1234) | https://lmstudio.ai/ |
+| Bionic o LM Studio (o Basalt, opcional) | sirve el modelo (puertos 1235 / 1234; Basalt, 8088) | https://lmstudio.ai/ |
 | Edge o Chrome | el agente prueba ahí las páginas web | ya instalado en Windows |
 | GPU NVIDIA (recomendado) y ~32 GB de RAM | velocidad del modelo (con menos, ver abajo) | |
 | ~30 GB libres en disco | modelo y visión 17,7 GB, compilación de Rust ~8 GB, dependencias ~0,5 GB | |
@@ -107,7 +121,45 @@ ejecución anterior, compila (la primera vez unos minutos) y abre Aura. En **Con
 
 ### Actualizar
 
-`git pull` y `start.bat` (instala solo lo que cambió). Si cambiaron las dependencias del motor, `motor\instalar.bat`.
+**Con el instalador** (4.13.40 o posterior): Aura busca la versión nueva, la descarga y muestra el aviso
+«Aura X ya está descargada»; pulsa **Actualizar** (con una misión en curso el botón espera). La descarga va firmada
+y se comprueba antes de instalar. Si cambiaron las dependencias del motor, aparece **Reinstalar motor**; el motor
+SAT instalado se pone al día solo al abrir Aura. Desde una versión anterior a la 4.13.40, instala la última a mano
+una vez.
+
+**Desde el código:** `git pull` y `start.bat` (instala solo lo que cambió). Si cambiaron las dependencias del motor,
+`motor\instalar.bat`.
+
+## El cerebro: LM Studio, Bionic o Basalt
+
+El «cerebro» es el programa que ejecuta el modelo en tu equipo. La barra de estado dice cuál responde
+(«LM Studio ✓», «Bionic ✓», «Basalt ✓») o avisa con «Sin cerebro ✗». En **Configuración → Cerebro** se ven la GPU,
+la memoria y el disco libre del equipo y se elige cuál usar.
+
+**LM Studio o Bionic (recomendado para casi todos).** Instálalo, descarga un modelo con soporte de herramientas y
+activa su servidor local; Aura lo detecta.
+
+**Basalt (opcional, solo NVIDIA RTX 40).** Aura **no lo instala ni descarga modelos**: la pestaña abre las páginas
+de descarga. Pasos:
+
+1. Instala lo que Basalt necesita: Python 3.12, Visual C++ Redistributable y cuBLAS 13 (`cublas64_13.dll` y
+   `cublasLt64_13.dll`, incluidas en CUDA Toolkit 13; también vale copiarlas en `bin\` de Basalt).
+2. Pulsa **Descargar Basalt (versión probada)** (v0.7.2-ada.6) y descomprímelo en una carpeta fija, por ejemplo
+   `%USERPROFILE%\Basalt`.
+3. Dentro de la carpeta de Basalt crea su entorno de Python:
+
+   ```powershell
+   py -3.12 -m venv .venv
+   .venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+
+4. Descarga el modelo (`.basalt`) desde la lista de la pestaña. Solo **Qwen4 35B A3B NVFP4** (32 GiB) está probado
+   con Aura.
+5. Elige **Carpeta de Basalt** y **Archivo del modelo**, pulsa **Guardar** y después **Encender Basalt**.
+
+Aura no enciende Basalt si hay una misión en curso, si el puerto 8088 está ocupado o si LM Studio tiene un modelo
+cargado, y **Apagar Basalt** solo apaga el que ella encendió. Con 8 GB de VRAM no cargues un modelo en los dos a la
+vez. Probado únicamente en una RTX 4060 de 8 GB con 32 GB de RAM.
 
 ### Generar el instalador (.exe)
 
@@ -130,9 +182,11 @@ Desinstalar no borra tu perfil ni tus proyectos (tampoco el `.venv` del motor: b
 | «Port 1420 is already in use» | `start.bat` ya cierra el servidor viejo de Aura; si es otro programa, te dice cuál cerrar |
 | «Aura ya está abierta» al compilar | cierra la ventana de Aura y vuelve a ejecutar `start.bat` |
 | «falta instalarlo (su entorno de Python)» | Configuración → Motor → Instalar motor, o `setup.ps1` |
-| «No responde Bionic (:1235) ni LM Studio (:1234)» | abre Bionic y activa su servidor local |
+| «Sin cerebro ✗» o «No responde Bionic (:1235) ni LM Studio (:1234)» | abre Bionic o LM Studio y activa su servidor local, o enciende Basalt en Configuración → Cerebro |
+| Basalt no enciende | pulsa **Ver por qué**; revisa Python 3.12, Visual C++ Redistributable, cuBLAS 13 y las dos rutas guardadas en Configuración → Cerebro |
+| Moviste la carpeta de Basalt o el modelo | elige las rutas nuevas y pulsa **Guardar**; en la carpeta de Basalt, `py -3.12 -m venv .venv` rehace las rutas del entorno |
 | El modelo no aparece en la barra superior | reinicia Bionic tras la descarga y ejecuta `motor\cargar_modelo.bat` |
-| «Docker está instalado pero NO en marcha» | abre Docker Desktop y pide al agente que vuelva a verificar |
+| «Docker está instalado pero NO en marcha» | permite que el agente abra Docker Desktop cuando lo pida, o ábrelo tú y pide que vuelva a verificar |
 | El agente pide permiso para `ssh`, `scp`, `docker push`, `kubectl`… | es lo que sale de tu equipo: permítelo solo si es el servidor que le indicaste |
 | El agente pide permiso para `solana transfer`, `forge script --broadcast`, `anchor deploy`… | es una transacción en blockchain: si la ventana dice RED PRINCIPAL mueve fondos reales; para probar, pide que use un nodo local (anvil, solana-test-validator) |
 | «El resolvedor SAT es un motor complementario y no está activado» | Configuración → Motor → Motores complementarios → Activar |
@@ -150,8 +204,8 @@ la ventana pinta en ~0,1 s con un paquete inicial de 358 KB.
 
 ## La interfaz
 
-- **Barra superior**: carpeta del proyecto (con recientes), paleta `Ctrl+K` (archivos y comandos), modelo de
-  Bionic con su contexto, uso de VRAM y configuración.
+- **Barra superior**: carpeta del proyecto (con recientes), paleta `Ctrl+K` (archivos y comandos), modelo
+  con su contexto, uso de VRAM y configuración.
 - **Lateral**: explorador con marcas **M/A** de lo que cambió o creó el agente en la misión, búsqueda en el
   proyecto, git (rama, cambios, commits), puntos de restauración del agente y sus reglas y lecciones.
 - **Editor**: pestañas Monaco; si el agente cambió el archivo, un aviso con `+N −M` líneas, **Ver cambios**
@@ -162,7 +216,7 @@ la ventana pinta en ~0,1 s con un paquete inicial de 358 KB.
   `http://localhost:PUERTO`.
 - **Agente**: estado, paso y tiempo, contexto usado, plan con su avance, una tarjeta por paso (con la salida
   y la captura de `ver_pantalla`), confirmación de comandos en línea, misión pendiente, acciones rápidas
-  (Verificar, Revisar código, Continuar, Nueva conversación) y `@archivo` en el mensaje. Con **Revisar el plan**
+  (Verificar, Revisar código, Continuar, Nueva conversación, Anteriores) y `@archivo` en el mensaje. Con **Revisar el plan**
   marcado, el agente enseña el plan y espera tu aprobación (o tus cambios) antes de tocar nada; al terminar, la
   tarjeta **Resultado** resume la verificación, la revisión, la última captura y los archivos cambiados.
 
@@ -173,7 +227,8 @@ Cada mensaje del chat lo ejecuta Agente Local (`src-tauri/src/agent.rs`). Aura l
 
 - Cada evento llega a la interfaz tal cual (`agent-event`): `paso` → tarjeta y plan; `archivos` → el editor
   recarga las pestañas abiertas; `confirmar` → ventana para permitir o bloquear comandos destructivos y lo que
-  sale del equipo (ssh, scp, docker push, kubectl, nube, transacciones en blockchain fuera de un nodo local), con
+  sale del equipo (ssh, scp, docker push, kubectl, nube, transacciones en blockchain fuera de un nodo local), además
+  de `git reset` hacia otra confirmación y abrir Docker Desktop, con
   el motivo que da el motor; `pregunta` → tarjeta
   «El agente pregunta» con sus opciones y una respuesta libre.
 - Las acciones rápidas usan órdenes del protocolo en la misma sesión (`agent_order`): verificar, revisar,
@@ -201,8 +256,11 @@ Cada mensaje del chat lo ejecuta Agente Local (`src-tauri/src/agent.rs`). Aura l
   el trabajo en partes de hasta 15 archivos, hace cada una con el contexto limpio, la verifica y la guarda en un commit
   local. `mapa` le da la estructura del repositorio sin leerlo entero y `verificar` comprueba que no falten
   traducciones. Detalle en [`motor/LEEME.md`](motor/LEEME.md#sistemas-grandes-y-cambios-transversales-modo-grande).
-- La conversación se conserva mientras no cambies de carpeta ni de modelo. Cancelar detiene el agente y todo
-  lo que lanzó.
+- **Puedes escribirle mientras trabaja** para corregirlo: lo lee antes de su siguiente paso y no da la tarea por
+  terminada con un mensaje sin leer.
+- **Varias conversaciones por proyecto:** «Nueva conversación» guarda la actual y **Anteriores** la reabre (el agente
+  recibe un resumen corto con tu primer mensaje). Se guardan en los datos de la aplicación: si mueves la carpeta del
+  proyecto, la lista no aparece. Cancelar detiene el agente y todo lo que lanzó.
 - Si una misión queda a medias (plan con pasos sin marcar en `.agente/plan.md`), al abrir la app aparece
   **Reanudar**; descartarla aparta ese plan.
 - El perfil del usuario (nombre, país, idioma) se envía al agente en el primer mensaje de cada sesión.
@@ -270,6 +328,7 @@ si la misión acaba en `FINISH`.
   inferior, agente, diálogos) y `lib/` (comandos de Tauri tipados, estado del agente, Monaco y utilidades).
 - `src-tauri/src/lib.rs`: inicialización de Tauri y comandos.
 - `src-tauri/src/agent.rs`: motor (proceso de Agente Local, eventos, modelos, misiones pendientes).
+- `src-tauri/src/brain.rs`: pestaña Cerebro (datos del equipo, estado y arranque de Basalt).
 - `src-tauri/src/workspace.rs`: árbol de archivos, editor e historial del chat.
 - `src-tauri/src/ide.rs`: CPU/RAM/VRAM, git, puntos de restauración, capturas, búsqueda, terminal y la copia
   del proyecto al empezar cada misión (base de "Ver cambios").

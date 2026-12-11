@@ -209,7 +209,7 @@ Con el mmproj el MoE sigue en 64K de contexto: 7183 MiB, expertos de 33/40 capas
      captura. `ver_pantalla` sin ruta enseña esa ventana, no el frontend en un navegador (allí `invoke` no existe).
    - **Docker**: revisa el Dockerfile (versión fija de la imagen, `COPY` de archivos que no existen, credenciales en
      `ENV`/`ARG`, usuario sin privilegios, `.dockerignore`), valida `compose.yaml` y, con Docker en marcha, construye
-     la imagen. Con Docker apagado lo dice para que el agente se lo pida al usuario.
+     la imagen. Con Docker Desktop cerrado pide permiso para abrirlo; si no puede, lo dice.
    - **YAML**: tabuladores (no válidos en YAML) en manifiestos y workflows.
    - **Idiomas** (solo si el proyecto tiene archivos de idioma: JSON plano, anidado o por espacio de nombres, `.arb`,
      `.po`, YAML, `strings.xml` de Android, `.resx` o un `i18n.js`/`textos.py` con un objeto por idioma): claves que
@@ -341,7 +341,9 @@ lo mide la primera vez (2 cargas de prueba) y lo recuerda en `.cache_modelos.jso
 Si hay un servidor Basalt escuchando en `127.0.0.1:8088` (otro puerto: pon su dirección en `servidor`), Aura lo usa
 sin puente: su modelo sale en el selector y, en `auto`, se usa cuando Bionic y LM Studio no tienen ninguno cargado.
 
-- Aura no lo instala ni lo arranca, y no le carga ni descarga modelos: Basalt carga el suyo con el primer pedido.
+- Aura no lo instala ni descarga modelos. Desde la 4.13.47 la aplicación puede encenderlo y apagarlo
+  (**Configuración → Cerebro**); el motor por sí solo no lo hace. Basalt carga su modelo con el primer pedido.
+  Instalación paso a paso: [README](../README.md#el-cerebro-lm-studio-bionic-o-basalt).
 - El contexto es el `max-context` de su configuración (el agente necesita al menos `carga.contexto_min`).
 - Para ver imágenes, el modelo necesita `"vision": "dynamic"` en esa configuración.
 - Con 8 GB de VRAM no tengas a la vez un modelo cargado en Bionic y otro en Basalt.
