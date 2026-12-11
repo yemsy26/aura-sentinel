@@ -5,6 +5,18 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.46] — 2026-12-11 (Basalt opcional, Docker con permiso y merges seguros)
+
+- **Basalt como servidor opcional:** si hay uno escuchando en `127.0.0.1:8088`, su modelo sale en el selector. Aura no lo instala ni lo arranca.
+- **Docker cerrado:** si una tarea lo necesita, el agente pide permiso y lo abre.
+- **`git merge -X ours/theirs` y `-s ours` se rechazan** antes de ejecutarse, porque descartan un lado sin revisarlo; a la tercera vez se ejecutan con aviso.
+- **«ok, sigue», «reanuda» y «termina lo que falta»** continúan la tarea en vez de empezar una nueva.
+- **`instalar.bat` ya no toca el MCP** de Bionic ni de LM Studio; para registrarlo: `instalar.bat --mcp`.
+- **Motor SAT:** cuando un problema no tiene solución, dice qué restricciones chocan entre sí.
+- **No probado:** desde la aplicación instalada; Basalt, solo con una misión corta y el banco de 12 a través de un puente temporal; el rechazo de merges, sin modelo real.
+
+---
+
 ## [4.13.45] — 2026-12-10 (fusiones de JSON, ventas lentas y lectura de páginas)
 
 - **Conflictos de git en archivos JSON:** al fusionar, cada cambio tiene que quedar en su clave; que la línea esté dentro de otro bloque ya no cuenta.
