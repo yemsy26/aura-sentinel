@@ -316,9 +316,25 @@ pub async fn save_agent_settings(app: AppHandle, carpeta: String) -> Result<Valu
 
 // ── Modelos ─────────────────────────────────────────────────────────────────
 
-/// Modelos LLM de Bionic o LM Studio; los cargados primero.
+/// Servidor Basalt, opcional: no tiene /api/v1/models y sus modelos cargan solos con el primer pedido.
+const BASALT: &str = "http://127.0.0.1:8088";
+
+/// Los modelos de Basalt, con la forma de los de Bionic. Vacío si no está o lo que escucha no es Basalt.
+fn basalt_rows(body: &Value) -> Vec<Value> {
+    body["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["owned_by"] == "basalt")
+        .filter(|row| !matches!(row["status"]["value"].as_str(), Some("failed" | "starting")))
+        .map(|row| json!({"type": "llm", "key": row["id"], "loaded_instances": [{}]}))
+        .collect()
+}
+
+/// Modelos LLM de Bionic o LM Studio y de Basalt; los cargados primero.
 pub async fn list_models() -> Result<Vec<String>, String> {
     let client = reqwest::Client::builder().timeout(Duration::from_secs(4)).build().map_err(|e| e.to_string())?;
+    let mut found: Option<Vec<Value>> = None;
     for base in SERVERS {
         let Ok(response) = client.get(format!("{base}/api/v1/models")).send().await else {
             continue;
@@ -326,9 +342,21 @@ pub async fn list_models() -> Result<Vec<String>, String> {
         let Ok(body) = response.json::<Value>().await else {
             continue;
         };
-        return Ok(model_keys(&body));
+        found = Some(body["models"].as_array().cloned().unwrap_or_default());
+        break;
     }
-    Err("No responde Bionic (:1235) ni LM Studio (:1234). Abre Bionic para usar Agente Local.".into())
+    if let Ok(response) = client.get(format!("{BASALT}/v1/models")).timeout(Duration::from_millis(700)).send().await {
+        if let Ok(body) = response.json::<Value>().await {
+            let rows = basalt_rows(&body);
+            if !rows.is_empty() {
+                found.get_or_insert_default().extend(rows);
+            }
+        }
+    }
+    match found {
+        Some(models) => Ok(model_keys(&json!({ "models": models }))),
+        None => Err("No responde Bionic (:1235) ni LM Studio (:1234). Abre Bionic para usar Agente Local.".into()),
+    }
 }
 
 #[tauri::command]
@@ -977,6 +1005,16 @@ mod tests {
             {"type": "llm", "key": "otro", "loaded_instances": [{"id": "otro"}]}
         ]});
         assert_eq!(model_keys(&body), vec!["otro", RECOMMENDED_MODEL, "recursivesi/flint"]);
+    }
+
+    #[test]
+    fn basalt_models_are_listed_as_loaded_and_others_ignored() {
+        let body = json!({"data": [
+            {"id": "qwen4", "owned_by": "basalt", "status": {"value": "unloaded"}},
+            {"id": "roto", "owned_by": "basalt", "status": {"value": "failed"}},
+            {"id": "ajeno", "owned_by": "llamacpp"}
+        ]});
+        assert_eq!(model_keys(&json!({"models": basalt_rows(&body)})), vec!["qwen4"]);
     }
 
     #[test]

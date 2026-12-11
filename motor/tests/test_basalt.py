@@ -1,0 +1,99 @@
+"""Basalt como servidor opcional: no tiene /api/v1/models; se reconoce por su /v1/models."""
+import json
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from agente import llm, modelo  # noqa: E402
+
+
+def fila(alias="qwen4-35b-a3b-nvfp4", estado="unloaded", dueno="basalt", ctx=65536, esfuerzos=("high", "low", "none")):
+    return {"id": alias, "object": "model", "owned_by": dueno, "status": {"value": estado},
+            "architecture": {"input_modalities": ["text", "image"]},
+            "reasoning": {"supported_efforts": list(esfuerzos)}, "context_length": ctx}
+
+
+class Servidor(unittest.TestCase):
+    def servir(self, rutas: dict) -> str:
+        class Manejador(BaseHTTPRequestHandler):
+            def do_GET(self):
+                cuerpo = rutas.get(self.path)
+                self.send_response(404 if cuerpo is None else 200)
+                self.end_headers()
+                self.wfile.write(json.dumps(cuerpo or {"error": "not found"}).encode())
+
+            def log_message(self, *_):
+                pass
+
+        s = ThreadingHTTPServer(("127.0.0.1", 0), Manejador)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        return f"http://127.0.0.1:{s.server_port}"
+
+    def basalt(self, *filas) -> str:
+        return self.servir({"/v1/models": {"data": list(filas), "models": list(filas)}})
+
+    def lmstudio(self, cargado=False) -> str:
+        instancias = [{"id": "q", "config": {"context_length": 20000}}] if cargado else []
+        return self.servir({"/api/v1/models": {"models": [{"type": "llm", "key": "q", "loaded_instances": instancias}]}})
+
+
+class Deteccion(Servidor):
+    def test_ficha(self):
+        m = llm.listar_modelos(self.basalt(fila()))[0]
+        self.assertEqual((m["type"], m["key"], m["format"]), ("llm", "qwen4-35b-a3b-nvfp4", "basalt"))
+        self.assertTrue(m["capabilities"]["vision"])
+        self.assertTrue(m["capabilities"]["trained_for_tool_use"])
+        self.assertEqual(llm.opciones_razonar(m), ["off", "high", "low", "on"])
+
+    def test_sin_cargar_tambien_vale(self):  # Basalt carga el modelo con el primer pedido
+        base = self.basalt(fila())
+        self.assertEqual(llm.detectar({"servidor": base, "modelo": "auto"}), (base, "qwen4-35b-a3b-nvfp4", 65536))
+
+    def test_fallido_no_vale_y_cargado_va_primero(self):
+        base = self.basalt(fila("a", "failed"), fila("b"), fila("c", "loaded"))
+        self.assertEqual(llm.detectar({"servidor": base, "modelo": "auto"})[1], "c")
+        self.assertIsNone(llm.detectar({"servidor": base, "modelo": "a"})[1])
+
+    def test_otro_servidor_con_v1_models_no_es_basalt(self):
+        base = self.basalt(fila(dueno="llamacpp"))
+        with self.assertRaises(llm.ErrorLLM):
+            llm.listar_modelos(base)
+
+    def test_lmstudio_primero(self):
+        lm, ba = self.lmstudio(cargado=True), self.basalt(fila())
+        with mock.patch.object(llm, "SERVIDORES", [lm, ba]):
+            self.assertEqual(llm.detectar({"servidor": "auto", "modelo": "auto"})[:2], (lm, "q"))
+
+    def test_otro_programa_en_el_puerto_de_basalt_no_cuenta(self):
+        for rutas in ({"/api/v1/models": {}}, {"/v1/models": ["x"]}):
+            otro = self.servir(rutas)
+            with mock.patch.object(llm, "BASALT", otro), mock.patch.object(llm, "SERVIDORES", [otro]):
+                with self.assertRaisesRegex(llm.ErrorLLM, "No responde"):
+                    llm.detectar({"servidor": "auto", "modelo": "auto"})
+
+    def test_para_cargar_no_cuenta_basalt(self):
+        lm, ba = self.lmstudio(), self.basalt(fila())
+        with mock.patch.object(llm, "SERVIDORES", [lm, ba]):
+            self.assertEqual(llm.detectar({"servidor": "auto", "modelo": "auto"})[0], ba)
+            self.assertEqual(llm.detectar({"servidor": "auto", "modelo": "auto"}, carga=True), (lm, None, 0))
+        with self.assertRaisesRegex(llm.ErrorLLM, "Basalt"):
+            llm.detectar({"servidor": ba, "modelo": "auto"}, carga=True)
+
+    def test_poco_contexto_solo_avisa(self):
+        base, avisos = self.basalt(fila(ctx=4096)), []
+        cfg = {"servidor": base, "modelo": "auto", "carga": {"contexto_min": 16384}}
+        with mock.patch.object(modelo, "ajustar") as ajustar:
+            modelo.preparar(cfg, avisos.append)
+        ajustar.assert_not_called()
+        self.assertIn("4096", avisos[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

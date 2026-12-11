@@ -1,4 +1,4 @@
-"""Cliente mínimo (solo stdlib) para la API de chat de LM Studio / Bionic (`/v1/chat/completions`)."""
+"""Cliente mínimo (solo stdlib) para la API de chat de LM Studio / Bionic / Basalt (`/v1/chat/completions`)."""
 import json
 import sys
 import time
@@ -7,7 +7,9 @@ import urllib.request
 
 from . import perfiles
 
-SERVIDORES = ["http://127.0.0.1:1235", "http://127.0.0.1:1234"]  # Bionic, LM Studio
+# Bionic, LM Studio y, opcional, Basalt (Aura ni lo arranca ni le carga modelos)
+BASALT = "http://127.0.0.1:8088"
+SERVIDORES = ["http://127.0.0.1:1235", "http://127.0.0.1:1234", BASALT]
 
 
 class ErrorLLM(Exception):
@@ -30,8 +32,31 @@ def http_json(url: str, cuerpo: dict | None = None, timeout: float = 10, metodo:
 USAN_HERRAMIENTAS = {"qwen/qwen4-35b-a3b"}
 
 
+def modelos_basalt(base: str) -> list[dict]:
+    """Los de un servidor Basalt, con la forma de las fichas de LM Studio; [] si no es Basalt. El que aún no está en
+    memoria cuenta como cargado: Basalt lo carga con el primer pedido."""
+    filas = http_json(f"{base}/v1/models", timeout=4).get("data") or []
+    modelos = []
+    for f in sorted((f for f in filas if f.get("owned_by") == "basalt"),
+                    key=lambda f: (f.get("status") or {}).get("value") != "loaded"):
+        ctx = int(f.get("context_length") or 0)
+        usable = (f.get("status") or {}).get("value") not in ("failed", "starting")
+        caps = {"vision": "image" in ((f.get("architecture") or {}).get("input_modalities") or []),
+                "trained_for_tool_use": True}
+        if esfuerzos := (f.get("reasoning") or {}).get("supported_efforts"):
+            caps["reasoning"] = {"allowed_options": ["off", *(e for e in esfuerzos if e != "none"), "on"]}
+        modelos.append({"type": "llm", "key": f["id"], "display_name": f["id"], "format": "basalt",
+                        "max_context_length": ctx, "capabilities": caps,
+                        "loaded_instances": [{"id": f["id"], "config": {"context_length": ctx}}] if usable else []})
+    return modelos
+
+
 def listar_modelos(base: str) -> list[dict]:
-    modelos = http_json(f"{base}/api/v1/models", timeout=4).get("models", [])
+    try:
+        modelos = http_json(f"{base}/api/v1/models", timeout=4).get("models", [])
+    except ErrorLLM as e:
+        if not str(e).startswith("HTTP 404") or not (modelos := modelos_basalt(base)):
+            raise
     for m in modelos:
         if m.get("key") in USAN_HERRAMIENTAS:
             m["capabilities"] = {**(m.get("capabilities") or {}), "trained_for_tool_use": True}
@@ -54,14 +79,20 @@ def opciones_razonar(info: dict) -> list[str] | None:
     return list(razon.get("allowed_options") or []) if isinstance(razon, dict) else None
 
 
-def detectar(cfg: dict) -> tuple[str, str | None, int]:
-    """Devuelve (url_servidor, modelo_cargado, contexto). modelo=None si no hay LLM cargado."""
+def detectar(cfg: dict, carga: bool = False) -> tuple[str, str | None, int]:
+    """Devuelve (url_servidor, modelo_cargado, contexto). modelo=None si no hay LLM cargado.
+    carga=True: solo servidores a los que se les puede cargar y descargar modelos (Basalt no)."""
     bases = SERVIDORES if cfg["servidor"] == "auto" else [cfg["servidor"].rstrip("/")]
-    vivos = []
+    vivos, basalt = [], False
     for base in bases:
         try:
             modelos = listar_modelos(base)
-        except ErrorLLM:
+        except (ErrorLLM, ValueError, AttributeError):  # lo último: otro programa en el puerto, sin respuesta de modelos
+            continue
+        if base == BASALT and cfg["servidor"] == "auto" and not any(m.get("format") == "basalt" for m in modelos):
+            continue
+        if carga and any(m.get("format") == "basalt" for m in modelos):
+            basalt = True
             continue
         vivos.append(base)
         for m in modelos:
@@ -71,6 +102,9 @@ def detectar(cfg: dict) -> tuple[str, str | None, int]:
                 continue
             inst = m["loaded_instances"][0]
             return base, inst["id"], int(inst.get("config", {}).get("context_length") or 8192)
+    if not vivos and basalt:
+        raise ErrorLLM("Basalt carga su modelo solo, con el primer pedido: no se le carga ni descarga desde Aura. "
+                       "Para otros modelos abre Bionic o LM Studio.")
     if not vivos:
         raise ErrorLLM("No responde ningún servidor (Bionic :1235 / LM Studio :1234). Abre Bionic o LM Studio.")
     return vivos[0], None, 0

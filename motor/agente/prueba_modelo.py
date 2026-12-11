@@ -36,7 +36,9 @@ def ram_libre_mib() -> int | None:
 def cabida(info: dict, vram: tuple[int, int] | None, ram: int | None, cargado: bool) -> tuple[str, str]:
     """('gpu' | 'mixto' | 'no' | '?', explicación) según el tamaño del modelo y la memoria del equipo."""
     tam = int(info.get("size_bytes") or 0) // 2**20
-    if not tam or not vram:
+    if not tam:
+        return "?", "el servidor no dice el tamaño del modelo: no sé si cabe"
+    if not vram:
         return "?", "no pude medir la VRAM (sin GPU NVIDIA): no sé si cabe"
     total = vram[1]
     if tam <= total * 0.85:
@@ -58,7 +60,7 @@ def _args(c: dict) -> dict:
 
 def probar(cfg: dict, clave: str, avisar=print) -> dict:
     t0 = time.time()
-    base = detectar(dict(cfg, modelo="auto"))[0]
+    base = detectar(dict(cfg, modelo=clave))[0]  # el servidor que lo tiene cargado, o el primero que responde
     info = next((m for m in listar_modelos(base) if m.get("key") == clave and m.get("type") == "llm"), None)
     if not info:
         return {"modelo": clave, "veredicto": "no apto", "motivos": [f"{clave} no está descargado en Bionic/LM Studio."],

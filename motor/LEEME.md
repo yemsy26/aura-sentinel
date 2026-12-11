@@ -327,7 +327,19 @@ El proceso conserva la conversación entre tareas, como la consola. Todo lo que 
 
 ## Configuración (`agente.json`)
 
-`servidor`/`modelo` en `auto` usan Bionic (:1235) o LM Studio (:1234) y el LLM cargado. `muestreo` usa los valores
+`servidor`/`modelo` en `auto` usan Bionic (:1235) o LM Studio (:1234) y el LLM cargado.
+Opcional: [Basalt](#basalt-como-servidor-opcional) (:8088). `muestreo` usa los valores
 de Qwen para código (temperature 0.6, top_k 20) con `repeat_penalty` 1.05 contra bucles. `carga.margen_vram_mib`
 es la VRAM que se deja libre para Windows y otras apps. Si cambias de modelo, `cargar_modelo.bat --modelo CLAVE`
 lo mide la primera vez (2 cargas de prueba) y lo recuerda en `.cache_modelos.json` (`--remedir` para repetir).
+
+## Basalt como servidor opcional
+
+Si hay un servidor Basalt escuchando en `127.0.0.1:8088` (otro puerto: pon su dirección en `servidor`), Aura lo usa
+sin puente: su modelo sale en el selector y, en `auto`, se usa cuando Bionic y LM Studio no tienen ninguno cargado.
+
+- Aura no lo instala ni lo arranca, y no le carga ni descarga modelos: Basalt carga el suyo con el primer pedido.
+- El contexto es el `max-context` de su configuración (el agente necesita al menos `carga.contexto_min`).
+- Para ver imágenes, el modelo necesita `"vision": "dynamic"` en esa configuración.
+- Con 8 GB de VRAM no tengas a la vez un modelo cargado en Bionic y otro en Basalt.
+- `cargar_modelo.bat` y los perfiles por arquitectura son solo de Bionic / LM Studio.

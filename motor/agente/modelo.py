@@ -210,7 +210,7 @@ def argumento_llama(nombre: str) -> str | None:
 
 def vision(cfg: dict, pedido: str | None, activar: bool) -> int:
     """El mmproj (visión) se carga en VRAM aunque no envíes imágenes. Apartarlo libera ~0,5-1 GB."""
-    base, _, _ = detectar(dict(cfg, modelo="auto"))
+    base, _, _ = detectar(dict(cfg, modelo="auto"), carga=True)
     modelo = elegir(base, cfg, pedido)
     carpeta = carpeta_modelo(modelo)
     if carpeta is None:
@@ -303,7 +303,7 @@ def en_el_techo(total: int) -> bool:
 
 
 def ajustar(cfg: dict, pedido: str | None, contexto: int | None) -> int:
-    base, _, _ = detectar(dict(cfg, modelo="auto"))
+    base, _, _ = detectar(dict(cfg, modelo="auto"), carga=True)
     modelo = elegir(base, cfg, pedido)
     clave, maximo = modelo["key"], int(modelo.get("max_context_length") or 32768)
     c = cfg["carga"]
@@ -421,6 +421,10 @@ def preparar(cfg: dict, avisar=print, detectar=detectar) -> None:
     if not info:  # sin su ficha no se sabe qué recargar: solo se avisa
         avisar(f"{cargado} trabaja con {contexto} tokens de contexto y el agente necesita al menos {minimo}.")
         return
+    if info.get("format") == "basalt":
+        avisar(f"{clave} sirve {contexto} tokens de contexto y el agente necesita al menos {minimo}: "
+               "sube «max-context» en la configuración de Basalt y reinícialo.")
+        return
     if maximo and maximo < minimo:
         avisar(f"{clave} admite como mucho {maximo} tokens de contexto y el agente necesita {minimo} (sus instrucciones "
                "y herramientas ocupan ~5.000 antes de empezar): funcionará mal. Usa otro modelo.")
@@ -458,7 +462,7 @@ def main() -> int:
         if a.accion == "vision":
             return vision(cfg, a.modelo, a.valor != "off")
         if a.accion == "descargar":
-            base, _, _ = detectar(cfg)
+            base, _, _ = detectar(cfg, carga=True)
             for inst in cargados(base):
                 descargar(base, inst)
                 print(f"Descargado {inst}")
