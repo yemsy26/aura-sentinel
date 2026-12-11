@@ -28,7 +28,7 @@ export interface Hardware {
 export interface BrainStatus {
   usa: 'lm' | 'basalt';
   lm: string | null; basalt: 'off' | 'starting' | 'ready'; percent: number | null; mine: boolean;
-  error: string | null; carpeta: string; modelo: string;
+  error: string | null; carpeta: string; modelo: string; basaltModel?: string | null;
 }
 export interface AgentSettings { carpeta: string; instalado: boolean; motor: boolean; dependencias?: boolean }
 export interface Addon {

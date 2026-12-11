@@ -95,5 +95,33 @@ class Deteccion(Servidor):
         self.assertIn("4096", avisos[0])
 
 
+class NoCargarEncima(Servidor):
+    CFG = {"servidor": "auto", "modelo": "q", "carga": {"contexto_min": 16384}}
+
+    def preparar(self, ba: str, cargado=False):
+        lm, avisos = self.lmstudio(cargado), []
+        with mock.patch.object(llm, "BASALT", ba), mock.patch.object(llm, "SERVIDORES", [lm, ba]), \
+                mock.patch.object(modelo, "ajustar") as ajustar:
+            modelo.preparar(dict(self.CFG), avisos.append)
+        return ajustar, avisos
+
+    def test_con_basalt_encendido_no_carga_otro(self):
+        for estado in ("unloaded", "loaded", "starting"):
+            with self.subTest(estado), self.assertRaisesRegex(llm.ErrorLLM, "Elige qwen4-35b-a3b-nvfp4"):
+                self.preparar(self.basalt(fila(estado=estado)))
+
+    def test_cargar_a_mano_tampoco(self):
+        with mock.patch.object(llm, "BASALT", self.basalt(fila())), mock.patch.object(modelo, "detectar") as detectar:
+            with self.assertRaisesRegex(llm.ErrorLLM, "no cargo otro modelo encima"):
+                modelo.ajustar(dict(self.CFG), None, None)
+        detectar.assert_not_called()
+
+    def test_ya_cargado_o_basalt_fallido_siguen_igual(self):
+        ajustar, _ = self.preparar(self.basalt(fila()), cargado=True)
+        ajustar.assert_not_called()
+        ajustar, _ = self.preparar(self.basalt(fila(estado="failed")))
+        ajustar.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

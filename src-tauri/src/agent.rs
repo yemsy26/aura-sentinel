@@ -320,7 +320,7 @@ pub async fn save_agent_settings(app: AppHandle, carpeta: String) -> Result<Valu
 pub(crate) const BASALT: &str = "http://127.0.0.1:8088";
 
 /// Los modelos de Basalt, con la forma de los de Bionic. Vacío si no está o lo que escucha no es Basalt.
-fn basalt_rows(body: &Value) -> Vec<Value> {
+pub(crate) fn basalt_rows(body: &Value) -> Vec<Value> {
     body["data"]
         .as_array()
         .into_iter()

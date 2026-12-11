@@ -321,6 +321,21 @@ describe('Aura Sentinel', () => {
     expect(called('save_chat_message')[0]).toMatchObject({ message: { text: 'añade precios' } });
   });
 
+  it('al quedar listo Basalt elige su modelo y respeta el que elijas después', async () => {
+    const antes = responses.get_models;
+    responses.get_models = () => ['qwen3.6-35b-a3b', 'qwen4-nvfp4'];
+    localStorage.setItem('aura_model', 'qwen3.6-35b-a3b');
+    cerebro = { ...sinCerebro, basalt: 'ready', basaltModel: 'qwen4-nvfp4' };
+    try {
+      render(<App />);
+      await screen.findByText('index.html');
+      const select = screen.getByLabelText('Modelo activo').parentElement!.querySelector('select') as HTMLSelectElement;
+      await waitFor(() => expect(select.value).toBe('qwen4-nvfp4'));
+      fireEvent.change(select, { target: { value: 'qwen3.6-35b-a3b' } });
+      expect(select.value).toBe('qwen3.6-35b-a3b');
+    } finally { responses.get_models = antes; }
+  });
+
   it('probar modelo dice si el elegido sirve y por qué', async () => {
     render(<App />);
     await screen.findByText('index.html');

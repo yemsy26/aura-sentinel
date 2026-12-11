@@ -130,6 +130,9 @@ export default function App() {
     const timer = setInterval(() => void refreshBrain(), 2000);
     return () => clearInterval(timer);
   }, [brain?.basalt, refreshBrain]);
+  // Basalt ocupa la GPU: al quedar listo, el selector pasa a su modelo; lo que elijas después se respeta.
+  const basaltModel = brain?.basaltModel;
+  useEffect(() => { if (basaltModel) setModel(basaltModel); }, [basaltModel]);
   const noBrain = !!brain && !brain.lm && brain.basalt === 'off';
   useEffect(() => { if (!noBrain) setBrainDismissed(false); }, [noBrain]);
 

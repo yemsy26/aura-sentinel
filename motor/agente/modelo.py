@@ -19,8 +19,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import config
-from .llm import ErrorLLM, detectar, http_json, info_modelo, listar_modelos
+from . import config, llm
+from .llm import ErrorLLM, detectar, http_json, info_modelo, listar_modelos, modelos_basalt
 
 CACHE = config.RAIZ_INSTALACION / ".cache_modelos.json"
 MODELOS = Path.home() / ".lmstudio" / "models"
@@ -302,7 +302,19 @@ def en_el_techo(total: int) -> bool:
     return total - vram_estable()[0] < RESERVA_WDDM + 40
 
 
+def sin_basalt() -> None:
+    """Con Basalt encendido no se carga nada en Bionic/LM Studio: los dos modelos no caben en la GPU."""
+    try:
+        modelos = modelos_basalt(llm.BASALT)
+    except (ErrorLLM, ValueError, AttributeError, KeyError, TypeError):  # apagado, u otro programa en el puerto
+        return
+    if clave := next((m["key"] for m in modelos if m["estado"] != "failed"), None):
+        raise ErrorLLM(f"Basalt está encendido con {clave} y ocupa la GPU: no cargo otro modelo encima. "
+                       f"Elige {clave} en el selector de modelo, o apaga Basalt para usar Bionic o LM Studio.")
+
+
 def ajustar(cfg: dict, pedido: str | None, contexto: int | None) -> int:
+    sin_basalt()
     base, _, _ = detectar(dict(cfg, modelo="auto"), carga=True)
     modelo = elegir(base, cfg, pedido)
     clave, maximo = modelo["key"], int(modelo.get("max_context_length") or 32768)
@@ -411,6 +423,7 @@ def preparar(cfg: dict, avisar=print, detectar=detectar) -> None:
     base, cargado, contexto = detectar(cfg)
     minimo = int(cfg["carga"]["contexto_min"])
     if not cargado:
+        sin_basalt()
         avisar("No hay modelo cargado: lo cargo con el ajuste de VRAM (puede tardar un minuto) ...")
         ajustar(cfg, None, None)
         return
@@ -429,6 +442,7 @@ def preparar(cfg: dict, avisar=print, detectar=detectar) -> None:
         avisar(f"{clave} admite como mucho {maximo} tokens de contexto y el agente necesita {minimo} (sus instrucciones "
                "y herramientas ocupan ~5.000 antes de empezar): funcionará mal. Usa otro modelo.")
         return
+    sin_basalt()
     avisar(f"{clave} está cargado con {contexto} tokens de contexto y el agente necesita al menos {minimo}: lo recargo "
            "con el mayor que quepa en la VRAM (puede tardar un minuto) ...")
     ajustar(dict(cfg, modelo=clave), clave, None)

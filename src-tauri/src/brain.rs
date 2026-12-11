@@ -1,7 +1,7 @@
 //! Los «cerebros»: qué servidor de modelos responde y el encendido de Basalt, que no tiene aplicación propia.
 //! Aura solo apaga el Basalt que ella encendió: va en un trabajo de Windows que se cierra con la app.
 
-use crate::agent::{MissionLock, BASALT, SERVERS};
+use crate::agent::{basalt_rows, MissionLock, BASALT, SERVERS};
 use crate::ide::output;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -96,6 +96,13 @@ fn health_state(body: &Value) -> Option<&'static str> {
 pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
     let client = client()?;
     let (lm, health) = tokio::join!(lm_server(&client), get_json(&client, format!("{BASALT}/health")));
+    // El nombre con el que Basalt sirve su modelo: la interfaz lo elige al quedar listo.
+    let seen = health.as_ref().and_then(health_state);
+    let served = match seen {
+        Some("ready") => get_json(&client, format!("{BASALT}/v1/models")).await,
+        _ => None,
+    };
+    let served = served.and_then(|body| basalt_rows(&body).first().map(|row| row["key"].clone()));
     let mut slot = SLOT.lock().await;
     if let Some(Ok(Some(status))) = slot.running.as_mut().map(|r| r.child.try_wait()) {
         let tail = config_dir(&app).map(|dir| log_tail(&dir.join("basalt").join("servidor.log"))).unwrap_or_default();
@@ -103,13 +110,13 @@ pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
         slot.running = None;
     }
     let mine = slot.running.is_some();
-    let seen = health.as_ref().and_then(health_state);
     let (carpeta, modelo, usa) = saved(&app);
     Ok(json!({
         "lm": lm.map(|(name, _)| name),
         "basalt": seen.unwrap_or(if mine { "starting" } else { "off" }),
         "percent": health.as_ref().and_then(|h| h["percent"].as_f64()),
         "mine": mine,
+        "basaltModel": served,
         "error": slot.failure,
         "carpeta": carpeta,
         "modelo": modelo,

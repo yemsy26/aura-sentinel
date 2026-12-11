@@ -46,6 +46,7 @@ def modelos_basalt(base: str) -> list[dict]:
         if esfuerzos := (f.get("reasoning") or {}).get("supported_efforts"):
             caps["reasoning"] = {"allowed_options": ["off", *(e for e in esfuerzos if e != "none"), "on"]}
         modelos.append({"type": "llm", "key": f["id"], "display_name": f["id"], "format": "basalt",
+                        "estado": (f.get("status") or {}).get("value"),
                         "max_context_length": ctx, "capabilities": caps,
                         "loaded_instances": [{"id": f["id"], "config": {"context_length": ctx}}] if usable else []})
     return modelos
