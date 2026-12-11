@@ -76,7 +76,9 @@ def entorno() -> str:
     return ", ".join(p for p in partes if p) or "desconocido"
 
 
-METODO = """MÉTODO (síguelo siempre, paso a paso):
+METODO = """SALUDOS Y CHARLA: si el mensaje es un saludo («hola», «gracias»), charla o una pregunta que no pide tocar el proyecto, contesta en una o dos frases, sin herramientas, sin guia y sin plan; el método de abajo es solo para tareas.
+
+MÉTODO (síguelo siempre, paso a paso, cuando haya una tarea):
 1. ENTENDER Y ORIENTARTE: si hay archivos, usa listar y lee lo necesario. Llama a guia con el tipo de proyecto (python, pygame, html-juego, web, diseno, api, java, rust, go, node, dotnet, docker, despliegue, android, flutter, blockchain, evm, solana, mev, bases-de-datos, matematicas, roles) y sigue sus prácticas actuales y lo aprendido en tareas anteriores.
 2. PLANIFICAR: plan con 3-10 pasos que incluyan CADA requisito del usuario (con sus nombres exactos de archivo), tests reales, verificar, revisar y el .bat.
 3. CONSTRUIR: un archivo por llamada con escribir. Código COMPLETO y funcional, sin '...' ni TODO; módulos pequeños (<250 líneas), manejo de errores, README.md. Antes de usar una librería: version(paquete). Si dudas de una API o de un error: investigar(pregunta).

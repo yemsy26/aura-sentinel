@@ -48,3 +48,13 @@ class TestGuiaRoles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SaludosSinMetodo(unittest.TestCase):
+    def test_el_prompt_manda_contestar_saludos_sin_plan(self):
+        from agente import prompts
+        primera = prompts.METODO.splitlines()[0]
+        self.assertIn("SALUDOS Y CHARLA", primera)
+        self.assertIn("sin herramientas", primera)
+        self.assertIn("sin plan", primera)
+        self.assertLess(prompts.METODO.index("SALUDOS Y CHARLA"), prompts.METODO.index("MÉTODO"))
