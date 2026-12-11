@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import en_curso, grande, lecciones, metricas
+from . import en_curso, grande, lecciones, metricas, seleccion
 from . import llm as cliente
 from . import mapa as mapa_repo
 from .contexto import Contexto
@@ -102,7 +102,9 @@ class Agente:
         # + mapa en repos grandes y las de mcp.json (se deciden al empezar un mandato y ya no se quitan)
         self.esquemas = ESQUEMAS
         self.tokens_herr = len(json.dumps(self.esquemas, ensure_ascii=False)) // 3 + 400
-        self.con_mapa = self.con_mcp = False
+        self.con_mapa = self.mcp_meta = False
+        self.mcp_ofrecidos: set[str] = set()  # servidores MCP ya ofrecidos; los demás esperan a una tarea que los pida
+        self.mcp_resto: int | None = None  # caracteres de esquemas MCP que aún caben
         self.hilo_mapa = None  # caché del mapa poniéndose al día en segundo plano
         self.requisitos_parte = ""  # modo grande: lo que la revisión debe exigir en la parte en curso
         self.entorno = entorno()
@@ -354,8 +356,8 @@ class Agente:
         if self.h.mcp.aviso:  # mcp.json mal escrito: sin esto el usuario no sabría por qué faltan sus herramientas
             self._salida("aviso", self.h.mcp.aviso, "amarillo")
             self.h.mcp.aviso = ""
-        if self.h.mcp.nombres and not self.con_mcp:
-            self._ofrecer_mcp()
+        if len(self.mcp_ofrecidos) < len(self.h.mcp.nombres):
+            self._ofrecer_mcp(texto)
         nuevos = archivos_pedidos(texto)
         # Las lecciones que tocan van con la tarea, no en el prompt de sistema: así este no cambia entre tareas
         # (su prefijo sigue en la caché del servidor) y no ocupan sitio las que no tienen que ver.
@@ -697,15 +699,27 @@ class Agente:
         self.hilo_mapa = mapa_repo.precalentar(self.h.raiz)
         return True
 
-    def _ofrecer_mcp(self) -> None:
-        """Cada herramienta de los servidores de mcp.json, como herramienta propia: con mcp_listar/mcp_usar Qwen no las
-        buscaba (m4202). Una vez, en la primera tarea: cambiar la lista invalida la caché de prompt."""
-        self.con_mcp = True
-        nuevas, problemas = self.h.mcp.ofrecer(int(self.llm.contexto * 0.3))  # caracteres: ~10 % de la ventana
+    def _ofrecer_mcp(self, orden: str) -> None:
+        """Las herramientas de los servidores de mcp.json que encajan con la tarea (seleccion.py), como herramientas propias:
+        con mcp_listar/mcp_usar Qwen no las buscaba (m4202). Añadir esquemas invalida la caché de prompt: solo se hace
+        cuando una tarea pide un servidor que aún no estaba."""
+        elegidos, razones = seleccion.elegir(self.h.mcp.definiciones, orden, self.h.raiz, self.mcp_ofrecidos)
+        if not elegidos:
+            return
+        self.mcp_ofrecidos |= set(elegidos)
+        if self.mcp_resto is None:
+            self.mcp_resto = int(self.llm.contexto * 0.3)  # caracteres: ~10 % de la ventana
+        nuevas, problemas = self.h.mcp.ofrecer(self.mcp_resto, elegidos)
+        self.mcp_resto -= sum(len(json.dumps(e, ensure_ascii=False)) for e in nuevas)
         registrar(nuevas)
+        porque = [f"{n} ({r})" for n, r in razones.items() if r != "siempre"]
+        if porque:  # que se sepa por qué hay herramientas nuevas
+            self._salida("aviso", "MCP para esta tarea: " + ", ".join(porque), "amarillo")
         if problemas:  # que sigan alcanzables
             self._salida("aviso", "MCP: " + "; ".join(problemas), "amarillo")
-            nuevas += esquemas_mcp(self.h.mcp.nombres)
+            if not self.mcp_meta:
+                self.mcp_meta = True
+                nuevas += esquemas_mcp(elegidos)
         self.esquemas = [*self.esquemas, *nuevas]
         extra = len(json.dumps(nuevas, ensure_ascii=False)) // 3
         self.tokens_herr += extra

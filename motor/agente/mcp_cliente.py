@@ -225,11 +225,11 @@ class Gestor:
         self._abiertos: dict[str, Servidor] = {}
         self.propias: dict[str, tuple[str, str]] = {}  # herramienta ofrecida al modelo -> (servidor, nombre en él)
 
-    def ofrecer(self, presupuesto: int) -> tuple[list, list[str]]:
+    def ofrecer(self, presupuesto: int, nombres: list[str] | None = None) -> tuple[list, list[str]]:
         """Arranca los servidores y da sus herramientas como esquemas propios, más lo que no se pudo ofrecer así.
-        presupuesto = caracteres que pueden ocupar los esquemas."""
+        presupuesto = caracteres que pueden ocupar los esquemas; nombres = solo estos servidores (por defecto, todos)."""
         esquemas, problemas = [], []
-        for servidor in self.nombres:
+        for servidor in self.nombres if nombres is None else nombres:
             try:
                 herramientas = self.servidor(servidor).herramientas()
             except Exception as e:  # un servidor raro no puede tumbar la tarea

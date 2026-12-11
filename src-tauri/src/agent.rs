@@ -343,6 +343,18 @@ pub async fn add_mcp_server(app: AppHandle, server: Value) -> Result<Value, Stri
     run_extensions(&app, &["mcp-agregar"], Some(server.to_string())).await
 }
 
+/// «siempre» (se ofrece en toda misión) o «auto» (solo cuando la tarea lo pide).
+#[tauri::command]
+pub async fn set_mcp_mode(app: AppHandle, name: String, mode: String) -> Result<Value, String> {
+    let name_ok = !name.is_empty()
+        && name.len() <= 40
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.');
+    if !name_ok || !["siempre", "auto"].contains(&mode.as_str()) {
+        return Err("Modo o nombre no válidos.".into());
+    }
+    run_extensions(&app, &["mcp-modo", &name], Some(json!({"modo": mode}).to_string())).await
+}
+
 #[tauri::command]
 pub async fn add_skill(app: AppHandle, name: String, text: String) -> Result<Value, String> {
     run_extensions(&app, &["skill-agregar"], Some(json!({"nombre": name, "texto": text}).to_string())).await

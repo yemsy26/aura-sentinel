@@ -266,7 +266,9 @@ function ExtensionsPanel({ onToast }: { onToast: (t: string, error?: boolean) =>
     <section className="card" aria-label="Servidores MCP y skills">
       <strong>Servidores MCP</strong>
       <span className="muted">Herramientas externas para el agente. Cada servidor es un programa que se ejecuta aquí: agrega solo
-        los que conozcas. Los cambios valen desde la siguiente misión.</span>
+        los que conozcas. Los cambios valen desde la siguiente misión. En «Automático» el servidor solo se ofrece (y se
+        arranca) cuando la orden lo nombra, menciona su tema o el proyecto tiene sus archivos (máximo 3 a la vez): así no
+        saturan al modelo.</span>
       {ext?.mcp.length === 0 && <span className="muted">Ninguno configurado.</span>}
       {ext?.mcp.map((m) => (
         <div key={m.nombre} className="addon">
@@ -278,6 +280,12 @@ function ExtensionsPanel({ onToast }: { onToast: (t: string, error?: boolean) =>
           <div className="field-row">
             <button className="btn" onClick={() => void run(() => api.extensionAction(m.activo ? 'mcp-desactivar' : 'mcp-activar', m.nombre),
               `${m.nombre} ${m.activo ? 'desactivado' : 'activado'}.`)}>{m.activo ? 'Desactivar' : 'Activar'}</button>
+            {m.modo && <select className="input" aria-label={`Cuándo usar ${m.nombre}`} value={m.modo}
+              onChange={(e) => void run(() => api.setMcpMode(m.nombre, e.target.value as 'siempre' | 'auto'),
+                `${m.nombre}: ${e.target.value === 'auto' ? 'automático según la tarea' : 'siempre disponible'}.`)}>
+              <option value="siempre">Siempre disponible</option>
+              <option value="auto">Automático (según la tarea)</option>
+            </select>}
             <button className="btn" onClick={() => void remove('mcp', m.nombre)}>Quitar</button>
           </div>
         </div>

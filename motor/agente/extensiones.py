@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from .config import RAIZ_INSTALACION
+from .conocimiento import descripcion_skill, leer_skill
 
 NOMBRE_MCP = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")  # sin «__»: el nombre de cada herramienta es servidor__herramienta
 NOMBRE_SKILL = re.compile(r"[a-z0-9][a-z0-9.-]{0,39}")  # el mismo patrón que conocimiento._skill
@@ -20,15 +21,30 @@ APAGADOS = "_desactivados"  # los skills desactivados se apartan aquí; conocimi
 
 # Servidores de referencia del proyecto MCP: sirven de punto de partida. Necesitan npx (Node) o uvx (uv) instalado.
 CATALOGO = [
+    {"nombre": "context7", "command": "npx", "args": ["-y", "@upstash/context7-mcp"],
+     "aporta": "Documentación actualizada de librerías y frameworks: evita APIs inventadas o antiguas.", "requiere": "npx",
+     "cuando": {"palabras": ["libreria", "framework", "documentacion", "api de", "react", "django", "flask", "fastapi", "vue",
+                              "angular", "next", "tailwind", "pandas", "numpy", "sdk"]}},
+    {"nombre": "playwright", "command": "npx", "args": ["-y", "@playwright/mcp@latest"],
+     "aporta": "Maneja un navegador real: abrir páginas, pulsar, rellenar formularios y comprobar una web.", "requiere": "npx",
+     "cuando": {"palabras": ["navegador", "pagina web", "formulario", "scraping", "playwright", "e2e", "captura de pantalla"]}},
     {"nombre": "memoria", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"],
-     "aporta": "Grafo de conocimiento persistente: el agente recuerda entidades y relaciones entre tareas.", "requiere": "npx"},
+     "aporta": "Grafo de conocimiento persistente: el agente recuerda entidades y relaciones entre tareas.", "requiere": "npx",
+     "cuando": {"palabras": ["recuerda", "recordar", "memoria", "de ahora en adelante", "preferencia"]}},
     {"nombre": "pensamiento", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
-     "aporta": "Razonamiento paso a paso con revisión: útil en problemas largos o de depuración difícil.", "requiere": "npx"},
+     "aporta": "Razonamiento paso a paso con revisión: útil en problemas largos o de depuración difícil.", "requiere": "npx",
+     "cuando": {"palabras": ["depura", "depurar", "causa raiz", "arquitectura", "disena", "planifica", "dificil"]}},
     {"nombre": "web", "command": "uvx", "args": ["mcp-server-fetch"],
-     "aporta": "Descarga una página web y la convierte a texto para que el agente la lea.", "requiere": "uvx"},
+     "aporta": "Descarga una página web y la convierte a texto para que el agente la lea.", "requiere": "uvx",
+     "cuando": {"palabras": ["http", "url", "enlace", "descarga la pagina"]}},
     {"nombre": "git", "command": "uvx", "args": ["mcp-server-git"],
-     "aporta": "Historial, diferencias y ramas de un repositorio Git.", "requiere": "uvx"},
+     "aporta": "Historial, diferencias y ramas de un repositorio Git.", "requiere": "uvx",
+     "cuando": {"palabras": ["commit", "rama", "merge", "historial", "diff"], "archivos": [".git"]}},
+    {"nombre": "hora", "command": "uvx", "args": ["mcp-server-time"],
+     "aporta": "Hora actual y conversión entre zonas horarias.", "requiere": "uvx",
+     "cuando": {"palabras": ["zona horaria", "huso", "que hora"]}},
 ]
+MODOS = ("siempre", "auto")  # auto: según la tarea (seleccion.py); siempre: en todas
 
 
 def _raiz(raiz: Path | None) -> Path:
@@ -79,11 +95,20 @@ def mcp_agregar(definicion: dict, raiz: Path | None = None) -> None:
         raise ValueError("Los argumentos deben ser una lista de textos.")
     if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
         raise ValueError("Las variables de entorno deben ser pares texto → texto.")
+    cuando = definicion.get("cuando")
+    if cuando is None:  # el del catálogo (misma orden): hereda cuándo sirve
+        cuando = next((c["cuando"] for c in CATALOGO if c["nombre"] == nombre and c["command"] == comando.strip()
+                       and c["args"] == args), None)
+    if cuando is not None and not (isinstance(cuando, dict) and all(
+            isinstance(cuando.get(k, []), list) and all(isinstance(x, str) for x in cuando.get(k, []))
+            for k in ("palabras", "archivos"))):
+        raise ValueError("«cuando» debe ser {\"palabras\": [textos], \"archivos\": [patrones]}.")
     datos = _leer_mcp(raiz)
     servidores = datos.setdefault("mcpServers", {})
     if nombre in servidores:
         raise ValueError(f"Ya hay un servidor «{nombre}». Quítalo primero si quieres reemplazarlo.")
-    servidores[nombre] = {"command": comando.strip(), "args": args, **({"env": env} if env else {})}
+    servidores[nombre] = {"command": comando.strip(), "args": args, **({"env": env} if env else {}),
+                          **({"cuando": cuando} if cuando else {})}
     _guardar_mcp(raiz, datos)
 
 
@@ -102,6 +127,20 @@ def mcp_activar(nombre: str, activo: bool, raiz: Path | None = None) -> None:
         servidor.pop("disabled", None)
     else:
         servidor["disabled"] = True
+    _guardar_mcp(raiz, datos)
+
+
+def mcp_modo(nombre: str, modo: str, raiz: Path | None = None) -> None:
+    """siempre: el servidor se ofrece en todas las tareas; auto: solo cuando la tarea lo pide (necesita «cuando»)."""
+    raiz = _raiz(raiz)
+    if modo not in MODOS:
+        raise ValueError(f"Modo no válido: {' o '.join(MODOS)}.")
+    datos = _leer_mcp(raiz)
+    servidor = _servidor(datos, nombre)
+    if modo == "siempre":
+        servidor["modo"] = "siempre"
+    else:
+        servidor.pop("modo", None)
     _guardar_mcp(raiz, datos)
 
 
@@ -166,9 +205,7 @@ def skill_quitar(nombre: str, raiz: Path | None = None) -> None:
 
 
 def _descripcion(ruta: Path) -> str:
-    from .conocimiento import _descripcion as primera
-    from .conocimiento import _leer_skill
-    return primera(_leer_skill(ruta))
+    return descripcion_skill(leer_skill(ruta))
 
 
 def listar(raiz: Path | None = None) -> dict:
@@ -176,7 +213,8 @@ def listar(raiz: Path | None = None) -> dict:
     servidores = _leer_mcp(raiz).get("mcpServers", {})
     mcp = [{"nombre": n, "command": str(d.get("command", "")), "args": len(d.get("args") or []),
             "claves": sorted((d.get("env") or {}).keys()) if isinstance(d.get("env"), dict) else [],
-            "activo": not d.get("disabled")} for n, d in sorted(servidores.items()) if isinstance(d, dict)]
+            "activo": not d.get("disabled"),
+            "modo": "auto" if isinstance(d.get("cuando"), dict) and d.get("modo") != "siempre" else "siempre"} for n, d in sorted(servidores.items()) if isinstance(d, dict)]
     skills = []
     for apagado in (False, True):
         base = raiz / "skills" / (APAGADOS if apagado else "")
@@ -195,13 +233,17 @@ def main(argv: list[str] | None = None) -> int:
         flujo.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="MCP y skills del usuario")
     ap.add_argument("accion", choices=["listar", "mcp-agregar", "mcp-activar", "mcp-desactivar", "mcp-quitar",
-                                       "skill-agregar", "skill-activar", "skill-desactivar", "skill-quitar"])
+                                       "mcp-modo", "skill-agregar", "skill-activar", "skill-desactivar", "skill-quitar"])
     ap.add_argument("nombre", nargs="?")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
         if a.accion == "mcp-agregar":
             mcp_agregar(json.loads(sys.stdin.read()))
+        elif a.accion == "mcp-modo":
+            if not a.nombre:
+                ap.error("falta el nombre")
+            mcp_modo(a.nombre, json.loads(sys.stdin.read()).get("modo"))
         elif a.accion == "skill-agregar":
             cuerpo = json.loads(sys.stdin.read())
             skill_agregar(cuerpo.get("nombre"), cuerpo.get("texto"))

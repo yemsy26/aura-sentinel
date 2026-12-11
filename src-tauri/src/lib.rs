@@ -172,6 +172,7 @@ pub fn run() {
             agent::get_extensions,
             agent::extension_action,
             agent::add_mcp_server,
+            agent::set_mcp_mode,
             agent::add_skill,
             agent::open_addon_repo,
             ask_user::submit_user_answer,

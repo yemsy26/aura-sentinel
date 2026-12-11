@@ -73,7 +73,7 @@ def _skill(nombre: str) -> Path | None:
     return None
 
 
-def _leer_skill(ruta: Path) -> str:
+def leer_skill(ruta: Path) -> str:
     try:
         with ruta.open(encoding="utf-8-sig", errors="replace") as fh:
             return fh.read(MAX_SKILL).strip()
@@ -81,7 +81,7 @@ def _leer_skill(ruta: Path) -> str:
         return ""
 
 
-def _descripcion(texto: str) -> str:
+def descripcion_skill(texto: str) -> str:
     cuerpo = texto
     if texto.startswith("---") and "\n---" in texto[3:]:
         cabecera, _, cuerpo = texto[3:].partition("\n---")
@@ -99,7 +99,7 @@ def _lista_skills() -> str:
                           if (p.is_file() and p.suffix == ".md") or (p.is_dir() and (p / "SKILL.md").is_file())})
     except OSError:
         return ""
-    lineas = [f"{n}: {_descripcion(_leer_skill(r))}" for n in nombres if (r := _skill(n))]
+    lineas = [f"{n}: {descripcion_skill(leer_skill(r))}" for n in nombres if (r := _skill(n))]
     if not lineas:
         return ""
     return "\n\nSKILLS DEL USUARIO (guia('<nombre>') los abre): " + "; ".join(lineas)
@@ -109,7 +109,7 @@ def guia(tema: str) -> str:
     clave = _clave(tema)
     propio = _skill(clave)
     texto = _guia_aura(tema, hay_skill=propio is not None)
-    if propio and (cuerpo := _leer_skill(propio)):
+    if propio and (cuerpo := leer_skill(propio)):
         texto += f"\n\nSKILL DEL USUARIO '{clave}':\n{cuerpo}"
     return texto + _lista_skills()
 

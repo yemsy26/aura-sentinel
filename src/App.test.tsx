@@ -38,7 +38,9 @@ const responses: Record<string, (args?: Record<string, unknown>) => unknown> = {
     aporta: 'Resolvedor SAT.', herramientas: ['resolver_sat'], usa: [{ nombre: 'Chronos-VFS', repo: '', papel: 'trazas' }],
     activo: false, origen: '' }],
   deactivate_addon: () => [],
-  get_extensions: () => ({ mcp: [{ nombre: 'web', command: 'uvx', args: 1, claves: [], activo: true }],
+  set_mcp_mode: () => ({ mcp: [{ nombre: 'web', command: 'uvx', args: 1, claves: [], activo: true, modo: 'siempre' }], skills: [],
+    catalogo: [{ nombre: 'memoria', command: 'npx', args: ['-y', 'x'], aporta: 'Memoria.', requiere: 'npx' }] }),
+  get_extensions: () => ({ mcp: [{ nombre: 'web', command: 'uvx', args: 1, claves: [], activo: true, modo: 'auto' }],
     skills: [{ nombre: 'mi-guia', descripcion: 'Mi guía', activo: true, carpeta: false }],
     catalogo: [{ nombre: 'memoria', command: 'npx', args: ['-y', 'x'], aporta: 'Memoria.', requiere: 'npx' }] }),
   extension_action: () => ({ mcp: [{ nombre: 'web', command: 'uvx', args: 1, claves: [], activo: false }], skills: [], catalogo: [] }),
@@ -375,6 +377,8 @@ describe('Aura Sentinel', () => {
     const seccion = await screen.findByRole('region', { name: 'Servidores MCP y skills' });
     expect(await within(seccion).findByText('web')).toBeTruthy();
     expect(seccion.textContent).toContain('mi-guia');
+    fireEvent.change(within(seccion).getByLabelText('Cuándo usar web'), { target: { value: 'siempre' } });
+    await waitFor(() => expect(called('set_mcp_mode')).toEqual([{ name: 'web', mode: 'siempre' }]));
     respuestaAsk = false;
     fireEvent.click(within(seccion).getByRole('button', { name: 'Agregar' }));
     await waitFor(() => expect(seccion.textContent).toContain('Memoria.'));
