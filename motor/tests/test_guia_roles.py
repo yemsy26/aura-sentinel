@@ -24,6 +24,12 @@ class TestGuiaRoles(unittest.TestCase):
         self.assertIn("el nombre de un cliente no sirve de marcador", g)
         self.assertIn("no filtres por el texto del marcador", g)
 
+    def test_formulario_con_lista_vacia_avisa_y_enlaza(self):
+        """Taller mecánico: la base solo traía al admin y el selector de mecánico salía vacío sin avisar."""
+        g = conocimiento.guia("roles")
+        for frase in ("PRIMER USO SIN DATOS", "sale vacía", "aviso", "enlace", "bloquea el botón", "base recién creada"):
+            self.assertIn(frase, g)
+
     def test_alias(self):
         base = conocimiento.guia("roles")
         for alias in ("permisos", "empleados", "login", "flask-login", "autorización"):
