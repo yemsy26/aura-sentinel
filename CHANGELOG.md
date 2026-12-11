@@ -5,6 +5,16 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.47] — 2026-12-11 (pantalla «Cerebro»)
+
+- **Estado del cerebro a la vista:** la barra dice qué responde (LM Studio, Bionic o Basalt) y avisa si no hay ninguno.
+- **Pestaña «Cerebro»:** muestra GPU, memoria y disco, dice si Basalt sirve en el equipo y deja elegir entre LM Studio o Bionic y Basalt.
+- **Encender y apagar Basalt desde Aura**, si ya lo tienes descargado. Aura solo apaga el que ella encendió.
+- **Descargas:** botones que abren la página de LM Studio, la versión probada de Basalt y la de cada modelo. Aura no instala ni descarga nada.
+- **No probado:** desde la aplicación instalada; los modelos de Basalt, salvo Qwen4 35B NVFP4; en otro equipo que no sea una RTX 4060 de 8 GB.
+
+---
+
 ## [4.13.46] — 2026-12-11 (Basalt opcional, Docker con permiso y merges seguros)
 
 - **Basalt como servidor opcional:** si hay uno escuchando en `127.0.0.1:8088`, su modelo sale en el selector. Aura no lo instala ni lo arranca.
