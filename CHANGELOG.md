@@ -5,6 +5,15 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.48] — 2026-12-11 (Basalt sin choques y saludos sin plan)
+
+- **Con Basalt encendido, el motor no carga otro modelo encima:** antes cargaba Qwen en Bionic sobre la GPU ocupada y todo iba muy lento. Ahora avisa y pide elegir el modelo de Basalt o apagarlo.
+- **El selector sigue a Basalt:** al quedar listo, elige su modelo; tu elección posterior se respeta.
+- **Saludos y charla:** un «hola» o una pregunta sin tarea se contesta en una frase, sin listar, leer guías ni planificar.
+- **No probado:** el saludo con un modelo real; Basalt encendido desde la aplicación instalada.
+
+---
+
 ## [4.13.47] — 2026-12-11 (pantalla «Cerebro»)
 
 - **Estado del cerebro a la vista:** la barra dice qué responde (LM Studio, Bionic o Basalt) y avisa si no hay ninguno.
