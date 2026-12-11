@@ -20,7 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, Mutex};
 
-const SERVERS: [&str; 2] = ["http://127.0.0.1:1235", "http://127.0.0.1:1234"]; // Bionic, LM Studio
+pub(crate) const SERVERS: [&str; 2] = ["http://127.0.0.1:1235", "http://127.0.0.1:1234"]; // Bionic, LM Studio
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -52,10 +52,10 @@ fn take_indications() -> Vec<String> {
 }
 
 /// Una sola misión a la vez; se libera al soltarse.
-struct MissionLock;
+pub(crate) struct MissionLock;
 
 impl MissionLock {
-    fn try_lock() -> Option<Self> {
+    pub(crate) fn try_lock() -> Option<Self> {
         (!RUNNING.swap(true, Ordering::SeqCst)).then_some(MissionLock)
     }
 }
@@ -317,7 +317,7 @@ pub async fn save_agent_settings(app: AppHandle, carpeta: String) -> Result<Valu
 // ── Modelos ─────────────────────────────────────────────────────────────────
 
 /// Servidor Basalt, opcional: no tiene /api/v1/models y sus modelos cargan solos con el primer pedido.
-const BASALT: &str = "http://127.0.0.1:8088";
+pub(crate) const BASALT: &str = "http://127.0.0.1:8088";
 
 /// Los modelos de Basalt, con la forma de los de Bionic. Vacío si no está o lo que escucha no es Basalt.
 fn basalt_rows(body: &Value) -> Vec<Value> {

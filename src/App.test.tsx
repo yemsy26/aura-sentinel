@@ -7,6 +7,8 @@ const calls: [string, Record<string, unknown> | undefined][] = [];
 let missionDone: (value: string) => void = () => undefined;
 
 let nuevaVersion: string | null = null;
+let cerebro: Record<string, unknown> | null = null;
+const sinCerebro = { lm: null, basalt: 'off', percent: null, mine: false, error: null, carpeta: '', modelo: '' };
 const responses: Record<string, (args?: Record<string, unknown>) => unknown> = {
   get_workspace_tree: () => JSON.stringify([
     { name: 'index.html', path: 'C:\\ws\\index.html', parent_path: 'C:\\ws', is_dir: false },
@@ -14,6 +16,7 @@ const responses: Record<string, (args?: Record<string, unknown>) => unknown> = {
     { name: 'app.js', path: 'C:\\ws\\js\\app.js', parent_path: 'C:\\ws\\js', is_dir: false },
   ]),
   load_chat_history: () => JSON.stringify([{ sender: 'agent', text: 'Hola **anterior**', timestamp: '' }]),
+  get_brain_status: () => cerebro,
   get_models: () => ['qwen3.6-35b-a3b', 'qwen3.5-9b'],
   probe_model: (args) => ({ modelo: args?.model, veredicto: 'apto con límites', motivos: [],
     limites: ['lento en este equipo (~3 tokens/s): una misión puede tardar horas'],
@@ -75,6 +78,7 @@ const called = (cmd: string) => calls.filter(([c]) => c === cmd).map(([, a]) => 
 
 beforeEach(() => {
   calls.length = 0;
+  cerebro = null;
   localStorage.clear();
   localStorage.setItem('aura_last_workspace', JSON.stringify('C:\\ws'));
 });
@@ -89,6 +93,36 @@ describe('Aura Sentinel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
     expect(calls.some(([c]) => c === 'install_update')).toBe(true);
     nuevaVersion = null;
+  });
+
+  it('nombra el cerebro que responde y no avisa mientras haya uno', async () => {
+    cerebro = { ...sinCerebro, lm: 'LM Studio' };
+    render(<App />);
+    expect(await screen.findByText('LM Studio ✓')).toBeTruthy();
+    expect(screen.queryByText(/No hay ningún cerebro/)).toBeNull();
+  });
+
+  it('sin cerebro avisa, ofrece configurarlo y el aviso se puede cerrar', async () => {
+    cerebro = sinCerebro;
+    render(<App />);
+    expect(await screen.findByText(/No hay ningún cerebro/)).toBeTruthy();
+    expect(screen.getByText('Sin cerebro ✗')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Configurar' }));
+    expect(screen.getByLabelText('Carpeta de Basalt')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar aviso' }));
+    expect(screen.queryByText(/No hay ningún cerebro/)).toBeNull();
+  });
+
+  it('con Basalt configurado lo enciende desde el aviso y muestra cómo va cargando', async () => {
+    cerebro = { ...sinCerebro, carpeta: 'C:\\basalt', modelo: 'C:\\m.basalt' };
+    responses.start_basalt = () => { cerebro = { ...cerebro, basalt: 'starting', percent: 40, mine: true }; return null; };
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Encender Basalt' }));
+    expect(await screen.findByText('Basalt arrancando 40%')).toBeTruthy();
+    fireEvent.click(screen.getByText('Basalt arrancando 40%'));
+    fireEvent.click(screen.getByRole('button', { name: 'Apagar Basalt' }));
+    expect(calls.some(([c]) => c === 'stop_basalt')).toBe(true);
   });
 
   it('abre la última carpeta con su árbol, historial y modelos', async () => {

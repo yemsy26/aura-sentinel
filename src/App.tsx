@@ -10,6 +10,7 @@ import { agentReducer, initialAgent, recap } from './lib/agent';
 import {
   api, errorText, onAgentEvent, onAsk, onAskClosed, onFileUpdated,
   type AgentProcess, type Checkpoint, type FileNode, type GitInfo, type PendingMission, type QuickOrder, type SystemStats,
+  type BrainStatus,
 } from './lib/api';
 import { confirmar } from './lib/confirmar';
 import { relativePath, samePath, serverUrl } from './lib/text';
@@ -53,7 +54,9 @@ export default function App() {
   const [processes, setProcesses] = useState<AgentProcess[]>([]);
   const [pending, setPending] = useState<PendingMission | null>(null);
   const [palette, setPalette] = useState(false);
-  const [settings, setSettings] = useState<'engine' | 'profile' | 'keys' | null>(null);
+  const [settings, setSettings] = useState<'engine' | 'brain' | 'profile' | 'keys' | null>(null);
+  const [brain, setBrain] = useState<BrainStatus | null>(null);
+  const [brainDismissed, setBrainDismissed] = useState(false);
   const [probing, setProbing] = useState<string | null>(null);
   const [update, setUpdate] = useState<string | null>(null);
   const [staleEngine, setStaleEngine] = useState(false);
@@ -112,6 +115,24 @@ export default function App() {
     } catch { setBionic('err'); }
   }, []);
 
+  const refreshBrain = useCallback(async () => {
+    try { setBrain(await api.brain()); } catch { /* se reintenta */ }
+  }, []);
+  // Al encenderse o apagarse un cerebro cambia la lista de modelos; mientras arranca se mira a menudo.
+  const brainKey = brain ? `${brain.lm}|${brain.basalt}` : '';
+  const lastBrain = useRef('');
+  useEffect(() => {
+    if (lastBrain.current && brainKey !== lastBrain.current) void refreshModels();
+    lastBrain.current = brainKey;
+  }, [brainKey, refreshModels]);
+  useEffect(() => {
+    if (brain?.basalt !== 'starting') return;
+    const timer = setInterval(() => void refreshBrain(), 2000);
+    return () => clearInterval(timer);
+  }, [brain?.basalt, refreshBrain]);
+  const noBrain = !!brain && !brain.lm && brain.basalt === 'off';
+  useEffect(() => { if (!noBrain) setBrainDismissed(false); }, [noBrain]);
+
   const openWorkspace = useCallback(async (path: string) => {
     setWorkspace(path);
     workspaceRef.current = path;
@@ -139,6 +160,7 @@ export default function App() {
     const last = stored<string | null>('aura_last_workspace', null);
     void (last ? Promise.resolve(last) : api.currentDirectory()).then(openWorkspace).catch(() => undefined);
     void refreshModels();
+    void refreshBrain();
     void api.rules().then(setRules).catch(() => undefined);
     void api.checkUpdate().then(setUpdate).catch(() => undefined); // sin red o sin publicar: se reintenta al reabrir
     void api.updateAddons().catch(() => undefined);
@@ -148,10 +170,10 @@ export default function App() {
     const poll = () => { if (visible()) void api.stats().then(setStats).catch(() => undefined); };
     poll();
     const statsTimer = setInterval(poll, 4000);
-    const modelsTimer = setInterval(() => { if (visible()) void refreshModels(); }, 30000);
+    const modelsTimer = setInterval(() => { if (visible()) { void refreshModels(); void refreshBrain(); } }, 30000);
     document.addEventListener('visibilitychange', poll);
     return () => { clearInterval(statsTimer); clearInterval(modelsTimer); document.removeEventListener('visibilitychange', poll); };
-  }, [openWorkspace, refreshModels]);
+  }, [openWorkspace, refreshModels, refreshBrain]);
 
   // Eventos del agente
   useEffect(() => {
@@ -421,15 +443,27 @@ export default function App() {
           reviewPlan={reviewPlan} onReviewPlan={(v) => { setReviewPlan(v); store('aura_revisar_plan', v); }} />
       </div>
       <StatusBar git={git} errors={problems.filter((x) => x.severity === 'error').length}
-        warnings={problems.filter((x) => x.severity === 'warning').length} server={server} bionic={bionic} stats={stats}
+        warnings={problems.filter((x) => x.severity === 'warning').length} server={server} brain={brain} stats={stats}
+        onBrain={() => { setSettings('brain'); void refreshBrain(); }}
         onProblems={() => { setBottomOpen(true); setBottomTab('problems'); }}
         onPreview={() => { setBottomOpen(true); setBottomTab('preview'); }} onGit={() => setView('git')}
         onToggleBottom={() => setBottomOpen((o) => !o)} />
       {palette && <CommandPalette commands={commands} onClose={() => setPalette(false)} onOpenFile={(p) => openFile(p)}
         files={tree.filter((n) => !n.is_dir).map((n) => ({ path: n.path, label: workspace ? relativePath(workspace, n.path) : n.name }))} />}
       {settings && <SettingsDialog initialTab={settings} workspace={workspace} onClose={() => setSettings(null)} onToast={notify}
-        onEngineChanged={() => void refreshModels()} />}
+        onEngineChanged={() => void refreshModels()}
+        brain={brain} busy={agent.busy} onBrainChanged={() => void refreshBrain()} />}
       {probing && <ModelProbeDialog model={probing} onClose={() => setProbing(null)} onDone={() => void refreshModels()} />}
+      {noBrain && !brainDismissed && !update && !staleEngine && !settings && (
+        <div className="notice" role="status">
+          <span>{brain.error ? 'Basalt se cerró solo.' : 'No hay ningún cerebro encendido. Abre Bionic o LM Studio, o usa Basalt.'}</span>
+          {brain.carpeta && brain.modelo && !brain.error
+            ? <button className="btn primary" disabled={agent.busy}
+              onClick={() => void api.startBasalt().catch((e) => notify(errorText(e), true)).then(refreshBrain)}>Encender Basalt</button>
+            : <button className="btn primary" onClick={() => setSettings('brain')}>{brain.error ? 'Ver por qué' : 'Configurar'}</button>}
+          <button className="btn" onClick={() => setBrainDismissed(true)}>Cerrar aviso</button>
+        </div>
+      )}
       {(update || staleEngine) && (
         <div className="notice" role="status">
           {update ? <>

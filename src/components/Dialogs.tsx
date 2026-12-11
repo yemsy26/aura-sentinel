@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { confirmar } from '../lib/confirmar';
-import { api, errorText, type Addon, type AgentSettings, type ModelProbe, type ProfileSnapshot, type UserProfile } from '../lib/api';
+import { api, errorText, type Addon, type AgentSettings, type BrainStatus, type ModelProbe, type ProfileSnapshot, type UserProfile } from '../lib/api';
+import { BrainTab } from './Brain';
 import { Icon, type IconName } from './Icon';
 
 export interface PaletteCommand { id: string; label: string; icon: IconName; hint?: string; run: () => void }
@@ -55,8 +56,9 @@ export function CommandPalette({ commands, files, onOpenFile, onClose }: {
 const STYLES: [string, string][] = [['', 'Sin preferencia'], ['conciso', 'Conciso'], ['detallado', 'Detallado'], ['paso a paso', 'Paso a paso']];
 const LANGUAGES: [string, string][] = [['', 'Sin preferencia'], ['es', 'Español'], ['en', 'English'], ['pt', 'Português']];
 
-export function SettingsDialog({ initialTab, workspace, onClose, onToast, onEngineChanged }: {
-  initialTab: 'engine' | 'profile' | 'keys'; workspace: string | null; onClose: () => void;
+export function SettingsDialog({ initialTab, workspace, onClose, onToast, onEngineChanged, brain, busy, onBrainChanged }: {
+  brain: BrainStatus | null; busy: boolean; onBrainChanged: () => void;
+  initialTab: 'engine' | 'brain' | 'profile' | 'keys'; workspace: string | null; onClose: () => void;
   onToast: (t: string, error?: boolean) => void; onEngineChanged: () => void;
 }) {
   const [tab, setTab] = useState(initialTab);
@@ -106,14 +108,16 @@ export function SettingsDialog({ initialTab, workspace, onClose, onToast, onEngi
           <h2 className="grow">Configuración</h2>
           <div className="seg">
             <button aria-pressed={tab === 'engine'} onClick={() => setTab('engine')}>Motor</button>
+            <button aria-pressed={tab === 'brain'} onClick={() => setTab('brain')}>Cerebro</button>
             <button aria-pressed={tab === 'profile'} onClick={() => setTab('profile')}>Perfil</button>
             <button aria-pressed={tab === 'keys'} onClick={() => setTab('keys')}>Atajos</button>
           </div>
           <button className="icon-btn" aria-label="Cerrar" onClick={onClose}><Icon name="close" /></button>
         </div>
+        {tab === 'brain' && <BrainTab brain={brain} busy={busy} onToast={onToast} onChanged={onBrainChanged} />}
         {tab === 'engine' && <>
           <div className="dialog-body">
-            <p className="muted" style={{ margin: 0 }}>Las misiones las ejecuta <strong>Agente Local</strong> con el modelo cargado en Bionic (puerto 1235).
+            <p className="muted" style={{ margin: 0 }}>Las misiones las ejecuta <strong>Agente Local</strong> con el modelo del cerebro encendido (pestaña Cerebro).
               El modelo se elige en la barra superior; si no está cargado, el agente lo carga ajustado a la VRAM.</p>
             <label className="field"><span>Carpeta de Agente Local</span>
               <div className="field-row">

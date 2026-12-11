@@ -1,0 +1,329 @@
+//! Los «cerebros»: qué servidor de modelos responde y el encendido de Basalt, que no tiene aplicación propia.
+//! Aura solo apaga el Basalt que ella encendió: va en un trabajo de Windows que se cierra con la app.
+
+use crate::agent::{MissionLock, BASALT, SERVERS};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+
+const CUBLAS: [&str; 2] = ["cublas64_13.dll", "cublasLt64_13.dll"];
+
+struct Running {
+    child: Child,
+    #[cfg(windows)]
+    _job: job::Job,
+}
+
+#[derive(Default)]
+struct Slot {
+    running: Option<Running>,
+    /// Por qué se cerró solo el último Basalt encendido.
+    failure: Option<String>,
+}
+
+static SLOT: Mutex<Slot> = Mutex::const_new(Slot { running: None, failure: None });
+
+fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_config_dir().map_err(|e| e.to_string())
+}
+
+fn saved(app: &AppHandle) -> (String, String) {
+    let value = config_dir(app)
+        .ok()
+        .and_then(|dir| std::fs::read_to_string(dir.join("cerebro.json")).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_default();
+    let text = |key: &str| value[key].as_str().unwrap_or_default().to_string();
+    (text("carpeta"), text("modelo"))
+}
+
+#[tauri::command]
+pub fn save_brain_settings(app: AppHandle, carpeta: String, modelo: String) -> Result<(), String> {
+    let dir = config_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let value = json!({"carpeta": carpeta.trim(), "modelo": modelo.trim()});
+    std::fs::write(dir.join("cerebro.json"), value.to_string()).map_err(|e| e.to_string())
+}
+
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder().timeout(Duration::from_millis(1500)).build().map_err(|e| e.to_string())
+}
+
+async fn get_json(client: &reqwest::Client, url: String) -> Option<Value> {
+    client.get(url).send().await.ok()?.json().await.ok()
+}
+
+/// Bionic o LM Studio, si responde, y el modelo que tenga cargado.
+async fn lm_server(client: &reqwest::Client) -> Option<(&'static str, Option<String>)> {
+    // A la vez: en Windows un puerto cerrado tarda en contestar y en fila se notaba.
+    let ask = |base: &str| get_json(client, format!("{base}/api/v1/models"));
+    let (bionic, studio) = tokio::join!(ask(SERVERS[0]), ask(SERVERS[1]));
+    let (name, body) = bionic.map(|b| ("Bionic", b)).or_else(|| studio.map(|b| ("LM Studio", b)))?;
+    Some((name, loaded_model(&body)))
+}
+
+fn loaded_model(body: &Value) -> Option<String> {
+    body["models"].as_array()?.iter().find_map(|model| {
+        let loaded = model["loaded_instances"].as_array().is_some_and(|i| !i.is_empty());
+        (loaded && model["type"] == "llm").then(|| model["key"].as_str().unwrap_or("un modelo").to_string())
+    })
+}
+
+/// Lo que dice `/health`: Basalt contesta antes de terminar de cargar los pesos. `None`: no es Basalt.
+fn health_state(body: &Value) -> Option<&'static str> {
+    if body["service"] != "basalt" {
+        return None;
+    }
+    let loading = body["status"] != "ok" || body["loading"] == true;
+    Some(if loading { "starting" } else { "ready" })
+}
+
+#[tauri::command]
+pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
+    let client = client()?;
+    let (lm, health) = tokio::join!(lm_server(&client), get_json(&client, format!("{BASALT}/health")));
+    let mut slot = SLOT.lock().await;
+    if let Some(Ok(Some(status))) = slot.running.as_mut().map(|r| r.child.try_wait()) {
+        let tail = config_dir(&app).map(|dir| log_tail(&dir.join("basalt").join("servidor.log"))).unwrap_or_default();
+        slot.failure = Some(format!("Basalt se cerró ({status}).\n{tail}"));
+        slot.running = None;
+    }
+    let mine = slot.running.is_some();
+    let seen = health.as_ref().and_then(health_state);
+    let (carpeta, modelo) = saved(&app);
+    Ok(json!({
+        "lm": lm.map(|(name, _)| name),
+        "basalt": seen.unwrap_or(if mine { "starting" } else { "off" }),
+        "percent": health.as_ref().and_then(|h| h["percent"].as_f64()),
+        "mine": mine,
+        "error": slot.failure,
+        "carpeta": carpeta,
+        "modelo": modelo,
+    }))
+}
+
+fn log_tail(path: &Path) -> String {
+    let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(8)..].join("\n")
+}
+
+/// Carpeta con las DLL de cuBLAS 13: la de Basalt, el PATH o el CUDA Toolkit (la versión más nueva).
+fn find_cublas(basalt: &Path, path_var: &std::ffi::OsStr, program_files: &Path) -> Option<PathBuf> {
+    let toolkit = program_files.join("NVIDIA GPU Computing Toolkit").join("CUDA");
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(toolkit)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("v13"))
+        .map(|e| e.path().join("bin").join("x64"))
+        .collect();
+    versions.sort();
+    versions.reverse();
+    std::iter::once(basalt.join("bin"))
+        .chain(std::env::split_paths(path_var))
+        .chain(versions)
+        .find(|dir| CUBLAS.iter().all(|dll| dir.join(dll).is_file()))
+}
+
+/// La configuración probada con GPU. El borrador especulativo y la visión solo se han probado con Qwen4.
+fn config(model: &Path) -> Value {
+    let alias = model.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut entry = json!({"model": model.to_string_lossy(), "alias": alias, "kv": "int8", "max-context": 65536});
+    if alias.starts_with("qwen4") {
+        entry["vision"] = json!("dynamic");
+        entry["drafter"] = json!("dflash2");
+        entry["spec"] = json!(8);
+    }
+    json!({
+        "version": 2,
+        "models": [entry],
+        "engine": {"resident-experts": true, "ple-io": "direct", "vram-reserve-mib": 700},
+        "server": {"host": "127.0.0.1", "port": 8088, "request-lines": true},
+    })
+}
+
+fn check_files(carpeta: &str, modelo: &str) -> Result<(PathBuf, PathBuf), String> {
+    let exe = Path::new(carpeta).join("bin").join("basalt.exe");
+    if carpeta.is_empty() || !exe.is_file() {
+        return Err("Elige la carpeta de Basalt: debe contener bin\\basalt.exe.".into());
+    }
+    let model = PathBuf::from(modelo);
+    if !model.is_file() || !model.extension().is_some_and(|e| e.eq_ignore_ascii_case("basalt")) {
+        return Err("Elige el archivo del modelo (.basalt).".into());
+    }
+    Ok((exe, model))
+}
+
+#[tauri::command]
+pub async fn start_basalt(app: AppHandle) -> Result<(), String> {
+    let Some(_lock) = MissionLock::try_lock() else {
+        return Err("Hay una misión en curso: enciende Basalt cuando termine.".into());
+    };
+    let (carpeta, modelo) = saved(&app);
+    let (exe, model) = check_files(&carpeta, &modelo)?;
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    let program_files = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default());
+    let cublas = find_cublas(Path::new(&carpeta), &path_var, &program_files)
+        .ok_or("No encuentro cuBLAS 13 (cublas64_13.dll). Instala el CUDA Toolkit 13 o copia sus DLL en bin\\ de Basalt.")?;
+    let mut slot = SLOT.lock().await;
+    let client = client()?;
+    if slot.running.is_some() || get_json(&client, format!("{BASALT}/health")).await.is_some() {
+        return Err("Ya hay algo encendido en el puerto 8088.".into());
+    }
+    if let Some((name, Some(loaded))) = lm_server(&client).await {
+        return Err(format!("{name} tiene cargado {loaded}: descárgalo allí antes, no caben los dos en la GPU."));
+    }
+    let dir = config_dir(&app)?.join("basalt");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("config.json");
+    std::fs::write(&file, config(&model).to_string()).map_err(|e| e.to_string())?;
+    let log = std::fs::File::create(dir.join("servidor.log")).map_err(|e| e.to_string())?;
+    let path = std::env::join_paths(std::iter::once(cublas).chain(std::env::split_paths(&path_var)))
+        .map_err(|e| e.to_string())?;
+    let mut command = Command::new(exe);
+    command
+        .args(["serve", "--config"])
+        .arg(&file)
+        .current_dir(&carpeta)
+        .env("PATH", path)
+        .env("PYTHONUNBUFFERED", "1")
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log)
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // sin ventana de consola
+    let child = command.spawn().map_err(|e| format!("No pude iniciar Basalt: {e}"))?;
+    #[cfg(windows)]
+    let running = {
+        let job = job::Job::holding(&child).map_err(|e| format!("No pude iniciar Basalt: {e}"))?;
+        Running { child, _job: job }
+    };
+    #[cfg(not(windows))]
+    let running = Running { child };
+    *slot = Slot { running: Some(running), failure: None };
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop_basalt() -> Result<(), String> {
+    let Some(_lock) = MissionLock::try_lock() else {
+        return Err("Hay una misión en curso: apaga Basalt cuando termine.".into());
+    };
+    let mut slot = SLOT.lock().await;
+    slot.failure = None;
+    let Some(mut running) = slot.running.take() else {
+        return Err("Aura no encendió este Basalt: ciérralo donde lo abriste.".into());
+    };
+    let _ = running.child.kill().await;
+    Ok(()) // al soltar el trabajo, Windows cierra el resto de procesos de Basalt
+}
+
+/// Trabajo de Windows: al cerrarse su manejador (o morir Aura) se cierra el proceso y todo lo que haya lanzado.
+#[cfg(windows)]
+mod job {
+    use std::io::Error;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    pub struct Job(isize);
+
+    impl Job {
+        pub fn holding(child: &tokio::process::Child) -> std::io::Result<Job> {
+            let process = child.raw_handle().ok_or_else(|| Error::other("el proceso ya terminó"))?;
+            // SAFETY: llamadas de kernel32 con un manejador propio y una estructura del tamaño indicado.
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return Err(Error::last_os_error());
+                }
+                let job = Job(handle as isize);
+                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let size = std::mem::size_of_val(&limits) as u32;
+                let info = std::ptr::from_ref(&limits).cast();
+                if SetInformationJobObject(handle, JobObjectExtendedLimitInformation, info, size) == 0
+                    || AssignProcessToJobObject(handle, process as HANDLE) == 0
+                {
+                    return Err(Error::last_os_error());
+                }
+                Ok(job)
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: el manejador es de este trabajo y se cierra una sola vez.
+            unsafe { CloseHandle(self.0 as HANDLE) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_tells_loading_from_ready() {
+        assert_eq!(health_state(&json!({"status": "starting", "service": "basalt"})), Some("starting"));
+        assert_eq!(health_state(&json!({"status": "ok", "service": "basalt", "loading": true})), Some("starting"));
+        assert_eq!(health_state(&json!({"status": "ok", "service": "basalt", "loading": false})), Some("ready"));
+        assert_eq!(health_state(&json!({"status": "ok"})), None);
+    }
+
+    #[test]
+    fn only_a_loaded_llm_blocks_basalt() {
+        let body = json!({"models": [
+            {"type": "embedding", "key": "e", "loaded_instances": [{}]},
+            {"type": "llm", "key": "a", "loaded_instances": []},
+        ]});
+        assert_eq!(loaded_model(&body), None);
+        let body = json!({"models": [{"type": "llm", "key": "b", "loaded_instances": [{}]}]});
+        assert_eq!(loaded_model(&body), Some("b".into()));
+    }
+
+    #[test]
+    fn draft_and_vision_only_for_qwen4() {
+        let entry = config(Path::new("C:\\m\\Qwen4-35B-A3B-NVFP4.basalt"))["models"][0].clone();
+        assert_eq!(entry["alias"], "qwen4-35b-a3b-nvfp4");
+        assert_eq!(entry["drafter"], "dflash2");
+        let entry = config(Path::new("C:\\m\\Otro.basalt"))["models"][0].clone();
+        assert!(entry.get("drafter").is_none() && entry.get("vision").is_none());
+    }
+
+    #[test]
+    fn files_and_cublas_are_checked() {
+        let root = std::env::temp_dir().join(format!("aura-brain-{}", uuid::Uuid::new_v4()));
+        let basalt = root.join("basalt");
+        let kit = root.join("NVIDIA GPU Computing Toolkit").join("CUDA");
+        std::fs::create_dir_all(basalt.join("bin")).unwrap();
+        assert!(check_files(basalt.to_str().unwrap(), "").unwrap_err().contains("basalt.exe"));
+        std::fs::write(basalt.join("bin").join("basalt.exe"), "").unwrap();
+        assert!(check_files(basalt.to_str().unwrap(), "x.gguf").unwrap_err().contains(".basalt"));
+        assert_eq!(find_cublas(&basalt, "".as_ref(), &root), None);
+        for version in ["v13.0", "v13.2"] {
+            let dir = kit.join(version).join("bin").join("x64");
+            std::fs::create_dir_all(&dir).unwrap();
+            CUBLAS.iter().for_each(|dll| std::fs::write(dir.join(dll), "").unwrap());
+        }
+        assert_eq!(find_cublas(&basalt, "".as_ref(), &root), Some(kit.join("v13.2").join("bin").join("x64")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn dropping_the_job_closes_the_process() {
+        let mut child = Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        drop(job::Job::holding(&child).unwrap());
+        tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("sigue vivo").unwrap();
+    }
+}

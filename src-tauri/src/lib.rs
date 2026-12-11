@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod ask_user;
+mod brain;
 mod conversations;
 mod diagnostics;
 pub mod ide;
@@ -148,6 +149,10 @@ pub fn run() {
             agent::cancel_agent_mission,
             agent::send_indication,
             agent::get_models,
+            brain::get_brain_status,
+            brain::save_brain_settings,
+            brain::start_basalt,
+            brain::stop_basalt,
             agent::probe_model,
             agent::get_agent_settings,
             agent::save_agent_settings,

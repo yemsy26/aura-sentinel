@@ -17,6 +17,10 @@ export interface SystemStats {
 export interface SearchHit { path: string; line: number; text: string }
 export interface CommandOutput { code: number; output: string; ms: number }
 export interface AgentProcess { id: number; vivo: boolean; comando: string }
+export interface BrainStatus {
+  lm: string | null; basalt: 'off' | 'starting' | 'ready'; percent: number | null; mine: boolean;
+  error: string | null; carpeta: string; modelo: string;
+}
 export interface AgentSettings { carpeta: string; instalado: boolean; motor: boolean; dependencias?: boolean }
 export interface Addon {
   id: string; nombre: string; repo: string; aporta: string; herramientas: string[];
@@ -82,6 +86,10 @@ export const api = {
   answer: (id: string, answer: string) => invoke<void>('submit_user_answer', { id, answer }),
   models: () => invoke<string[]>('get_models'),
   probeModel: (model: string) => invoke<ModelProbe>('probe_model', { model }),
+  brain: () => invoke<BrainStatus | null>('get_brain_status'),
+  saveBrain: (carpeta: string, modelo: string) => invoke<void>('save_brain_settings', { carpeta, modelo }),
+  startBasalt: () => invoke<void>('start_basalt'),
+  stopBasalt: () => invoke<void>('stop_basalt'),
   agentSettings: () => invoke<AgentSettings>('get_agent_settings'),
   saveAgentSettings: (carpeta: string) => invoke<AgentSettings>('save_agent_settings', { carpeta }),
   installEngine: () => invoke<string>('install_engine'),

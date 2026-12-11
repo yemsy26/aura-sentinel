@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { GitInfo, SystemStats } from '../lib/api';
+import type { BrainStatus, GitInfo, SystemStats } from '../lib/api';
 import { baseName, formatTokens, gb } from '../lib/text';
+import { brainLabel } from './Brain';
 import { Icon, type IconName } from './Icon';
 
 function Meter({ label, value, max, text }: { label: string; value: number; max: number; text: string }) {
@@ -71,7 +72,7 @@ export function TopBar(p: TopBarProps) {
         <Icon name="search" /> <span className="grow">Buscar archivo o ejecutar comando</span><span className="kbd">Ctrl+K</span>
       </button>
       <div className="topbar-right">
-        <label className="model-chip" title={p.bionic === 'err' ? 'Bionic no responde en :1235' : 'Modelo para las misiones'}>
+        <label className="model-chip" title={p.bionic === 'err' ? 'No hay ningún cerebro encendido' : 'Modelo para las misiones'}>
           <span className={`dot ${p.bionic === 'ok' ? 'ok' : p.bionic === 'err' ? 'err' : ''}`} />
           <span className="sr-only">Modelo activo</span>
           <select value={p.model} onChange={(e) => p.onModel(e.target.value)} disabled={!p.models.length}>
@@ -116,9 +117,9 @@ export function ActivityBar({ view, onView, changes, onProfile }: {
   );
 }
 
-export function StatusBar({ git, errors, warnings, server, bionic, stats, onProblems, onPreview, onGit, onToggleBottom }: {
-  git: GitInfo | null; errors: number; warnings: number; server: string | null; bionic: 'ok' | 'err' | 'unknown';
-  stats: SystemStats | null; onProblems: () => void; onPreview: () => void; onGit: () => void; onToggleBottom: () => void;
+export function StatusBar({ git, errors, warnings, server, brain, stats, onBrain, onProblems, onPreview, onGit, onToggleBottom }: {
+  git: GitInfo | null; errors: number; warnings: number; server: string | null; brain: BrainStatus | null;
+  stats: SystemStats | null; onBrain: () => void; onProblems: () => void; onPreview: () => void; onGit: () => void; onToggleBottom: () => void;
 }) {
   return (
     <footer className="statusbar" aria-label="Barra de estado">
@@ -128,7 +129,8 @@ export function StatusBar({ git, errors, warnings, server, bionic, stats, onProb
       {server && <button onClick={onPreview}><Icon name="eye" size={13} />{server.replace(/^https?:\/\//, '')}</button>}
       <div className="right">
         <button onClick={onToggleBottom} title="Panel inferior (Ctrl+J)"><Icon name="terminal" size={13} />Panel</button>
-        <span className={bionic === 'err' ? 'err' : ''}>Bionic :1235 {bionic === 'ok' ? '✓' : bionic === 'err' ? '✗' : ''}</span>
+        <button onClick={onBrain} title="Cerebro (Configuración)"
+          className={brain && !brain.lm && brain.basalt === 'off' ? 'err' : ''}>{brainLabel(brain)}</button>
         {stats && <span>CPU {Math.round(stats.cpu)}%</span>}
         {stats && <span>RAM {gb(stats.ramUsed)} / {gb(stats.ramTotal)} GB</span>}
       </div>
