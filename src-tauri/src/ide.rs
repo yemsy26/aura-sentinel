@@ -27,7 +27,12 @@ fn quiet(command: &mut Command) -> &mut Command {
 /// Salida de un programa (stdout y stderr juntos) o None si no arranca o tarda más de `secs`.
 pub(crate) async fn output(program: &str, args: &[&str], cwd: &Path, secs: u64) -> Option<(i32, String)> {
     let mut command = Command::new(program);
-    quiet(&mut command).args(args).current_dir(cwd);
+    command.args(args);
+    finish(command, cwd, secs).await
+}
+
+async fn finish(mut command: Command, cwd: &Path, secs: u64) -> Option<(i32, String)> {
+    quiet(&mut command).current_dir(cwd);
     let out = tokio::time::timeout(Duration::from_secs(secs), command.output()).await.ok()?.ok()?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -284,7 +289,13 @@ pub async fn search_workspace(workspace_path: String, query: String) -> Vec<Valu
 #[tauri::command]
 pub async fn run_command(workspace_path: String, command: String) -> Value {
     let started = std::time::Instant::now();
-    let result = output("cmd", &["/D", "/S", "/C", &command], Path::new(&workspace_path), 120).await;
+    let mut shell = Command::new("cmd");
+    // Tal cual: el escapado de `args` (`\"`) no lo entiende cmd. Con /S quita solo las comillas de fuera.
+    #[cfg(windows)]
+    shell.raw_arg(format!("/D /S /C \"{command}\""));
+    #[cfg(not(windows))]
+    shell.args(["/D", "/S", "/C", &command]);
+    let result = finish(shell, Path::new(&workspace_path), 120).await;
     let (code, text) = result.unwrap_or((-1, "No terminó en 2 minutos o no se pudo ejecutar.".into()));
     let start = text.char_indices().rev().nth(20_000).map_or(0, |(i, _)| i);
     json!({"code": code, "output": &text[start..], "ms": started.elapsed().as_millis() as u64})
@@ -330,6 +341,23 @@ pub fn get_mission_baseline(path: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn run_command_keeps_the_quotes_as_typed() {
+        let dir = std::env::temp_dir().join(format!("aura con espacios {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notas.txt"), "dos palabras\r\n").unwrap();
+        let run = |command: &str| {
+            let out = tauri::async_runtime::block_on(run_command(dir.to_string_lossy().into_owned(), command.into()));
+            (out["code"].as_i64().unwrap(), out["output"].as_str().unwrap().trim().to_string())
+        };
+        assert_eq!(run(r#"echo "a b""#), (0, r#""a b""#.into()));
+        assert_eq!(run(r#"findstr /C:"dos palabras" notas.txt"#), (0, "dos palabras".into()));
+        let quoted_program = format!(r#""{}\System32\findstr.exe" "dos" "{}""#, std::env::var("SystemRoot").unwrap(), dir.join("notas.txt").display());
+        assert_eq!(run(&quoted_program), (0, "dos palabras".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn gpu_line_is_parsed() {
