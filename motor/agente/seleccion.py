@@ -2,7 +2,8 @@
 
 Con muchas herramientas externas el modelo se satura (más esquemas en el contexto, peor elección). Regla, sin llamar al modelo:
 - un servidor sin «cuando» (o con "modo": "siempre") se ofrece siempre: es lo que ya había;
-- uno con «cuando» solo se ofrece si la orden lo nombra, coincide alguna de sus «palabras» (al inicio de una palabra) o existe
+- uno con «cuando» solo se ofrece si la orden lo nombra, coincide alguna de sus «palabras» (al inicio de una palabra; las de 4
+  letras o menos, solo enteras o en plural) o existe
   en el proyecto alguno de sus «archivos» (patrón glob en la raíz);
 - como mucho MAX_AUTO de estos por tarea (primero los nombrados, luego los de más coincidencias);
 - uno no elegido no se arranca ni ocupa contexto.
@@ -20,7 +21,9 @@ def _plano(texto: str) -> str:
 
 def _coincide(orden: str, palabra: str) -> bool:
     p = _plano(palabra).strip()
-    return bool(p) and re.search(r"(?<!\w)" + re.escape(p), orden) is not None
+    # una corta como principio de otra casa con cualquier cosa («vue» en «vuelve»): solo entera o en plural
+    fin = r"(?:es|s)?(?!\w)" if len(p) <= 4 else ""
+    return bool(p) and re.search(r"(?<!\w)" + re.escape(p) + fin, orden) is not None
 
 
 def _hay_archivo(raiz: Path, patron: str) -> bool:

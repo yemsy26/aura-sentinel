@@ -39,6 +39,14 @@ class Elegir(unittest.TestCase):
         self.assertIn("docs", seleccion.elegir(defs(), "reactivar la libreria", self.raiz)[0])
         self.assertNotIn("docs", seleccion.elegir(defs(), "migrar de preact a otra cosa", self.raiz)[0])
 
+    def test_palabra_corta_solo_entera_o_en_plural(self):
+        d = {"v": {"command": "x", "cuando": {"palabras": ["vue"]}},
+             "otro": {"command": "x", "cuando": {"palabras": ["url", "hora"]}}}
+        for orden in ("vuelve a ejecutar las pruebas", "el horario de la tienda"):
+            self.assertEqual(seleccion.elegir(d, orden, self.raiz)[0], [], orden)
+        for orden, quien in (("una app en Vue.", "v"), ("revisa estas URLs", "otro"), ("a qué horas", "otro")):
+            self.assertEqual(seleccion.elegir(d, orden, self.raiz)[0], [quien], orden)
+
     def test_nombrar_el_servidor_lo_activa(self):
         elegidos, razones = seleccion.elegir(defs(), "usa nav para mirar esto", self.raiz)
         self.assertIn("nav", elegidos)
