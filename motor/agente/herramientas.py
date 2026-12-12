@@ -18,6 +18,7 @@ from . import android, conocimiento, docker_app, ecosistemas, git_seguro, invers
 from . import mapa as mapa_repo
 from .autoria import Autoria, es_ejecutable
 from .borrados import aviso, peligrosos
+from .propio import Previos
 from .contexto import MARCA_RECORTE
 from .en_curso import sello
 from .estado_motor import MENSAJE as BLOQUEO_ESTADO
@@ -370,6 +371,7 @@ class Herramientas:
         self.conocidos: set[str] | None = None  # .py ajenos ya contados en esa foto (None: sin foto)
         self.idiomas_parcial: list[str] | None = None  # modo grande: archivos de la parte en curso (idiomas a medias)
         self.autoria = Autoria(self.raiz, self.dir_agente)  # verificar solo ejecuta lo suyo o lo que la tarea cambia
+        self.previos = Previos(self.raiz, self.dir_agente)  # lo que había al empezar: lo demás se borra sin permiso
 
     def nueva_tarea(self, paso_inicio: int = 0, texto: str = "") -> None:
         self.reescrituras.clear()
@@ -386,6 +388,7 @@ class Herramientas:
         self.inicio_tarea = paso_inicio
         if texto.strip():
             self.autoria.nueva()  # «continúa» conserva que la tarea ya cambió código y su foto de errores
+            self.previos.tomar()
             try:
                 (self.dir_agente / pantalla.SESION).unlink(missing_ok=True)  # «continúa» conserva la sesión del navegador
             except OSError:  # una carpeta con ese nombre, traída con el proyecto: las capturas irán sin sesión
@@ -394,7 +397,9 @@ class Herramientas:
             self.conocidos = set(self.autoria.ajenos(archivos(self.raiz, ".py")))
             self.muertos_previos = muertos_ahora(self.raiz) - set((self._foto() or {}).get("sin_conectar", []))
             self._guardar_foto(foto=sorted(self.muertos_previos))
-        elif not self.muertos_previos:  # 'continúa' tras reabrir Aura sigue con la foto de la tarea que continúa
+        if not texto.strip():
+            self.previos.cargar()
+        if not texto.strip() and not self.muertos_previos:  # 'continúa' tras reabrir Aura sigue con la foto de la tarea
             foto = self._foto()
             if foto is None:  # de otra carpeta, de otra versión o roto: lo que hay ahora no se exige tocar
                 self.muertos_previos = muertos_ahora(self.raiz)
@@ -787,6 +792,12 @@ class Herramientas:
         git_seguro.con_config(env, [("merge.conflictStyle", "diff3")])
         return inversa.con_herramientas(android.con_android(env))
 
+    def _entorno_de(self, comando: str) -> dict:
+        """Si lanza un script nuevo o cambiado en la tarea, Python y Node no pueden borrar lo que ya estaba."""
+        env = self._entorno()
+        lineas = [comando, *(linea for _, linea in self._scripts(comando))]
+        return self.previos.proteger(env) if self.previos.script_nuevo(lineas) else env
+
     def abrir_android_studio(self, ruta: str = ".") -> str:
         """Abre el proyecto en Android Studio, que sincroniza Gradle e instala lo que falte del SDK."""
         exe = android.android_studio()
@@ -835,7 +846,7 @@ class Herramientas:
         orden = {".py": f'"{self.python_proyecto()}" prueba.py', ".js": "node prueba.js",
                  ".ps1": "powershell -NoProfile -ExecutionPolicy Bypass -File prueba.ps1", ".bat": "cmd /c prueba.bat"}
         limite = max(5, min(int(segundos or 60), 300))
-        codigo, salida = correr(orden[extension], carpeta, limite, self._entorno())
+        codigo, salida = correr(orden[extension], carpeta, limite, self.previos.proteger(self._entorno()))
         if codigo is None:
             self._anotar(f"experimentar {lenguaje}", f"TIMEOUT {limite}s", decodificar(salida))
             return f"TIMEOUT tras {limite} s (¿espera datos o no termina?):\n{recortar(decodificar(salida), 2000)}"
@@ -873,7 +884,7 @@ class Herramientas:
             donde = linea if not origen else f"{comando}\n(el script {origen} ejecuta: {linea[:200]})"
             if motivo is None and MATAR_NOMBRE.search(linea):
                 motivo, detalle = POR_NOMBRE, donde
-            if motivo is None and PELIGROSOS.search(linea):
+            if motivo is None and PELIGROSOS.search(self.previos.sin_lo_propio(linea)):
                 motivo, detalle = DESTRUCTIVO, donde
             if motivo is None and pids_a_cerrar(linea) - set(self.propios()):
                 motivo, detalle = AJENO, donde
@@ -898,7 +909,9 @@ class Herramientas:
         if motivo == EXTERNO:
             return ("BLOQUEADO: conectarse o publicar fuera del equipo necesita el permiso del usuario y no lo dio. "
                     "Explícale qué quieres hacer y por qué, o pídele que lo haga él.")
-        return "BLOQUEADO: comando potencialmente destructivo no autorizado. Busca otra forma o pide al usuario que lo haga."
+        return ("BLOQUEADO: comando potencialmente destructivo no autorizado (lo que creaste en esta tarea sí se borra "
+                "sin permiso). No lo hagas de otra manera, tampoco con un script: déjalo como está, sigue con lo demás y "
+                "dilo en tu respuesta final.")
 
     def _pedir_permiso(self, comando: str, motivo: str) -> bool:
         try:
@@ -1009,12 +1022,13 @@ class Herramientas:
             limite = max(limite, MIN_INSTALACION)
         t0 = time.time()
         quedan = []
-        codigo, salida = correr(comando, self.raiz, limite, self._entorno(), quedan)
+        entorno = self._entorno_de(comando)
+        codigo, salida = correr(comando, self.raiz, limite, entorno, quedan)
         de_docker = ""
         if codigo and docker:
             arrancado, nota = self._abrir_docker()
             if arrancado and docker_app.repetible(comando):
-                codigo, salida = correr(comando, self.raiz, limite, self._entorno(), quedan)
+                codigo, salida = correr(comando, self.raiz, limite, entorno, quedan)
                 nota += " He repetido el comando."
             elif arrancado:
                 nota += " El comando hace más cosas que llamar a docker y no lo he repetido: ejecútalo otra vez."
@@ -1080,8 +1094,8 @@ class Herramientas:
         self.dir_agente.mkdir(exist_ok=True)
         log = self.dir_agente / f"proceso_{n}.log"
         f = open(log, "wb")  # noqa: SIM115 -- abierto mientras viva el proceso; se cierra al detenerlo
-        proc, trabajo = procesos.lanzar(comando, shell=True, cwd=self.raiz, env=self._entorno(), stdin=subprocess.DEVNULL,
-                                        stdout=f, stderr=subprocess.STDOUT,
+        proc, trabajo = procesos.lanzar(comando, shell=True, cwd=self.raiz, env=self._entorno_de(comando),
+                                        stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
         self.procesos[n] = {"proc": proc, "trabajo": trabajo, "log": log, "archivo": f, "comando": comando}
         time.sleep(4)  # captura errores de arranque

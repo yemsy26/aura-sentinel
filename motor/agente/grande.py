@@ -478,6 +478,7 @@ def ejecutar(agente, texto: str, como: str) -> str:
     if como == "nuevo":
         tarea = re.sub(r"^\s*/grande\b", "", texto, flags=re.IGNORECASE).strip() or texto
         _archivar(h.dir_agente, h.avisar_cb)
+        h.previos.tomar()  # las partes no la toman: lo que creen se podrá borrar sin permiso
         en_curso.guardar(h.dir_agente, tarea, [], archivos_pedidos(tarea), "")  # también si se cancela al planificar
         agente._salida("aviso", "Modo grande: primero un plan por partes (contexto limpio, solo lectura).")
         t0, pasos0 = time.time(), agente.pasos_totales

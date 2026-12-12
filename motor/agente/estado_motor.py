@@ -12,7 +12,7 @@ import re
 # archivos (la cartera localnet.json de las guías de Solana) siguen siendo del modelo.
 ESTADO = ("revision.json", "registro.log", "checkpoints.json", "plan.md", "plan_anterior.md", "metricas.jsonl", "resumen.md",
           "sin_usar.json", "grande.json", "grande_anterior.json", "mapa.json", "sesion_navegador.json", "escritos.json",
-          "tarea.json")
+          "tarea.json", "previos.json")
 _NOMBRES = "|".join(re.escape(n) for n in ESTADO)
 # Una ruta que cae en ese estado: un archivo de la lista, un comodín bajo .agente\ o la propia carpeta.
 _RUTA = (rf"""(?<![\w.-])\.agente(?:[\\/]+(?:{_NOMBRES})(?![\w.-])|[\\/]+(?P<glob>[^\s"'&|;<>\\/]*[*?])|[\\/]*(?=$|[\s"'&|;)<>*]))""")
