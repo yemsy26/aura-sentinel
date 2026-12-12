@@ -137,6 +137,20 @@ fn repo_programs(listing: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `git status --porcelain=v1 -z`: «XY ruta» separadas por NUL; tras un renombrado o copia va el nombre de antes.
+fn porcelain_changes(status: &str) -> Vec<Value> {
+    let mut entries = status.split('\0');
+    let mut changes = Vec::new();
+    while let Some(entry) = entries.next() {
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else { continue };
+        if code.contains(['R', 'C']) {
+            entries.next();
+        }
+        changes.push(json!({"status": code.trim(), "path": path}));
+    }
+    changes
+}
+
 /// Rama, raíz del repositorio, archivos cambiados (`git status --porcelain`, rutas relativas a la raíz,
 /// que puede estar por encima de la carpeta abierta) y últimos commits; `branch` null fuera de git.
 #[tauri::command]
@@ -149,17 +163,21 @@ pub async fn get_git_info(workspace_path: String) -> Value {
     let Ok(listing) = String::from_utf8(listing) else { return none };
     let off = repo_programs(&listing);
     let text = |out: Vec<u8>| String::from_utf8_lossy(&out).into_owned();
-    let Some((0, branch)) = git(&["rev-parse", "--abbrev-ref", "HEAD"], dir, &off, 10).await else { return none };
+    // Sin commits todavía, `rev-parse HEAD` falla y `symbolic-ref` no; con HEAD suelto, al revés.
+    let branch = match git(&["symbolic-ref", "-q", "--short", "HEAD"], dir, &off, 10).await {
+        Some((0, branch)) => branch,
+        _ => match git(&["rev-parse", "--abbrev-ref", "HEAD"], dir, &off, 10).await {
+            Some((0, branch)) => branch,
+            _ => return none,
+        },
+    };
     let root = git(&["rev-parse", "--show-toplevel"], dir, &off, 10).await.map(|o| text(o.1)).unwrap_or_default();
     let root = root.trim().replace('/', "\\");
     // Mirar dentro de un submódulo lanza git con la configuración del submódulo.
-    let args = ["status", "--porcelain=v1", "-uall", "--ignore-submodules=dirty"];
+    // Con -z las rutas llegan tal cual: sin él, las tildes salen como `\303\261` y entre comillas.
+    let args = ["status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=dirty"];
     let status = git(&args, dir, &off, 20).await.map(|o| text(o.1)).unwrap_or_default();
-    let changes: Vec<Value> = status
-        .lines()
-        .filter(|line| line.len() > 3)
-        .map(|line| json!({"status": line[..2].trim(), "path": line[3..].trim_matches('"')}))
-        .collect();
+    let changes = porcelain_changes(&status);
     let args = ["log", "--oneline", "-12", "--no-ext-diff", "--no-textconv"];
     let log = git(&args, dir, &off, 10).await.map(|o| text(o.1)).unwrap_or_default();
     json!({"branch": text(branch).trim(), "root": root, "changes": changes, "log": log.lines().collect::<Vec<_>>()})
@@ -414,6 +432,33 @@ mod tests {
         std::fs::write(ws.join("run.bat"), "@echo off").unwrap();
         let (w, p) = (ws.to_string_lossy().into_owned(), ws.join("run.bat").to_string_lossy().into_owned());
         tokio::runtime::Runtime::new().unwrap().block_on(reveal_in_folder(w, p)).unwrap();
+    }
+
+    #[test]
+    fn git_info_shows_real_names_and_repositories_without_commits() {
+        let repo = std::env::temp_dir().join(format!("aura_git_nombres_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&repo).output();
+        if git(&["init", "-q", "-b", "principal"]).is_err() {
+            return;
+        }
+        let info = || tokio::runtime::Runtime::new().unwrap().block_on(get_git_info(repo.display().to_string()));
+        std::fs::write(repo.join("año y día.txt"), "uno\n").unwrap();
+        let fresh = info();
+        assert_eq!(fresh["branch"], "principal");
+        assert_eq!(fresh["changes"], json!([{"status": "??", "path": "año y día.txt"}]));
+
+        let ident = ["-c", "user.name=a", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"];
+        git(&["add", "-A"]).unwrap();
+        assert!(git(&[&ident[..], &["commit", "-qm", "uno"]].concat()).unwrap().status.success());
+        git(&["mv", "año y día.txt", "canción.txt"]).unwrap();
+        std::fs::write(repo.join("índice.md"), "x").unwrap();
+        assert_eq!(
+            info()["changes"],
+            json!([{"status": "R", "path": "canción.txt"}, {"status": "??", "path": "índice.md"}])
+        );
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     /// m4209: abrir una carpeta copiada con su `.git` ejecutaba las órdenes que trae.
