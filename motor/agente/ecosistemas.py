@@ -829,6 +829,10 @@ def apk(base: Path, raiz: Path, inf: Informe) -> None:
     if not alineado or codigo_firma != 0:
         return
     inf.ok.append(f"{rel}: APK {paquete} {version}: aapt2 lo lee, está alineado y firmado")
+    if paquete and not re.fullmatch(r"[A-Za-z]\w*(\.[A-Za-z]\w*)+", paquete, re.ASCII):
+        inf.errores.append(f"{rel}: el nombre de paquete del manifiesto no es válido y no se prueba en el emulador: "
+                           f"{paquete[:80]!r}")
+        return
     if not paquete or not (serie := _emulador()):
         return
     codigo, salida = correr_texto(f'adb -s {serie} install -r "{entrega}"', raiz, 180, ENTORNO)

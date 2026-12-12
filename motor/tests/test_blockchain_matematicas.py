@@ -320,6 +320,23 @@ class Calcular(unittest.TestCase):
                                  ("from subprocess import run", "importar 'subprocess'")):
             self.assertIn(f"RECHAZADO: {esperado}", self.h.calcular(codigo), codigo)
 
+    def test_el_calculo_no_toca_el_sistema(self):
+        marca, secreto = self.dir / "marca.txt", self.dir / "secreto.txt"
+        secreto.write_text("dato-privado", encoding="utf-8")
+        modulos = "import statistics\nm = statistics.sys.modules\n"
+        for codigo in (f"m['n' + 't'].system({f'echo x> \"{marca}\"'!r})",
+                       f"m['i' + 'o'].open({str(marca)!r}, 'w').write('x')",
+                       f"print(m['i' + 'o'].open({str(secreto)!r}).read())"):
+            salida = self.h.calcular(modulos + codigo)
+            self.assertIn("PermissionError", salida, codigo)
+            self.assertNotIn("dato-privado", salida, codigo)
+            self.assertFalse(marca.exists(), codigo)
+
+    def test_los_modulos_que_sympy_carga_tarde_siguen_funcionando(self):
+        self.assertEqual(self.h.calcular("factorint(360)"), "{2: 3, 3: 2, 5: 1}")
+        self.assertIn("C1", self.h.calcular("f = Function('f')\ndsolve(f(x).diff(x) - f(x), f(x))"))
+        self.assertEqual(self.h.calcular("from sympy.stats import Die, E\nE(Die('d', 6))"), "7/2")
+
     def test_errores_y_limites(self):
         self.assertEqual(self.h.calcular("a = 1\nb = a / 0"), "ERROR en la línea 2: ZeroDivisionError: division by zero")
         self.assertIn("ERROR DE SINTAXIS línea 1", self.h.calcular("def f(:"))

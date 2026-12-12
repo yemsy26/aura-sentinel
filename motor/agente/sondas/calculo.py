@@ -1,10 +1,12 @@
 """Ejecuta un cálculo con SymPy leído de la entrada estándar y escribe el resultado (lo lanza matematicas.calcular).
 
 Solo cálculo: rechaza importar módulos fuera de la lista, abrir archivos, eval/exec, atributos internos (_x) y textos
-con nombres del sistema. No es una barrera de seguridad: evita que un cálculo toque el disco o la red sin pasar por los
-permisos del agente (para eso está ejecutar).
+con nombres del sistema, y mientras calcula un gancho de auditoría impide tocar archivos, procesos o red, se llegue
+como se llegue. No es un aislamiento completo: es para que eso pase por los permisos del agente (herramienta ejecutar).
 """
 import ast
+import importlib
+import os
 import re
 import sys
 import traceback
@@ -17,6 +19,49 @@ PROHIBIDOS = {"open", "exec", "eval", "compile", "__import__", "globals", "local
 TEXTO_PROHIBIDO = re.compile(r"__|\b(open|exec|eval|compile|import|os|sys|subprocess|shutil|socket|system|popen|"
                              r"remove|unlink|rmdir|urllib|requests|write)\b")
 FILA = "<calculo>"
+# Sucesos de auditoría de Python que un cálculo no necesita (abrir y listar se miran aparte, por la ruta).
+VETADOS = ("subprocess.", "os.", "ctypes.", "socket.", "winreg.", "shutil.", "tempfile.", "_winapi.", "msvcrt.",
+           "urllib.", "http.", "ftplib.", "smtplib.", "webbrowser.", "sqlite3.", "mmap.", "gc.", "signal.")
+ESCRIBIR = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+
+
+def cerrar_sistema() -> None:
+    """Desde aquí solo se puede leer lo que Python necesita para cargar módulos. No se puede deshacer."""
+    from nt import _getfullpathname as completa
+    # Todo lo que usa el gancho queda guardado aquí: el cálculo no puede cambiarlo.
+    tipo, texto, entero, negar, vetados, escribir = type, str, int, PermissionError, VETADOS, ESCRIBIR
+    raices = tuple(completa(r).lower().rstrip("\\") + "\\" for r in (sys.prefix, sys.base_prefix, *sys.path) if r)
+
+    def gancho(suceso, datos):
+        if suceso in ("open", "os.listdir", "os.scandir"):
+            ruta = datos[0]
+            if tipo(ruta) is entero:  # un descriptor ya abierto (la salida)
+                return
+            escribe = suceso == "open" and (tipo(datos[2]) is not entero or datos[2] & escribir)
+            if tipo(ruta) is texto and not escribe and (completa(ruta).lower() + "\\").startswith(raices):
+                return
+        elif not suceso.startswith(vetados):
+            return
+        raise negar(f"calcular no toca archivos, procesos ni red ({suceso}); para eso escribe un script y usa ejecutar")
+
+    sys.dont_write_bytecode = True
+    sys.addaudithook(gancho)
+
+
+def cargar_importados(arbol: ast.AST) -> None:
+    """Los módulos (permitidos) que pide el cálculo se cargan antes de cerrar: algunos tocan el sistema al cargarse."""
+    for nodo in ast.walk(arbol):
+        if isinstance(nodo, ast.Import):
+            nombres = [a.name for a in nodo.names]
+        elif isinstance(nodo, ast.ImportFrom) and nodo.module:
+            nombres = [nodo.module, *(f"{nodo.module}.{a.name}" for a in nodo.names)]
+        else:
+            continue
+        for nombre in nombres:
+            try:
+                importlib.import_module(nombre)
+            except Exception:  # noqa: BLE001  (si falta, lo dirá el propio cálculo)
+                pass
 
 
 def motivo_rechazo(arbol: ast.AST) -> str | None:
@@ -53,7 +98,9 @@ def main() -> int:
         return 3
     espacio = {"__name__": "__calculo__"}
     exec("from sympy import *\nx, y, z, t = symbols('x y z t')", espacio)  # noqa: S102  (código fijo)
+    cargar_importados(arbol)
     ultima = arbol.body.pop() if arbol.body and isinstance(arbol.body[-1], ast.Expr) else None
+    cerrar_sistema()
     try:
         exec(compile(arbol, FILA, "exec"), espacio)  # noqa: S102
         if ultima is not None:
