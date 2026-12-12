@@ -441,6 +441,18 @@ describe('Aura Sentinel', () => {
     await waitFor(() => expect(called('extension_action')).toEqual([{ action: 'mcp-desactivar', name: 'web' }]));
   });
 
+  it('la búsqueda del panel no se repite cada vez que se consultan las cifras del equipo', async () => {
+    render(<App />);
+    await screen.findByText('index.html');
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true, shiftKey: true });
+    fireEvent.change(screen.getByLabelText('Buscar en el proyecto'), { target: { value: 'hola' } });
+    await waitFor(() => expect(called('search_workspace')).toHaveLength(1));
+    const consultas = called('get_system_stats').length;
+    await waitFor(() => expect(called('get_system_stats').length).toBeGreaterThan(consultas), { timeout: 6000 });
+    await new Promise((r) => setTimeout(r, 400)); // más que la espera de 250 ms antes de buscar
+    expect(called('search_workspace')).toHaveLength(1);
+  }, 12000);
+
   it('la terminal no tumba la interfaz aunque scrollIntoView devuelva una Promise (WebView2 reciente)', async () => {
     const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = vi.fn(() => Promise.resolve()) as never;

@@ -356,6 +356,9 @@ export default function App() {
   const server = useMemo(() => processes.filter((x) => x.vivo).map((x) => serverUrl(x.comando)).find(Boolean) ?? null, [processes]);
   useEffect(() => { if (server && !previewUrl) setPreviewUrl(server); }, [server, previewUrl]);
 
+  // Estable entre renderizados: el panel repite la búsqueda cuando cambia, y App se redibuja con cada consulta del equipo.
+  const search = useCallback((q: string) => api.search(workspace ?? '', q), [workspace]);
+
   // ── Atajos ──────────────────────────────────────────────────────────────
   const toggleView = useCallback((v: SideView) => setView((cur) => (cur === v ? null : v)), []);
   useEffect(() => {
@@ -428,7 +431,7 @@ export default function App() {
           <SidePanel view={view} width={sideWidth} workspace={workspace} tree={tree} active={active} marks={marks} git={git}
             checkpoints={checkpoints} rules={rules} busy={agent.busy} onOpen={openFile}
             onRefresh={() => { void refreshTree(); void refreshProject(); }} onOpenFolder={() => void pickFolder()}
-            onSearch={(q) => api.search(workspace ?? '', q)} onRestore={restore}
+            onSearch={search} onRestore={restore}
             onAddRule={(t) => void runOrder({ tipo: 'regla', texto: t }, `Nueva regla: ${t}`)} />
           <Splitter axis="x" size={sideWidth} onSize={setSideWidth} min={180} max={520} />
         </>}
