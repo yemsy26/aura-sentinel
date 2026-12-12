@@ -370,6 +370,22 @@ describe('Aura Sentinel', () => {
     await waitFor(() => expect(called('open_addon_repo')).toEqual([{ id: 'sat-hibrido' }]));
   });
 
+  it('al volver a la ventana tras activar un motor, el panel muestra el estado nuevo', async () => {
+    const antes = responses.get_addons;
+    render(<App />);
+    await screen.findByText('index.html');
+    fireEvent.click(screen.getByRole('button', { name: 'Configuración' }));
+    const seccion = await screen.findByRole('region', { name: 'Motores complementarios' });
+    expect(await within(seccion).findByText('No activado')).toBeTruthy();
+    responses.get_addons = () => (antes(undefined) as object[]).map((a) => ({ ...a, activo: true }));
+    try {
+      fireEvent.focus(window);
+      expect(await within(seccion).findByText('✓ Activo')).toBeTruthy();
+    } finally {
+      responses.get_addons = antes;
+    }
+  });
+
   it('los servidores MCP y skills se gestionan desde Configuración y agregar uno pide confirmación', async () => {
     render(<App />);
     await screen.findByText('index.html');

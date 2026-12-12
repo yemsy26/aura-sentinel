@@ -186,15 +186,24 @@ export const SHORTCUTS: [string, string][] = [
   ['Esc', 'Cerrar diálogos'],
 ];
 
+/** La activación ocurre en otra ventana: al volver a la de Aura se lee de nuevo el estado real. */
+function useLoadAndOnFocus(load: () => void) {
+  useEffect(() => {
+    load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
+  }, []);
+}
+
 /** Motores complementarios: cada uno vive en su repositorio de GitHub y el usuario decide si lo activa. */
 function Addons({ onToast }: { onToast: (t: string, error?: boolean) => void }) {
   const [addons, setAddons] = useState<Addon[] | null>(null);
   const load = () => void api.addons().then(setAddons).catch((e) => onToast(errorText(e), true));
-  useEffect(load, []);
+  useLoadAndOnFocus(load);
   const activate = async (a: Addon) => {
     try {
       await api.activateAddon(a.id);
-      onToast(`Se abrió la activación de ${a.nombre} en otra ventana. Cuando termine, pulsa «Comprobar de nuevo».`);
+      onToast(`Se abrió la activación de ${a.nombre} en otra ventana. Al volver a Aura se comprueba sola.`);
     } catch (e) { onToast(errorText(e), true); }
   };
   const deactivate = async (a: Addon) => {
@@ -236,7 +245,7 @@ function ExtensionsPanel({ onToast }: { onToast: (t: string, error?: boolean) =>
   const [args, setArgs] = useState('');
   const [skillName, setSkillName] = useState('');
   const [skillText, setSkillText] = useState('');
-  useEffect(() => { void api.extensions().then(setExt).catch((e) => onToast(errorText(e), true)); }, []);
+  useLoadAndOnFocus(() => void api.extensions().then(setExt).catch((e) => onToast(errorText(e), true)));
   const run = async (job: () => Promise<Extensions>, done: string) => {
     try { setExt(await job()); onToast(done); return true; } catch (e) { onToast(errorText(e), true); return false; }
   };
