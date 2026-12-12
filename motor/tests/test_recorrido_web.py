@@ -110,6 +110,14 @@ class Recorrido(unittest.TestCase):
         (self.dir / "app.py").write_text("print('hola')\n", encoding="utf-8")
         self.assertIsNone(recorrer(self.dir / "app.py", sys.executable, []))
 
+    def test_no_deja_el_registro_en_temp(self):
+        (self.dir / "app.py").write_text("print('hola')\n", encoding="utf-8")
+        temporales = self.dir / "tmp"
+        temporales.mkdir()
+        with mock.patch.object(tempfile, "tempdir", str(temporales)):
+            recorrer(self.dir / "app.py", sys.executable, [])
+        self.assertEqual(list(temporales.glob("*.log")), [])
+
     def test_forma_de_una_ruta(self):
         self.assertEqual(_forma("/productos/7/editar?pagina=2&orden=x"), "/productos/{n}/editar?orden&pagina")
         self.assertEqual(_forma("/"), "/")

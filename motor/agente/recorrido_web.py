@@ -2385,9 +2385,10 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
     """Arranca entrada (en una copia del proyecto que el llamador borra después) y la recorre. None si no llegó a
     escuchar (no es un servidor, falta algo o tarda): entonces se prueba como un programa cualquiera."""
     puerto = _libre()
-    log = Path(tempfile.mkstemp(prefix="agente_web_", suffix=".log")[1])
+    descriptor, nombre = tempfile.mkstemp(prefix="agente_web_", suffix=".log")
+    log = Path(nombre)
     entorno = dict(env or os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
-    with open(log, "wb") as salida:
+    with open(descriptor, "wb") as salida:  # el de mkstemp: abierto, Windows no deja borrar el registro al acabar
         proc, trabajo = procesos.lanzar([python, str(ARRANQUE), str(entrada), str(puerto)], cwd=entrada.parent,
                                         env=entorno, stdin=subprocess.DEVNULL, stdout=salida, stderr=subprocess.STDOUT,
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
