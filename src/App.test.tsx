@@ -453,6 +453,18 @@ describe('Aura Sentinel', () => {
     expect(called('search_workspace')).toHaveLength(1);
   }, 12000);
 
+  it('mientras se arrastra un separador la vista previa no se queda con el puntero', async () => {
+    render(<App />);
+    await screen.findByText('index.html');
+    const [separador] = screen.getAllByRole('separator');
+    for (const fin of ['pointerup', 'pointercancel']) {
+      fireEvent.pointerDown(separador);
+      expect(document.body.classList.contains('arrastrando')).toBe(true);
+      fireEvent(window, new Event(fin));
+      expect(document.body.classList.contains('arrastrando')).toBe(false);
+    }
+  });
+
   it('la terminal no tumba la interfaz aunque scrollIntoView devuelva una Promise (WebView2 reciente)', async () => {
     const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = vi.fn(() => Promise.resolve()) as never;

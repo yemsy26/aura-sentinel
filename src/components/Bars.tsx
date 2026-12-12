@@ -147,17 +147,22 @@ export function Splitter({ axis, size, onSize, min, max, invert = false }: {
     const from = axis === 'x' ? e.clientX : e.clientY;
     const initial = size;
     setDragging(true);
+    // La vista previa es otro documento: si el puntero entra en ella, la ventana deja de recibirlo.
+    document.body.classList.add('arrastrando');
     const move = (ev: PointerEvent) => {
       const delta = (axis === 'x' ? ev.clientX : ev.clientY) - from;
       onSize(Math.max(min, Math.min(max, initial + (invert ? -delta : delta))));
     };
     const up = () => {
       setDragging(false);
+      document.body.classList.remove('arrastrando');
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
   return <div className={`splitter-${axis}${dragging ? ' dragging' : ''}`} onPointerDown={start} role="separator"
     aria-orientation={axis === 'x' ? 'vertical' : 'horizontal'} />;
