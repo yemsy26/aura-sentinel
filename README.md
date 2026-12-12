@@ -288,6 +288,13 @@ Al activar un motor, Aura descarga de su repositorio el ejecutable de la versió
 `.sha256` y comprueba la suma (Sat-hibrido-rust v0.2.5: 2 MB, solo CPU, no usa VRAM). Antes de activarlo comprueba que resuelve tres problemas conocidos. Queda en
 `motor\complementos\` (fuera de git); `AGENTE_SAT` permite usar otro `motor.exe`.
 
+También se puede activar **Ghidra** (`ghidra`, opcional, de terceros): descompila y analiza binarios mediante
+[pyghidra-mcp](https://github.com/clearbluejar/pyghidra-mcp). Descarga unos 710 MB (Ghidra y JDK 25). Úsalo solo
+con programas que tengas permiso para analizar.
+
+**Servidores MCP y skills:** en **Configuración → Motor** se listan, añaden, activan y quitan. Un servidor en modo
+automático solo se ofrece cuando la orden lo pide.
+
 Para añadir otro motor: una entrada en `CATALOGO` de `motor/agente/complementos.py` con su repositorio, el nombre del
 versión y el binario publicados, cómo comprobarlo y la herramienta del agente que lo usa.
 

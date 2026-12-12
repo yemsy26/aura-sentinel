@@ -5,6 +5,17 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.49] — 2026-12-12 (panel de MCP y skills, y Ghidra opcional)
+
+- **Panel de MCP y skills** (Configuración → Motor): listar, añadir, activar, desactivar y quitar sin editar archivos. Añadir un servidor pide confirmación con el comando completo y no muestra los valores de `env`.
+- **MCP por tarea:** un servidor en modo automático solo se ofrece cuando la orden lo pide (como mucho 3 por tarea). Catálogo ampliado.
+- **Ingeniería inversa con Ghidra, opcional:** se activa en «Motores complementarios». Descarga unos 710 MB (Ghidra, JDK 25 y pyghidra-mcp) y queda registrado como servidor MCP.
+- **Avisos importantes arriba** en el informe de verificación.
+- **Primer uso sin datos:** la guía de roles pide que un formulario con un selector todavía vacío avise, enlace a donde se crea y lo compruebe también el servidor.
+- **No probado:** desde la aplicación instalada; la descarga de Ghidra desde el botón.
+
+---
+
 ## [4.13.48] — 2026-12-11 (Basalt sin choques y saludos sin plan)
 
 - **Con Basalt encendido, el motor no carga otro modelo encima:** antes cargaba Qwen en Bionic sobre la GPU ocupada y todo iba muy lento. Ahora avisa y pide elegir el modelo de Basalt o apagarlo.
