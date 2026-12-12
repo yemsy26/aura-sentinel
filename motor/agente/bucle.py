@@ -148,7 +148,10 @@ class Agente:
     def _aprobar_plan(self, resultado: str) -> tuple[bool, str]:
         """El usuario revisa el plan antes de empezar: lo aprueba o pide cambios. Devuelve (sigue por aprobar, resultado)."""
         respuesta = self._preguntar("Revisa el plan antes de que empiece:\n" + self.h.plan_texto(), [APROBAR_PLAN]).strip()
-        if not respuesta or respuesta == APROBAR_PLAN:
+        if not respuesta:  # la pregunta se cortó (cancelar, interfaz sin respuesta): no es un «sí»
+            self._log("PLAN sin respuesta: no se aprueba")
+            return True, resultado + "\n[El usuario NO ha aprobado el plan: no cambies archivos.]"
+        if respuesta == APROBAR_PLAN:
             self._log("PLAN aprobado por el usuario")
             return False, resultado + "\n[El usuario APROBÓ el plan: empieza por el paso 1.]"
         self._log(f"PLAN: el usuario pide cambios: {respuesta}")

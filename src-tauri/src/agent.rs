@@ -752,8 +752,20 @@ async fn answer_question(app: &AppHandle, session: &mut Session, event: &Value) 
         .as_array()
         .map(|o| o.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
-    let answer = crate::ask_user::ask_user_async(app, question, options, "pregunta".into()).await.unwrap_or_default();
-    send(session, json!({"tipo": "respuesta", "texto": answer})).await
+    let asked = crate::ask_user::ask_user_async(app, question, options, "pregunta".into()).await;
+    match answer_order(asked, is_agent_cancelled())? {
+        Some(order) => send(session, order).await,
+        None => Ok(()), // sin respuesta: el bucle ve la cancelación y cierra el motor
+    }
+}
+
+/// Lo que se envía al motor tras una pregunta. Al cancelar no se le manda nada: una respuesta vacía le haría seguir.
+fn answer_order(asked: Result<String, String>, cancelled: bool) -> Result<Option<Value>, String> {
+    match asked {
+        Ok(answer) => Ok(Some(json!({"tipo": "respuesta", "texto": answer}))),
+        Err(_) if cancelled => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Preferencias del perfil local, para que el agente las conozca desde el primer mensaje.
@@ -989,6 +1001,13 @@ pub fn get_agent_rules(app: AppHandle) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_question_sends_no_answer() {
+        assert_eq!(answer_order(Err("cancelada".into()), true), Ok(None));
+        assert_eq!(answer_order(Err("sin ventana".into()), false), Err("sin ventana".into()));
+        assert_eq!(answer_order(Ok("sí".into()), false), Ok(Some(json!({"tipo": "respuesta", "texto": "sí"}))));
+    }
 
     #[test]
     fn notices_changed_engine_requirements() {

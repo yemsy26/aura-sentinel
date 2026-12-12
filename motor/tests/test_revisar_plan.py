@@ -71,6 +71,20 @@ class RevisarPlan(unittest.TestCase):
         self.assertIn("pie de página", preguntas[1]["pregunta"])
         self.assertEqual((self.dir / "index.html").read_text(encoding="utf-8"), "<p>hola</p><footer>pie</footer>")
 
+    def test_sin_respuesta_el_plan_no_se_aprueba(self):
+        # Aura manda texto vacío si la pregunta se corta (por ejemplo, al cancelar): no es un «sí».
+        enviados, _ = self.mision([
+            llamada("plan", pasos=["Crear index.html"]),
+            llamada("escribir", ruta="index.html", contenido="<p>hola</p>"),
+            {"content": "Listo.", "tool_calls": [], "finish_reason": "stop", "usage": {}},
+        ], [{"tipo": "tarea", "texto": "crea una página", "revisar_plan": True},
+            {"tipo": "respuesta", "texto": ""},
+            {"tipo": "salir"}])
+        r = self.resultados(enviados)
+        self.assertNotIn("APROBÓ", r[0])
+        self.assertIn("RECHAZADO: el usuario quiere revisar el plan", r[1])
+        self.assertFalse((self.dir / "index.html").exists())
+
     def test_sin_la_opcion_el_camino_de_siempre(self):
         enviados, eventos = self.mision([
             llamada("escribir", ruta="index.html", contenido="<p>hola</p>"),
