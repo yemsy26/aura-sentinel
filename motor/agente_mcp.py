@@ -3,6 +3,7 @@
 Carpeta inicial: variable AGENTE_RAIZ. El modelo puede cambiarla con la herramienta proyecto(ruta).
 """
 import atexit
+import functools
 import os
 import sys
 from pathlib import Path
@@ -27,7 +28,18 @@ mcp = FastMCP("agente-local")
 atexit.register(lambda: H.detener_todos())
 
 
-@mcp.tool(description="Muestra la carpeta del proyecto actual o la cambia (ruta absoluta; se crea si no existe). "
+def herramienta(descripcion: str):
+    """Como mcp.tool, contando cada llamada como un paso: sin bucle, «probado después de escribir» no significaba nada."""
+    def registrar(funcion):
+        @functools.wraps(funcion)
+        def con_paso(*args, **kwargs):
+            H.paso += 1
+            return funcion(*args, **kwargs)
+        return mcp.tool(description=descripcion)(con_paso)
+    return registrar
+
+
+@herramienta("Muestra la carpeta del proyecto actual o la cambia (ruta absoluta; se crea si no existe). "
                       "Llámala primero con la carpeta que indique el usuario.")
 def proyecto(ruta: str = "") -> str:
     global H
@@ -39,82 +51,82 @@ def proyecto(ruta: str = "") -> str:
     return f"Proyecto: {H.raiz}\n{H.listar('.', 1)}" + (f"\nPlan:\n{plan}" if plan else "")
 
 
-@mcp.tool(description=D["plan"])
+@herramienta(D["plan"])
 def plan(pasos: list[str]) -> str:
     return H.plan(pasos)
 
 
-@mcp.tool(description=D["paso_hecho"])
+@herramienta(D["paso_hecho"])
 def paso_hecho(numero: int, nota: str = "") -> str:
     return H.paso_hecho(numero, nota)
 
 
-@mcp.tool(description=D["listar"])
+@herramienta(D["listar"])
 def listar(ruta: str = ".", profundidad: int = 2) -> str:
     return H.listar(ruta, profundidad)
 
 
-@mcp.tool(description=D["leer"])
+@herramienta(D["leer"])
 def leer(ruta: str, desde: int = 1, lineas: int = 200) -> str:
     return H.leer(ruta, desde, lineas)
 
 
-@mcp.tool(description=D["buscar"])
+@herramienta(D["buscar"])
 def buscar(patron: str, ruta: str = ".", extension: str = "") -> str:
     return H.buscar(patron, ruta, extension)
 
 
-@mcp.tool(description=D["escribir"])
-def escribir(ruta: str, contenido: str) -> str:
-    return H.escribir(ruta, contenido)
+@herramienta(D["escribir"])
+def escribir(ruta: str, contenido: str, anadir: bool = False) -> str:
+    return H.escribir(ruta, contenido, anadir)
 
 
-@mcp.tool(description=D["editar"])
+@herramienta(D["editar"])
 def editar(ruta: str, buscar: str, reemplazar: str) -> str:
     return H.editar(ruta, buscar, reemplazar)
 
 
-@mcp.tool(description=D["ejecutar"])
+@herramienta(D["ejecutar"])
 def ejecutar(comando: str, segundos: int = 120, fondo: bool = False) -> str:
     return H.ejecutar(comando, segundos, fondo)
 
 
-@mcp.tool(description=D["procesos"])
+@herramienta(D["procesos"])
 def procesos(accion: str = "listar", id: int = 0) -> str:
     return H.procesos_cmd(accion, id)
 
 
-@mcp.tool(description=D["crear_bat"])
+@herramienta(D["crear_bat"])
 def crear_bat(nombre: str, comandos: list[str], descripcion: str = "", usar_venv: bool = False) -> str:
     return H.crear_bat(nombre, comandos, descripcion, usar_venv)
 
 
-@mcp.tool(description=D["web_buscar"])
+@herramienta(D["web_buscar"])
 def web_buscar(consulta: str) -> str:
     return H.web_buscar(consulta)
 
 
-@mcp.tool(description=D["web_leer"])
+@herramienta(D["web_leer"])
 def web_leer(url: str, buscar: str = "") -> str:
     return H.web_leer(url, buscar)
 
 
-@mcp.tool(description=D["investigar"])
+@herramienta(D["investigar"])
 def investigar(pregunta: str, web: bool = False) -> str:
     return H.investigar(pregunta, web)
 
 
-@mcp.tool(description=D["guia"])
+@herramienta(D["guia"])
 def guia(tema: str) -> str:
     return H.guia(tema)
 
 
-@mcp.tool(description=D["version"])
+@herramienta(D["version"])
 def version(paquete: str, ecosistema: str = "pypi") -> str:
     return H.version(paquete, ecosistema)
 
 
-@mcp.tool(description=D["verificar"])
+@herramienta(D["verificar"])
 def verificar(ruta: str = ".", segundos: int = 8) -> str:
     return H.verificar_cmd(ruta, segundos)
 
@@ -130,48 +142,48 @@ def _revisor(requisitos: str, enfoque: str) -> tuple[str, bool]:
                           H.evidencia_texto())
 
 
-@mcp.tool(description=D["revisar"] + " En 'requisitos' copia lo que pidió el usuario.")
+@herramienta(D["revisar"] + " En 'requisitos' copia lo que pidió el usuario.")
 def revisar(requisitos: str, enfoque: str = "") -> str:
     H.revisar_cb = _revisor
     return H.revisar_cmd(requisitos, enfoque)
 
 
-@mcp.tool(description=D["restaurar"])
+@herramienta(D["restaurar"])
 def restaurar(checkpoint: int = 0) -> str:
     return H.restaurar(checkpoint)
 
 
-@mcp.tool(description=D["calcular"])
+@herramienta(D["calcular"])
 def calcular(codigo: str, segundos: int = 30) -> str:
     return H.calcular(codigo, segundos)
 
 
-@mcp.tool(description=D["resolver_sat"])
+@herramienta(D["resolver_sat"])
 def resolver_sat(archivo: str, segundos: int = 60, modelo: str = "") -> str:
     return H.resolver_sat(archivo, segundos, modelo)
 
 
-@mcp.tool(description=D["aprender"])
+@herramienta(D["aprender"])
 def aprender(leccion: str, tema: str = "") -> str:
     return H.aprender(leccion, tema)
 
 
-@mcp.tool(description=D["experimentar"])
+@herramienta(D["experimentar"])
 def experimentar(codigo: str, lenguaje: str = "python", segundos: int = 60) -> str:
     return H.experimentar(codigo, lenguaje, segundos)
 
 
-@mcp.tool(description=D["abrir_android_studio"])
+@herramienta(D["abrir_android_studio"])
 def abrir_android_studio(ruta: str = ".") -> str:
     return H.abrir_android_studio(ruta)
 
 
-@mcp.tool(description=D["ver_pantalla"])
+@herramienta(D["ver_pantalla"])
 def ver_pantalla(ruta: str = "", pregunta: str = "", segundos: int = 2) -> str:
     return H.ver_pantalla(ruta, pregunta, segundos)
 
 
-@mcp.tool(description=D["git"] + " Sin consola para confirmar: lo destructivo se bloquea.")
+@herramienta(D["git"] + " Sin consola para confirmar: lo destructivo se bloquea.")
 def git(accion: str = "estado", mensaje: str = "", nombre: str = "", ruta: str = "", comando: str = "") -> str:
     return H.git(accion, mensaje, nombre, ruta, comando)
 
