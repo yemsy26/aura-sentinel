@@ -104,6 +104,8 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
         <div><button className="btn" onClick={() => open('basalt')}>Descargar Basalt (versión probada)</button></div>
         {row('Carpeta de Basalt', carpeta, setFolder, true)}
         {row('Archivo del modelo (.basalt)', modelo, setModel, false)}
+        <span className="muted">Al encender, los demás .basalt de su carpeta quedan también en el selector de modelo. Basalt
+          carga uno a la vez: cambiar de modelo tarda lo que tarde en leerlo del disco.</span>
         <div className="card">
           <strong>Modelos para Basalt</strong>
           <span className="muted">«Cabe» es justo: con el modelo probado quedaron 3 GB de RAM libres en un equipo

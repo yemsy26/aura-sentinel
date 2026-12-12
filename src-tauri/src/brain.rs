@@ -96,13 +96,13 @@ fn health_state(body: &Value) -> Option<&'static str> {
 pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
     let client = client()?;
     let (lm, health) = tokio::join!(lm_server(&client), get_json(&client, format!("{BASALT}/health")));
-    // El nombre con el que Basalt sirve su modelo: la interfaz lo elige al quedar listo.
+    // El nombre con el que Basalt sirve el modelo que tiene en memoria: la interfaz lo elige al quedar listo.
     let seen = health.as_ref().and_then(health_state);
     let served = match seen {
         Some("ready") => get_json(&client, format!("{BASALT}/v1/models")).await,
         _ => None,
     };
-    let served = served.and_then(|body| basalt_rows(&body).first().map(|row| row["key"].clone()));
+    let served = served.and_then(|body| served_model(&body));
     let mut slot = SLOT.lock().await;
     if let Some(Ok(Some(status))) = slot.running.as_mut().map(|r| r.child.try_wait()) {
         let tail = config_dir(&app).map(|dir| log_tail(&dir.join("basalt").join("servidor.log"))).unwrap_or_default();
@@ -122,6 +122,13 @@ pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
         "modelo": modelo,
         "usa": usa,
     }))
+}
+
+/// Con varios modelos registrados, el que está en memoria; si ninguno lo está, el primero.
+fn served_model(body: &Value) -> Option<Value> {
+    let loaded = body["data"].as_array().into_iter().flatten()
+        .find(|row| row["owned_by"] == "basalt" && row["status"]["value"] == "loaded");
+    loaded.map(|row| row["id"].clone()).or_else(|| basalt_rows(body).first().map(|row| row["key"].clone()))
 }
 
 fn log_tail(path: &Path) -> String {
@@ -149,7 +156,7 @@ fn find_cublas(basalt: &Path, path_var: &std::ffi::OsStr, program_files: &Path) 
 }
 
 /// La configuración probada con GPU. El borrador especulativo y la visión solo se han probado con Qwen4.
-fn config(model: &Path) -> Value {
+fn entry(model: &Path) -> Value {
     let alias = model.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
     let mut entry = json!({"model": model.to_string_lossy(), "alias": alias, "kv": "int8", "max-context": 65536});
     if alias.starts_with("qwen4") {
@@ -157,12 +164,33 @@ fn config(model: &Path) -> Value {
         entry["drafter"] = json!("dflash2");
         entry["spec"] = json!(8);
     }
+    entry
+}
+
+/// Registra el modelo elegido y los demás `.basalt` de su carpeta, para cambiar entre ellos desde el selector.
+/// Basalt carga uno a la vez y al arrancar el primero de la lista: el elegido.
+fn config(model: &Path) -> Value {
+    let mut others: Vec<PathBuf> = model
+        .parent()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && is_basalt(p) && p.file_name() != model.file_name())
+        .collect();
+    others.sort();
+    let models: Vec<Value> = std::iter::once(model).chain(others.iter().map(PathBuf::as_path)).map(entry).collect();
     json!({
         "version": 2,
-        "models": [entry],
+        "models": models,
         "engine": {"resident-experts": true, "ple-io": "direct", "vram-reserve-mib": 700},
         "server": {"host": "127.0.0.1", "port": 8088, "request-lines": true},
     })
+}
+
+fn is_basalt(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("basalt"))
 }
 
 fn check_files(carpeta: &str, modelo: &str) -> Result<(PathBuf, PathBuf), String> {
@@ -171,7 +199,7 @@ fn check_files(carpeta: &str, modelo: &str) -> Result<(PathBuf, PathBuf), String
         return Err("Elige la carpeta de Basalt: debe contener bin\\basalt.exe.".into());
     }
     let model = PathBuf::from(modelo);
-    if !model.is_file() || !model.extension().is_some_and(|e| e.eq_ignore_ascii_case("basalt")) {
+    if !model.is_file() || !is_basalt(&model) {
         return Err("Elige el archivo del modelo (.basalt).".into());
     }
     Ok((exe, model))
@@ -380,6 +408,29 @@ mod tests {
         assert_eq!(entry["drafter"], "dflash2");
         let entry = config(Path::new("C:\\m\\Otro.basalt"))["models"][0].clone();
         assert!(entry.get("drafter").is_none() && entry.get("vision").is_none());
+    }
+
+    #[test]
+    fn the_other_models_of_the_folder_are_registered_after_the_chosen_one() {
+        let dir = std::env::temp_dir().join(format!("aura-models-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("carpeta.basalt")).unwrap();
+        for name in ["Qwen4-A.basalt", "Qwen4-B.basalt", "Otro.BASALT", "notas.txt"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let models = config(&dir.join("Qwen4-B.basalt"))["models"].clone();
+        let aliases: Vec<&str> = models.as_array().unwrap().iter().filter_map(|m| m["alias"].as_str()).collect();
+        assert_eq!(aliases, ["qwen4-b", "otro", "qwen4-a"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_served_model_is_the_one_in_memory() {
+        let row = |id: &str, status: &str| json!({"id": id, "owned_by": "basalt", "status": {"value": status}});
+        let body = json!({"data": [row("a", "unloaded"), row("b", "loaded")]});
+        assert_eq!(served_model(&body), Some(json!("b")));
+        let body = json!({"data": [row("a", "unloaded"), row("b", "unloaded")]});
+        assert_eq!(served_model(&body), Some(json!("a")));
+        assert_eq!(served_model(&json!({"data": []})), None);
     }
 
     #[test]
