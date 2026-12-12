@@ -127,6 +127,13 @@ describe('Aura Sentinel', () => {
     expect(abiertas).toEqual([{ page: 'lmstudio' }, { page: 'Hy4-flash' }]);
   });
 
+  it('antes de saber qué hay guardado, elegir cerebro no borra las rutas', async () => {
+    render(<App />);  // `get_brain_status` todavía no ha respondido
+    fireEvent.click(await screen.findByRole('button', { name: /^Cerebro/ }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Cerebro que usarás' })).getByRole('button', { name: 'Basalt' }));
+    expect(called('save_brain_settings')).toEqual([]);
+  });
+
   it('con LM Studio elegido el aviso no ofrece encender Basalt', async () => {
     cerebro = { ...sinCerebro, carpeta: 'C:\\basalt', modelo: 'C:\\m.basalt' };
     render(<App />);

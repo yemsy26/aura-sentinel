@@ -92,8 +92,8 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
             : 'Puedes usar LM Studio (o Bionic) o Basalt. No cargues un modelo en los dos a la vez.'}</span>
       </div>}
       <div className="seg" role="group" aria-label="Cerebro que usarás">
-        <button aria-pressed={usa === 'lm'} onClick={() => choose('lm')}>LM Studio o Bionic</button>
-        <button aria-pressed={usa === 'basalt'} onClick={() => choose('basalt')}>Basalt</button>
+        <button aria-pressed={usa === 'lm'} disabled={!brain} onClick={() => choose('lm')}>LM Studio o Bionic</button>
+        <button aria-pressed={usa === 'basalt'} disabled={!brain} onClick={() => choose('basalt')}>Basalt</button>
       </div>
       {usa === 'lm' ? <>
         <p className="muted" style={{ margin: 0 }}>Instálalo, descarga en él un modelo y cárgalo. Aura lo detecta sola.</p>
