@@ -51,7 +51,7 @@ def _raiz(raiz: Path | None) -> Path:
     return raiz or RAIZ_INSTALACION
 
 
-def _leer_mcp(raiz: Path) -> dict:
+def leer_mcp(raiz: Path) -> dict:
     archivo = raiz / "mcp.json"
     if not archivo.is_file():
         return {}
@@ -65,7 +65,7 @@ def _leer_mcp(raiz: Path) -> dict:
     return datos
 
 
-def _guardar_mcp(raiz: Path, datos: dict) -> None:
+def guardar_mcp(raiz: Path, datos: dict) -> None:
     archivo = raiz / "mcp.json"
     temporal = archivo.with_name("mcp.json.tmp")
     temporal.write_text(json.dumps(datos, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -103,13 +103,13 @@ def mcp_agregar(definicion: dict, raiz: Path | None = None) -> None:
             isinstance(cuando.get(k, []), list) and all(isinstance(x, str) for x in cuando.get(k, []))
             for k in ("palabras", "archivos"))):
         raise ValueError("«cuando» debe ser {\"palabras\": [textos], \"archivos\": [patrones]}.")
-    datos = _leer_mcp(raiz)
+    datos = leer_mcp(raiz)
     servidores = datos.setdefault("mcpServers", {})
     if nombre in servidores:
         raise ValueError(f"Ya hay un servidor «{nombre}». Quítalo primero si quieres reemplazarlo.")
     servidores[nombre] = {"command": comando.strip(), "args": args, **({"env": env} if env else {}),
                           **({"cuando": cuando} if cuando else {})}
-    _guardar_mcp(raiz, datos)
+    guardar_mcp(raiz, datos)
 
 
 def _servidor(datos: dict, nombre: str) -> dict:
@@ -121,13 +121,13 @@ def _servidor(datos: dict, nombre: str) -> dict:
 
 def mcp_activar(nombre: str, activo: bool, raiz: Path | None = None) -> None:
     raiz = _raiz(raiz)
-    datos = _leer_mcp(raiz)
+    datos = leer_mcp(raiz)
     servidor = _servidor(datos, nombre)
     if activo:
         servidor.pop("disabled", None)
     else:
         servidor["disabled"] = True
-    _guardar_mcp(raiz, datos)
+    guardar_mcp(raiz, datos)
 
 
 def mcp_modo(nombre: str, modo: str, raiz: Path | None = None) -> None:
@@ -135,21 +135,21 @@ def mcp_modo(nombre: str, modo: str, raiz: Path | None = None) -> None:
     raiz = _raiz(raiz)
     if modo not in MODOS:
         raise ValueError(f"Modo no válido: {' o '.join(MODOS)}.")
-    datos = _leer_mcp(raiz)
+    datos = leer_mcp(raiz)
     servidor = _servidor(datos, nombre)
     if modo == "siempre":
         servidor["modo"] = "siempre"
     else:
         servidor.pop("modo", None)
-    _guardar_mcp(raiz, datos)
+    guardar_mcp(raiz, datos)
 
 
 def mcp_quitar(nombre: str, raiz: Path | None = None) -> None:
     raiz = _raiz(raiz)
-    datos = _leer_mcp(raiz)
+    datos = leer_mcp(raiz)
     _servidor(datos, nombre)
     del datos["mcpServers"][nombre]
-    _guardar_mcp(raiz, datos)
+    guardar_mcp(raiz, datos)
 
 
 def _ruta_skill(raiz: Path, nombre: str, apagado: bool) -> Path | None:
@@ -210,7 +210,7 @@ def _descripcion(ruta: Path) -> str:
 
 def listar(raiz: Path | None = None) -> dict:
     raiz = _raiz(raiz)
-    servidores = _leer_mcp(raiz).get("mcpServers", {})
+    servidores = leer_mcp(raiz).get("mcpServers", {})
     mcp = [{"nombre": n, "command": str(d.get("command", "")), "args": len(d.get("args") or []),
             "claves": sorted((d.get("env") or {}).keys()) if isinstance(d.get("env"), dict) else [],
             "activo": not d.get("disabled"),
