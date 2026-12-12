@@ -5,6 +5,14 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.50] — 2026-12-12 (el panel muestra el estado nuevo)
+
+- **Arreglado:** tras activar un motor complementario (Ghidra o el SAT) el panel seguía diciendo «Activar». Ahora Configuración relee motores, servidores MCP y skills al volver a la ventana.
+- La descarga de Ghidra desde el botón funcionó en la 4.13.49 instalada.
+- **No probado:** este arreglo desde la aplicación instalada.
+
+---
+
 ## [4.13.49] — 2026-12-12 (panel de MCP y skills, y Ghidra opcional)
 
 - **Panel de MCP y skills** (Configuración → Motor): listar, añadir, activar, desactivar y quitar sin editar archivos. Añadir un servidor pide confirmación con el comando completo y no muestra los valores de `env`.
