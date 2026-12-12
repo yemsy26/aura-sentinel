@@ -252,8 +252,7 @@ body.arrastrando iframe { pointer-events: none; }
   background: var(--accent); border: 0; border-radius: 8px; color: var(--bg); }
 .send.stop { background: var(--err); }
 .composer-bar > .dim { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.review-plan { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dim); white-space: nowrap; cursor: pointer; }
-.review-plan input { margin: 0; accent-color: var(--accent); }
+.mode { font-size: 12px; color: var(--dim); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; cursor: pointer; }
 .card.result { margin-top: 8px; }
 .card.result .capture { max-height: 200px; object-fit: contain; align-self: flex-start; }
 .result-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

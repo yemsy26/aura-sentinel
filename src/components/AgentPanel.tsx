@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PHASE_LABEL, toolLabel, type AgentState, type ChatItem, type PlanItem, type RunEntry, type Step, type Summary } from '../lib/agent';
-import { api, type PendingMission, ChatInfo } from '../lib/api';
+import { api, MODES, type Mode, type PendingMission, ChatInfo } from '../lib/api';
 import { formatElapsed, formatTokens, joinPath, markdown, relativePath } from '../lib/text';
 import { Meter } from './Bars';
 import { Icon, type IconName } from './Icon';
@@ -30,8 +30,8 @@ interface Props {
   onOpenFile: (path: string) => void;
   onOpenUrl: (url: string) => void;
   draft?: { text: string; id: number } | null; // texto que llega del editor («Pedir al agente sobre esto»)
-  reviewPlan?: boolean;
-  onReviewPlan?: (value: boolean) => void;
+  mode?: Mode;
+  onMode?: (value: Mode) => void;
 }
 
 export function AgentPanel(p: Props) {
@@ -423,8 +423,10 @@ function Composer(p: Props) {
         <div className="composer-bar">
           <button className="icon-btn bordered" aria-label="Adjuntar archivo" title="Adjuntar archivo" onClick={attach} disabled={!p.workspace}>
             <Icon name="attach" /></button>
-          <label className="review-plan" title="El agente te enseña el plan y espera a que lo apruebes o pidas cambios antes de tocar nada">
-            <input type="checkbox" checked={!!p.reviewPlan} onChange={(e) => p.onReviewPlan?.(e.target.checked)} />Revisar el plan</label>
+          <select className="mode" aria-label="Modo" value={p.mode ?? 'asistido'} disabled={p.state.busy}
+            title={MODES[p.mode ?? 'asistido'].help} onChange={(e) => p.onMode?.(e.target.value as Mode)}>
+            {Object.entries(MODES).map(([value, m]) => <option key={value} value={value}>{m.label}</option>)}
+          </select>
           <span className="dim" style={{ fontSize: 12 }}>Enter envía · Shift+Enter salto de línea</span>
           {p.state.busy && <button className="send stop" aria-label="Detener" title="Detener" onClick={p.onStop}><Icon name="stop" /></button>}
           {(!p.state.busy || text.trim()) &&

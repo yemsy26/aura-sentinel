@@ -54,17 +54,17 @@ export function BottomPanel(p: Props) {
               <li key={i} className="problem">
                 <Icon name={x.severity === 'error' ? 'error' : 'warning'} className={x.severity === 'error' ? 'err' : 'warn'} />
                 <span className="grow">{x.text}</span>
-                <span className="src">{x.source === 'ver_pantalla' ? 'captura' : x.source}</span>
+                <span className="src">{x.source === 'ver_pantalla' ? 'captura' : x.source === 'ejecutar' ? 'orden' : x.source}</span>
               </li>
             ))}
             <li className="problem">
               <button className="btn small" disabled={p.busy}
-                onClick={() => p.onAskAgent('Corrige estos problemas de la última verificación:\n' + p.problems.map((x) => `- ${x.text}`).join('\n'))}>
+                onClick={() => p.onAskAgent('Corrige estos problemas:\n' + p.problems.map((x) => `- ${x.text}`).join('\n'))}>
                 <Icon name="spark" size={14} />Pedir al agente que los corrija
               </button>
             </li>
           </ul>
-        ) : <div className="empty">Sin problemas. Aparecen al verificar el proyecto o al revisar la pantalla.</div>)}
+        ) : <div className="empty">Sin problemas. Aparecen al verificar, al revisar la pantalla y cuando falla una orden del agente.</div>)}
         {p.tab === 'processes' && <>
           <div className="preview-bar">
             <span className="muted grow">Procesos que el agente dejó en marcha (servidores, juegos…)</span>

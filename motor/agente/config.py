@@ -18,6 +18,8 @@ DEFECTO = {
     # medido con un sistema de negocio completo: terminaba 1 de 2 con 100 y 3 de 6 con 150; lo corto no llega al límite
     # m4170/m4171: con 150 dos de cuatro negocios no terminaron por unos 20-25 pasos; las que terminan: p90 151, máx. 200 (123 carpetas)
     "max_pasos": 200,
+    # modo Autónomo de Aura: al llegar a max_pasos sigue otro tramo si hubo avance, hasta este tope
+    "max_pasos_autonomo": 600,
     # 0 = automático (proporcional al contexto cargado)
     "max_chars_resultado": 0,
     "timeout_comando": 120,

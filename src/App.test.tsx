@@ -288,19 +288,21 @@ describe('Aura Sentinel', () => {
     expect(screen.getByText('ssh u@h "ls"')).toBeTruthy();
   });
 
-  it('revisar el plan se recuerda y viaja con la misión; al terminar se ve el resultado', async () => {
+  it('el modo se recuerda y viaja con la misión; al terminar se ve el resultado', async () => {
     render(<App />);
     await screen.findByText('index.html');
     await waitFor(() => expect(listeners.has('file-updated')).toBe(true));
-    fireEvent.click(screen.getByLabelText('Revisar el plan'));
-    expect(localStorage.getItem('aura_revisar_plan')).toBe('true');
+    const mode = screen.getByLabelText('Modo') as HTMLSelectElement;
+    expect(mode.value).toBe('asistido');
+    fireEvent.change(mode, { target: { value: 'autonomo' } });
+    expect(localStorage.getItem('aura_modo')).toContain('autonomo');
     fireEvent.click(screen.getByRole('button', { name: 'pedir desde el editor' }));
     const box = screen.getByLabelText('Instrucción para el agente') as HTMLTextAreaElement;
     expect(box.value).toBe('@index.html (líneas 2-4) ');
     fireEvent.change(box, { target: { value: `${box.value}añade un título`, selectionStart: 40 } });
     fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() => expect(called('process_user_prompt')).toHaveLength(1));
-    expect(called('process_user_prompt')[0]).toMatchObject({ reviewPlan: true });
+    expect(called('process_user_prompt')[0]).toMatchObject({ mode: 'autonomo' });
     emit('agent-event', { tipo: 'paso', paso: 1, herramienta: 'verificar', detalle: '', resultado: 'VERIFICACIÓN (web): 0 ERRORES, 0 AVISOS',
       error: false, salida: '' });
     emit('file-updated', { path: 'C:\\ws\\index.html' });

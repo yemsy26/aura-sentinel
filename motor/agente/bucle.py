@@ -128,6 +128,8 @@ class Agente:
         self.emitir = None  # modo --json: emitir(tipo, **datos) publica un evento para el IDE
         self.responder = None  # modo --json: responder(tipo, **datos) espera la respuesta del usuario
         self.revisar_plan = False  # el usuario aprueba el plan antes de que se cambie nada (opción de Aura)
+        self.autonomo = False  # modo Autónomo de Aura: sin permisos ni preguntas; lo que los pide no se ejecuta
+        self.bloqueados: list[tuple[str, str]] = []  # (motivo, comando) rechazados en modo Autónomo
 
     # ---------- utilidades de consola ----------
     def _confirmar(self, comando: str, motivo: str = "ejecutar un comando potencialmente destructivo") -> bool:
@@ -229,6 +231,8 @@ class Agente:
         if self.emitir:
             evento = {"paso": paso, "herramienta": nombre, "detalle": visible[:300], "resultado": primera[:300],
                       "error": malo, "salida": resultado[:2000]}
+            if nombre == "ejecutar" and len(resultado) > 2000:  # el resumen de las pruebas está al final
+                evento["salida"] = f"{resultado[:500]}\n[...]\n{resultado[-1500:]}"
             if nombre in ("plan", "paso_hecho"):
                 evento["plan"] = self.h.plan_texto()
             self.emitir("paso", **evento)
@@ -245,6 +249,36 @@ class Agente:
     def tarea(self, texto: str, max_pasos: int | None = None, requeridos: set[str] | None = None,
               etiqueta: str = "") -> str:
         """Un mandato del usuario. Con max_pasos es una parte del modo grande (no se vuelve a enrutar)."""
+        if max_pasos is None and self.autonomo:
+            return self._sin_nadie(texto, requeridos, etiqueta)
+        return self._enrutar(texto, max_pasos, requeridos, etiqueta)
+
+    def _sin_nadie(self, texto: str, requeridos: set[str] | None, etiqueta: str) -> str:
+        """Modo Autónomo: nadie da permisos ni contesta. Lo destructivo o que sale del equipo se rechaza, se sigue,
+        y el resumen final dice qué no se ejecutó."""
+        antes = self.h.confirmar, self.h.preguntar_cb
+        self.bloqueados = []
+
+        def rechazar(comando: str, motivo: str = "comando potencialmente destructivo") -> bool:
+            if (motivo, comando) not in self.bloqueados:
+                self.bloqueados.append((motivo, comando))
+                self._salida("nota", f"· Bloqueado en modo Autónomo: {comando[:200]}", "amarillo")
+            return False
+
+        self.h.confirmar, self.h.preguntar_cb = rechazar, None
+        try:
+            respuesta = self._enrutar(texto, None, requeridos, etiqueta)
+        finally:
+            self.h.confirmar, self.h.preguntar_cb = antes
+        if not self.bloqueados:
+            return respuesta
+        lista = "".join(f"\n- {motivo}: {' '.join(comando.split())[:200]}" for motivo, comando in self.bloqueados[:10])
+        if len(self.bloqueados) > 10:
+            lista += f"\n- y {len(self.bloqueados) - 10} más (están en .agente/registro.log)"
+        self._log(f"BLOQUEADO EN MODO AUTÓNOMO: {self.bloqueados}")
+        return f"{respuesta}\n\nNo se ejecutó (modo Autónomo, necesitaba tu permiso):{lista}"
+
+    def _enrutar(self, texto: str, max_pasos: int | None, requeridos: set[str] | None, etiqueta: str) -> str:
         if max_pasos is None:
             self.indicadas = []
         if max_pasos is None and (como := grande.modo(texto, self._repo_grande(), self.h.dir_agente,
@@ -258,7 +292,9 @@ class Agente:
     def _tarea(self, texto: str, max_pasos: int | None, requeridos: set[str] | None, etiqueta: str) -> str:
         m = self._preparar(texto, max_pasos, requeridos, etiqueta)
         limite = max_pasos or self.cfg["max_pasos"]
-        for paso in range(1, limite + 1):
+        paso, avance = 0, self._avance()
+        while paso < limite:
+            paso += 1
             self.pasos_totales += 1
             self.h.paso = self.pasos_totales  # contador global: válido entre tareas sucesivas
             self._leer_indicaciones(max_pasos)
@@ -315,11 +351,19 @@ class Agente:
                     "herramienta no existe. Repítela bien escrita.]")
             if hubo_error and m.modo == "auto":
                 m.razonar = True  # pensar solo cuando hace falta (ahorra tokens)
+            tope = self.cfg["max_pasos_autonomo"]
+            if paso == limite < tope and self.autonomo and max_pasos is None and self._avance() != avance:
+                limite, avance = min(limite + self.cfg["max_pasos"], tope), self._avance()
+                self._salida("aviso", f"Llevo {paso} pasos y hay avance: sigo hasta {limite} como mucho.")
         rescate = self._rescatar()  # antes del aviso: puede devolver otra versión del código
         msg = (self._peligro_borrados() + f"Se alcanzó el máximo de {limite} pasos. Escribe 'continúa' para seguir."
                + rescate)
         self._salida("aviso", msg)
         return msg
+
+    def _avance(self) -> tuple[int, int]:
+        """(último paso que escribió un archivo, pasos del plan hechos): si cambia en un tramo, la tarea avanza."""
+        return self.h.paso_escritura, self.h.plan_texto().count("- [x]")
 
     def _hay_indicaciones(self) -> bool:
         return self.indicaciones is not None and not self.indicaciones.empty()

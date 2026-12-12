@@ -2,6 +2,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
+export type Mode = 'asistido' | 'autonomo';
+export const MODES: Record<Mode, { label: string; help: string }> = {
+  asistido: { label: 'Asistido', help: 'Apruebas el plan y los permisos; puede preguntarte.' },
+  autonomo: { label: 'Autónomo', help: 'Trabaja solo: no pregunta, rechaza lo destructivo o lo que sale del equipo y lo lista al final.' },
+};
 export interface FileNode { name: string; path: string; parent_path: string | null; is_dir: boolean }
 export interface ChatInfo { id: string; title: string; messages: number }
 export interface ChatMessage { sender: 'user' | 'agent' | 'system'; text: string; timestamp: string }
@@ -91,8 +96,8 @@ export const api = {
   chats: (workspacePath: string) => invoke<ChatInfo[]>('list_chats', { workspacePath }),
   openChat: (workspacePath: string, id: string) => invoke<ChatMessage[]>('open_chat', { workspacePath, id }),
 
-  mission: async (userMessage: string, workspacePath: string, model: string | null, reviewPlan = false) =>
-    JSON.parse(await invoke<string>('process_user_prompt', { userMessage, workspacePath, model, reviewPlan })) as MissionResult,
+  mission: async (userMessage: string, workspacePath: string, model: string | null, mode: Mode = 'asistido') =>
+    JSON.parse(await invoke<string>('process_user_prompt', { userMessage, workspacePath, model, mode })) as MissionResult,
   order: (order: QuickOrder, workspacePath: string) => invoke<FinEvent>('agent_order', { order, workspacePath }),
   cancel: () => invoke<boolean>('cancel_agent_mission'),
   indicate: (text: string) => invoke<boolean>('send_indication', { text }),

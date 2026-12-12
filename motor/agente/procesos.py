@@ -157,6 +157,25 @@ def escuchando() -> dict[int, set[int]]:
     return puertos
 
 
+def direcciones() -> dict[int, list[tuple[str, int]]]:
+    """Puerto TCP en escucha -> (dirección, proceso), también en IPv6: «localhost» puede llegar por ::1 a un programa
+    distinto del que escucha en 127.0.0.1 (un contenedor Docker en el 5000 y la app del agente en el mismo puerto)."""
+    if not EN_WINDOWS:
+        return {}
+    try:
+        salida = subprocess.run(["netstat", "-ano"], capture_output=True, timeout=10, check=False,
+                                creationflags=subprocess.CREATE_NO_WINDOW).stdout.decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    puertos: dict[int, list[tuple[str, int]]] = {}
+    for linea in salida.splitlines():
+        partes = linea.split()
+        if len(partes) == 5 and partes[0] == "TCP" and partes[2].endswith(":0") and partes[4].isdigit():
+            direccion, puerto = partes[1].rsplit(":", 1)
+            puertos.setdefault(int(puerto), []).append((direccion, int(partes[4])))
+    return puertos
+
+
 def matar_arbol(pid: int) -> None:
     """Solo para procesos sin trabajo (fuera de Windows o si no se pudo crear): el método antiguo."""
     subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)

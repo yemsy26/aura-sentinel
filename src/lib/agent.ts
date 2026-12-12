@@ -76,9 +76,32 @@ export function parseProblems(report: string, source: string): Problem[] {
     if (/^ERRORES\b/.test(line)) severity = 'error';
     else if (/^AVISOS\b/.test(line)) severity = 'warning';
     else if (/^OK:?$/.test(line)) severity = null;
+    else if (line.startsWith('AVISO: ')) out.push({ severity: 'warning', text: line.slice(7), source });
     else if (line.startsWith('- ') && severity) out.push({ severity, text: line.slice(2), source });
   }
   return out;
+}
+
+/** Órdenes cuyo exit≠0 solo significa «no encontré nada». */
+const SEARCH = /^\s*(?:findstr|find|grep|where|dir|type|if)\b/i;
+
+/** Fallos de una orden del agente: pruebas que no pasan y trazas, aunque salga exit=0 (un «| findstr» oculta el fallo). */
+export function parseCommand(command: string, output: string): Problem[] {
+  const exit = /^exit=(-?\d+)/.exec(output) ?? /TERMINÓ \(exit=(-?\d+)\)/.exec(output);
+  const lines = output.split('\n').map((l) => l.trim());
+  const found = new Set(lines.filter((l) => /^(?:FAILED \S|FAIL: |ERROR: test|ERROR \S+\.py\b)|\S::\S+ (?:FAILED|ERROR)\b/.test(l)));
+  if (output.includes('Traceback (most recent call last)')) {
+    const last = [...lines].reverse().find((l) => /^[\w.]*(?:Error|Exception)\b/.test(l));
+    if (last) found.add(last);
+  }
+  if (!found.size && exit && exit[1] !== '0' && !SEARCH.test(command.split(/[|&]+/).at(-1) ?? '')) {
+    const tail = lines.filter((l) => l && !l.startsWith('[') && !l.startsWith('exit=')).at(-1);
+    found.add(`terminó con exit=${exit[1]}${tail ? `: ${tail}` : ''}`);
+  }
+  const name = command.length > 70 ? `${command.slice(0, 70)}…` : command;
+  const errors: Problem[] = [...found].slice(0, 20).map((t) => ({ severity: 'error', text: `${t.slice(0, 200)} — ${name}`, source: 'ejecutar' }));
+  const port = lines.filter((l) => l.startsWith('[El puerto ')).map((l): Problem => ({ severity: 'warning', text: l.slice(1, -1), source: 'ejecutar' }));
+  return [...errors, ...port];
 }
 
 export function captureOf(output: string): string | null {
@@ -134,6 +157,13 @@ function onEvent(state: AgentState, event: AgentEvent): AgentState {
       if (event.plan !== undefined) next.plan = parsePlan(event.plan);
       if (event.herramienta === 'verificar' || event.herramienta === 'ver_pantalla') {
         next.problems = { ...state.problems, [event.herramienta]: parseProblems(event.salida, event.herramienta) };
+      }
+      if (event.herramienta === 'ejecutar') {
+        // Una entrada por orden: al repetirla y salir bien, sus problemas desaparecen.
+        const key = `ejecutar:${event.detalle}`;
+        const { [key]: _before, ...rest } = state.problems;
+        const found = parseCommand(event.detalle, event.salida);
+        next.problems = found.length ? { ...rest, [key]: found } : rest;
       }
       return next;
     }

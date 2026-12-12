@@ -10,7 +10,7 @@ import { agentReducer, initialAgent, recap } from './lib/agent';
 import {
   api, errorText, onAgentEvent, onAsk, onAskClosed, onFileUpdated,
   type AgentProcess, type Checkpoint, type FileNode, type GitInfo, type PendingMission, type QuickOrder, type SystemStats,
-  type BrainStatus,
+  type BrainStatus, type Mode,
 } from './lib/api';
 import { confirmar } from './lib/confirmar';
 import { relativePath, samePath, serverUrl } from './lib/text';
@@ -62,7 +62,7 @@ export default function App() {
   const [staleEngine, setStaleEngine] = useState(false);
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
-  const [reviewPlan, setReviewPlan] = useState(() => stored('aura_revisar_plan', false));
+  const [mode, setMode] = useState<Mode>(() => stored<Mode>('aura_modo', 'asistido'));
   const [draft, setDraft] = useState<{ text: string; id: number } | null>(null);
   const editor = useRef<EditorHandle>(null);
   const treeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -258,14 +258,14 @@ export default function App() {
     dispatch({ type: 'send', text, now: Date.now() });
     void api.saveChat(ws, { sender: 'user', text, timestamp: now() }).catch(() => undefined);
     try {
-      const result = await api.mission(message, ws, model || null, reviewPlan);
+      const result = await api.mission(message, ws, model || null, mode);
       dispatch({ type: 'done', text: result.respuesta_conversacional, status: result.status });
       void api.saveChat(ws, { sender: 'agent', text: result.respuesta_conversacional, timestamp: now() }).catch(() => undefined);
     } catch (e) {
       dispatch({ type: 'done', text: `Error: ${errorText(e)}`, status: 'ERROR' });
     }
     afterRun();
-  }, [agent.busy, files, model, reviewPlan, afterRun]);
+  }, [agent.busy, files, model, mode, afterRun]);
 
   const indicate = useCallback(async (text: string) => {
     const ws = workspaceRef.current;
@@ -456,7 +456,7 @@ export default function App() {
           onSend={(t) => void runMission(t)} onIndicate={indicate} onStop={stop} onQuick={quick} onListChats={listChats} onOpenChat={(id) => void openChat(id)} onAnswer={answer}
           onDismissPending={() => { if (workspace) void api.dismissPending(workspace).then(() => setPending(null)); }}
           onOpenFile={openFile} onOpenUrl={openUrl} draft={draft}
-          reviewPlan={reviewPlan} onReviewPlan={(v) => { setReviewPlan(v); store('aura_revisar_plan', v); }} />
+          mode={mode} onMode={(v) => { setMode(v); store('aura_modo', v); }} />
       </div>
       <StatusBar git={git} errors={problems.filter((x) => x.severity === 'error').length}
         warnings={problems.filter((x) => x.severity === 'warning').length} server={server} brain={brain} stats={stats}

@@ -127,3 +127,31 @@ describe('utilidades de texto', () => {
     expect(serverUrl('python juego.py')).toBeNull();
   });
 });
+
+describe('problemas de las órdenes', () => {
+  const run = (s: typeof initialAgent, detalle: string, salida: string) => agentReducer(s, { type: 'event', event: {
+    tipo: 'paso', paso: 1, herramienta: 'ejecutar', detalle, resultado: salida.split('\n')[0], error: false, salida,
+  } });
+  const all = (s: typeof initialAgent) => Object.values(s.problems).flat();
+
+  it('las pruebas que fallan salen aunque un filtro dé exit=0, y se van al repetir la orden bien', () => {
+    const cmd = 'python -m pytest -v | findstr "PASSED FAILED"';
+    let s = run(initialAgent, cmd, 'exit=0 (1.0s)\ntest_a.py::test_uno PASSED\ntest_a.py::test_dos FAILED [100%]');
+    expect(all(s).map((p) => p.text)).toEqual([`test_a.py::test_dos FAILED [100%] — ${cmd}`]);
+    s = run(s, cmd, 'exit=0 (1.0s)\ntest_a.py::test_dos PASSED');
+    expect(all(s)).toEqual([]);
+  });
+
+  it('una traza y un exit distinto de cero son errores; buscar sin resultados y lo bloqueado no', () => {
+    expect(all(run(initialAgent, 'python app.py', 'exit=1 (0.2s)\nTraceback (most recent call last):\n  File "app.py"\nKeyError: 1'))[0].text)
+      .toContain('KeyError: 1');
+    expect(all(run(initialAgent, 'npm run build', 'exit=2 (3s)\nfalta el módulo'))[0].text).toContain('exit=2: falta el módulo');
+    expect(all(run(initialAgent, 'type app.py | findstr "x"', 'exit=1 (0.1s)\n'))).toEqual([]);
+    expect(all(run(initialAgent, 'rm -rf x', 'BLOQUEADO: borra archivos'))).toEqual([]);
+  });
+
+  it('el aviso de puerto compartido llega a Problemas', () => {
+    const s = run(initialAgent, 'python app.py', 'Proceso #1 en ejecución. Log inicial:\n...\n[El puerto 5000 de tu servidor también lo usa x.exe.]');
+    expect(all(s)).toEqual([{ severity: 'warning', text: 'El puerto 5000 de tu servidor también lo usa x.exe.', source: 'ejecutar' }]);
+  });
+});

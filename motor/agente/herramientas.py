@@ -1090,7 +1090,7 @@ class Herramientas:
         if proc.poll() is None:
             self.paso_prueba = self.paso
         return (f"Proceso #{n} {estado}. Log inicial:\n{self._cola_log(n)}\nUsa procesos(accion='ver', id={n}) o "
-                f"'detener'.{self._mismo_puerto(n)}")
+                f"'detener'.{self._mismo_puerto(n)}{self._puerto_compartido(n)}")
 
     def _mismo_puerto(self, n: int) -> str:
         """Un servidor de la parte anterior seguía en el puerto 5000 con el código viejo; Windows dejó escuchar también
@@ -1116,6 +1116,61 @@ class Herramientas:
                               f"{', '.join(map(str, viejos))}. Si es el mismo programa, detenlo con "
                               f"procesos(accion='detener', id={k}) y vuelve a lanzarlo.")
         return "".join(f"\n[{a}]" for a in avisos)
+
+    def _pids_propios(self) -> set[int]:
+        return {pid for p in self.procesos.values() if p.get("trabajo") for pid in p["trabajo"].pids()}
+
+    @staticmethod
+    def _quienes(pids: set[int]) -> str:
+        return ", ".join(sorted({procesos.nombre(p) or f"PID {p}" for p in pids}))
+
+    def _puerto_compartido(self, n: int) -> str:
+        """El servidor recién lanzado escucha en un puerto que ya usa un programa que no es del agente."""
+        trabajo = self.procesos[n].get("trabajo")
+        if not trabajo:
+            return ""
+        mios, propios = set(trabajo.pids()), self._pids_propios() | {os.getpid()}
+        avisos = []
+        for puerto, escuchas in sorted(procesos.direcciones().items()):
+            pids = {pid for _, pid in escuchas}
+            if pids & mios and pids - propios:
+                avisos.append(f"El puerto {puerto} de tu servidor también lo usa {self._quienes(pids - propios)}, que no "
+                              f"arrancaste tú (no lo cierres): http://localhost:{puerto} puede llevar a ese otro programa. "
+                              "Usa otro puerto en la app, el .bat y el README.")
+        return "".join(f"\n[{a}]" for a in avisos)
+
+    def _puerto_ajeno(self, url: str) -> tuple[str, str]:
+        """(dirección que hay que mirar, aviso) para una URL local cuyo puerto usa un programa que no es del agente."""
+        try:
+            partes = urllib.parse.urlsplit(url)
+            anfitrion, puerto = partes.hostname, partes.port
+        except ValueError:
+            return url, ""
+        lazos = {"127.0.0.1": ("127.0.0.1", "0.0.0.0"), "::1": ("[::1]", "[::]")}
+        if partes.scheme not in ("http", "https") or not puerto or anfitrion not in ("localhost", *lazos):
+            return url, ""
+        mirados = lazos if anfitrion == "localhost" else {anfitrion: lazos[anfitrion]}
+        escuchas = [(d, pid) for d, pid in procesos.direcciones().get(puerto, [])
+                    if any(d in par for par in mirados.values())]
+        propios = self._pids_propios() | {os.getpid()}
+        ajenos = {pid for _, pid in escuchas if pid not in propios}
+        if not ajenos:
+            return url, ""
+        quien = self._quienes(ajenos)
+        if not any(pid in propios for _, pid in escuchas):
+            return url, (f"AVISO: lo que responde en el puerto {puerto} es {quien}, que no arrancaste tú. Si querías ver "
+                         "tu app, comprueba que está en marcha y ponla en un puerto libre.")
+        for lazo, (exacta, comodin) in mirados.items():
+            # La dirección exacta gana a la comodín; con la comodín solo vale si nadie ajeno está en esa familia.
+            if any(d == exacta and pid in propios for d, pid in escuchas) or (
+                    any(d == comodin and pid in propios for d, pid in escuchas)
+                    and not any(d in (exacta, comodin) and pid not in propios for d, pid in escuchas)):
+                nueva = partes._replace(netloc=f"{'[::1]' if lazo == '::1' else lazo}:{puerto}").geturl()
+                return nueva, (f"AVISO: el puerto {puerto} también lo usa {quien}, que no arrancaste tú (no lo cierres). "
+                               f"Miré tu app en {nueva}. Usa otro puerto en la app, el .bat y el README, o di al usuario "
+                               "que abra esa dirección y no localhost.")
+        return url, (f"AVISO: el puerto {puerto} lo usan tu servidor y también {quien}: no se puede saber cuál responde. "
+                     "Pon tu app en un puerto libre.")
 
     def _vivo(self, n: int) -> bool:
         p = self.procesos[n]
@@ -1751,7 +1806,11 @@ class Herramientas:
                 "Haz cambios pequeños y verifica tras cada uno.")
 
     def ver_pantalla(self, ruta: str = "", pregunta: str = "", segundos: int = 2) -> str:
-        return self._sin_borrados() or pantalla.ver(self, ruta, pregunta, segundos)  # abre juegos y apps del proyecto
+        if motivo := self._sin_borrados():  # abre juegos y apps del proyecto
+            return motivo
+        ruta, aviso = self._puerto_ajeno((ruta or "").strip().strip('"'))
+        informe = pantalla.ver(self, ruta, pregunta, segundos)
+        return f"{informe}\n{aviso}" if aviso else informe
 
     def preguntar(self, pregunta: str, opciones: list | None = None) -> str:
         pregunta = (pregunta or "").strip()
