@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentReducer, captureOf, initialAgent, parsePlan, parseProblems, parseUsage, summarize, type AgentState } from './agent';
+import { agentReducer, captureOf, initialAgent, parsePlan, parseProblems, parseUsage, summarize, viewOf, type AgentState } from './agent';
 import type { AgentEvent } from './api';
 import { diffCounts, joinPath, relativePath, selectionRef, serverUrl } from './text';
 
@@ -153,5 +153,24 @@ describe('problemas de las órdenes', () => {
   it('el aviso de puerto compartido llega a Problemas', () => {
     const s = run(initialAgent, 'python app.py', 'Proceso #1 en ejecución. Log inicial:\n...\n[El puerto 5000 de tu servidor también lo usa x.exe.]');
     expect(all(s)).toEqual([{ severity: 'warning', text: 'El puerto 5000 de tu servidor también lo usa x.exe.', source: 'ejecutar' }]);
+  });
+});
+
+describe('historial por carpeta', () => {
+  const messages = [{ sender: 'user' as const, text: 'haz la web', timestamp: '1' }];
+  const worked = ev(agentReducer({ ...initialAgent, folder: 'C:\\a' }, { type: 'send', text: 'haz la web', now: 1 }),
+    { tipo: 'aviso', texto: 'detalle' });
+
+  it('vuelve con sus pasos, sin quedar ocupado', () => {
+    const back = agentReducer(initialAgent, { type: 'history', folder: 'C:\\a', messages, view: viewOf(worked) });
+    expect(back.items).toEqual(worked.items);
+    expect([back.busy, back.phase, back.folder]).toEqual([false, 'idle', 'C:\\a']);
+  });
+
+  it('una vista de otra conversación o dañada no sustituye al chat', () => {
+    for (const view of [viewOf(worked), 'no es json', '{}']) {
+      const back = agentReducer(initialAgent, { type: 'history', messages: [{ ...messages[0], text: 'otra cosa' }], view });
+      expect(back.items).toEqual([{ kind: 'user', text: 'otra cosa', time: '1' }]);
+    }
   });
 });

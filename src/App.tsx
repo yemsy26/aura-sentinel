@@ -6,7 +6,7 @@ import { CommandPalette, ModelProbeDialog, SettingsDialog, Shortcuts, type Palet
 import type { EditorHandle } from './components/EditorArea';
 import { Icon } from './components/Icon';
 import { SidePanel } from './components/SidePanel';
-import { agentReducer, initialAgent, recap } from './lib/agent';
+import { agentReducer, initialAgent, recap, viewOf } from './lib/agent';
 import {
   api, errorText, onAgentEvent, onAsk, onAskClosed, onFileUpdated,
   type AgentProcess, type Checkpoint, type FileNode, type GitInfo, type PendingMission, type QuickOrder, type SystemStats,
@@ -144,6 +144,11 @@ export default function App() {
     return busyRef.current;
   }, [notify]);
 
+  // El historial detallado se guarda por carpeta para volver a verlo igual.
+  useEffect(() => {
+    if (agent.folder && agent.items.length) void api.saveView(agent.folder, viewOf(agent)).catch(() => undefined);
+  }, [agent.folder, agent.items, agent.plan, agent.problems, agent.changed]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const openWorkspace = useCallback(async (path: string) => {
     if (busyNotice()) return;
     setWorkspace(path);
@@ -158,7 +163,10 @@ export default function App() {
     setTabs([]); setActive(null); setDirty([]); setMarks({}); setProcesses([]); setPreviewUrl('');
     void refreshTree();
     void refreshProject();
-    try { dispatch({ type: 'history', messages: await api.chatHistory(path) }); } catch { dispatch({ type: 'reset' }); }
+    try {
+      const [messages, view] = await Promise.all([api.chatHistory(path), api.loadView(path).catch(() => null)]);
+      if (workspaceRef.current === path) dispatch({ type: 'history', folder: path, messages, view });
+    } catch { dispatch({ type: 'history', messages: [] }); }
   }, [busyNotice, refreshTree, refreshProject]);
 
   const pickFolder = useCallback(async () => {
@@ -321,7 +329,7 @@ export default function App() {
       const messages = await api.openChat(ws, id);
       void api.order({ tipo: 'nuevo' }, ws).catch(() => undefined);
       reopened.current = recap(messages);
-      dispatch({ type: 'history', messages });
+      dispatch({ type: 'history', folder: ws, messages, view: await api.loadView(ws).catch(() => null) });
     } catch (e) { notify(errorText(e), true); }
   }, [agent.busy, notify]);
 

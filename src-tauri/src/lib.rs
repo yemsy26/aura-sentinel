@@ -143,6 +143,8 @@ pub fn run() {
             conversations::clear_chat_history,
             conversations::list_chats,
             conversations::open_chat,
+            conversations::save_chat_view,
+            conversations::load_chat_view,
             workspace::read_file_content,
             workspace::save_file_content,
             agent::process_user_prompt,

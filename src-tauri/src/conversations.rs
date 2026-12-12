@@ -14,6 +14,9 @@ pub struct ChatInfo {
     pub messages: usize,
 }
 
+/// Lo que se ve en el panel (pasos, plan y notas) de la conversación actual; las anteriores, en `<id>.vista`.
+const VIEW: &str = "vista.json";
+
 fn current(workspace: &str) -> PathBuf {
     Path::new(workspace).join(".fenix_chat.json")
 }
@@ -44,12 +47,21 @@ fn keep(dir: &Path, workspace: &str) -> Result<(), String> {
     while dir.join(format!("{id}.json")).exists() {
         id += 1;
     }
-    std::fs::write(dir.join(format!("{id}.json")), text).map_err(|e| format!("No pude guardar la conversación: {e}"))
+    std::fs::write(dir.join(format!("{id}.json")), text).map_err(|e| format!("No pude guardar la conversación: {e}"))?;
+    let _ = std::fs::rename(dir.join(VIEW), dir.join(format!("{id}.vista")));
+    Ok(())
 }
 
 fn start_new(dir: &Path, workspace: &str) -> Result<(), String> {
     keep(dir, workspace)?;
+    let _ = std::fs::remove_file(dir.join(VIEW));
     empty_current(workspace)
+}
+
+fn save_view(dir: &Path, view: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .and_then(|()| write_chat(&dir.join(VIEW), view))
+        .map_err(|e| format!("No pude guardar el historial: {e}"))
 }
 
 fn list(dir: &Path) -> Vec<ChatInfo> {
@@ -81,6 +93,8 @@ fn reopen(dir: &Path, workspace: &str, id: &str) -> Result<Vec<ChatMessage>, Str
     keep(dir, workspace)?;
     write_chat(&current(workspace), &text).map_err(|e| format!("No pude abrir la conversación: {e}"))?;
     let _ = std::fs::remove_file(saved); // ahora vive en el proyecto; al cambiar vuelve a guardarse
+    let _ = std::fs::remove_file(dir.join(VIEW));
+    let _ = std::fs::rename(dir.join(format!("{id}.vista")), dir.join(VIEW));
     Ok(messages)
 }
 
@@ -103,6 +117,18 @@ pub fn list_chats(app: AppHandle, workspace_path: String) -> Result<Vec<ChatInfo
 pub fn open_chat(app: AppHandle, workspace_path: String, id: String) -> Result<Vec<ChatMessage>, String> {
     let _one = CHAT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     reopen(&dir_for(&app, &workspace_path)?, &workspace_path, &id)
+}
+
+// Sin `async`: se ejecutan en orden, así un guardado viejo no pisa a uno nuevo.
+#[tauri::command]
+pub fn save_chat_view(app: AppHandle, workspace_path: String, view: String) -> Result<(), String> {
+    let _one = CHAT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    save_view(&dir_for(&app, &workspace_path)?, &view)
+}
+
+#[tauri::command]
+pub fn load_chat_view(app: AppHandle, workspace_path: String) -> Result<Option<String>, String> {
+    Ok(std::fs::read_to_string(dir_for(&app, &workspace_path)?.join(VIEW)).ok())
 }
 
 #[cfg(test)]
@@ -141,6 +167,35 @@ mod tests {
         assert!(reopen(&dir, &ws, "1").is_err());
         assert_eq!(read(&current(&ws))[0].text, "primera\nsegunda línea");
         assert_eq!(folder(&root, "C:/A/b/"), folder(&root, "c:\\a\\B"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_view_follows_its_conversation() {
+        let root = std::env::temp_dir().join(format!("aura_chats_vista_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ws = root.to_string_lossy().into_owned();
+        let dir = folder(&root, &ws);
+        let say = |text: &str| {
+            let m = vec![ChatMessage { sender: "user".into(), text: text.into(), timestamp: "1".into() }];
+            write_chat(&current(&ws), &serde_json::to_string(&m).unwrap()).unwrap();
+        };
+        let view = || std::fs::read_to_string(dir.join(VIEW)).ok();
+
+        say("uno");
+        save_view(&dir, "pasos de uno").unwrap();
+        start_new(&dir, &ws).unwrap();
+        assert_eq!(view(), None);
+        say("dos");
+        save_view(&dir, "pasos de dos").unwrap();
+        let first = list(&dir)[0].id.clone();
+        reopen(&dir, &ws, &first).unwrap();
+        assert_eq!(view().as_deref(), Some("pasos de uno"));
+        assert_eq!(list(&dir).len(), 1);
+        let second = list(&dir)[0].id.clone();
+        reopen(&dir, &ws, &second).unwrap();
+        assert_eq!(view().as_deref(), Some("pasos de dos"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

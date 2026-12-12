@@ -28,6 +28,8 @@ const responses: Record<string, (args?: Record<string, unknown>) => unknown> = {
   get_pending_mission: () => null,
   get_mission_baseline: () => null,
   save_chat_message: () => null,
+  save_chat_view: () => null,
+  load_chat_view: () => null,
   process_user_prompt: () => new Promise((resolve) => { missionDone = resolve; }),
   agent_order: (args) => ({ tipo: 'fin', orden: (args?.order as { tipo: string }).tipo, estado: 'ok',
     respuesta: 'VERIFICACIÓN (web): 0 ERRORES, 0 AVISOS', uso: '', datos: [] }),
@@ -177,6 +179,17 @@ describe('Aura Sentinel', () => {
     fireEvent.click(screen.getByText('js'));
     fireEvent.click(await screen.findByText('app.js'));
     expect(screen.getByTestId('editor').textContent).toBe('C:\\ws\\js\\app.js');
+  });
+
+  it('guarda lo que se ve de cada carpeta y lo muestra igual al volver', async () => {
+    const view = { items: [{ kind: 'run', id: 0, entries: [{ kind: 'note', note: { level: 'aviso', text: 'detalle guardado' } }] },
+      { kind: 'agent', text: 'Hola **anterior**', time: '', status: 'FINISH' }], plan: [], problems: {}, changed: [], step: 1 };
+    responses.load_chat_view = () => JSON.stringify(view);
+    render(<App />);
+    expect(await screen.findByText('detalle guardado')).toBeTruthy();
+    await waitFor(() => expect(called('save_chat_view').length).toBeGreaterThan(0));
+    expect(JSON.parse(called('save_chat_view').at(-1)?.view as string).items).toEqual(view.items);
+    responses.load_chat_view = () => null;
   });
 
   it('envía una misión y muestra plan, pasos, confirmación y respuesta', async () => {

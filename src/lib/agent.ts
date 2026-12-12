@@ -33,11 +33,14 @@ export interface AgentState {
   ask: AskEvent | null;
   problems: Record<string, Problem[]>;
   changed: string[];
+  /** Carpeta a la que pertenece lo que se ve; solo entonces se guarda. */
+  folder: string | null;
 }
 
 export const initialAgent: AgentState = {
   items: [], plan: [], phase: 'idle', busy: false, step: 0, chars: 0, startedAt: null, model: null, context: null,
   used: null, ask: null, problems: {}, changed: [],
+  folder: null,
 };
 
 export type AgentAction =
@@ -48,8 +51,25 @@ export type AgentAction =
   | { type: 'ask'; ask: AskEvent | null }
   | { type: 'askClosed'; id: string }
   | { type: 'changed'; path: string }
-  | { type: 'history'; messages: ChatMessage[] }
+  | { type: 'history'; messages: ChatMessage[]; folder?: string; view?: string | null }
   | { type: 'reset' };
+
+type View = Pick<AgentState, 'items' | 'plan' | 'problems' | 'changed' | 'step'>;
+
+export function viewOf({ items, plan, problems, changed, step }: AgentState): string {
+  return JSON.stringify({ items, plan, problems, changed, step } satisfies View);
+}
+
+/** La vista guardada, solo si es de esta conversación: tiene que incluir su último mensaje. */
+function savedView(view: string | null | undefined, messages: ChatMessage[]): View | null {
+  const last = messages.at(-1);
+  if (!view || !last) return null;
+  try {
+    const v = JSON.parse(view) as View;
+    const has = v.items.some((i) => i.kind !== 'run' && i.text === last.text && (i.kind === 'user') === (last.sender === 'user'));
+    return has ? v : null;
+  } catch { return null; }
+}
 
 const VERIFY = new Set(['verificar', 'revisar', 'ver_pantalla']);
 
@@ -210,13 +230,15 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       return { ...state, ask: action.ask, phase: action.ask ? 'waiting' : state.busy ? 'acting' : 'idle' };
     case 'history':
       return {
-        ...initialAgent, model: state.model, context: state.context,
-        items: action.messages.map((m) => m.sender === 'user'
-          ? { kind: 'user' as const, text: m.text, time: m.timestamp }
-          : { kind: 'agent' as const, text: m.text, time: m.timestamp, status: 'FINISH' as const }),
+        ...initialAgent, model: state.model, context: state.context, folder: action.folder ?? null,
+        ...(savedView(action.view, action.messages) ?? {
+          items: action.messages.map((m): ChatItem => m.sender === 'user'
+            ? { kind: 'user', text: m.text, time: m.timestamp }
+            : { kind: 'agent', text: m.text, time: m.timestamp, status: 'FINISH' }),
+        }),
       };
     case 'reset':
-      return { ...initialAgent, model: state.model, context: state.context };
+      return { ...initialAgent, model: state.model, context: state.context, folder: state.folder };
   }
 }
 
