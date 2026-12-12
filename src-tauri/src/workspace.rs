@@ -106,16 +106,41 @@ pub async fn load_chat_history(workspace_path: String) -> Result<String, String>
     Ok(fs::read_to_string(file).await.unwrap_or_else(|_| "[]".into()))
 }
 
+/// Un solo escritor del historial a la vez: la interfaz guarda mensajes sin esperar al anterior.
+pub(crate) static CHAT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Escribe el historial entero o nada: primero a un temporal y luego lo cambia por el bueno.
+pub(crate) fn write_chat(file: &Path, text: &str) -> std::io::Result<()> {
+    let mut temp = file.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = std::path::PathBuf::from(temp);
+    let _ = std::fs::remove_file(&temp); // uno sembrado como enlace no debe desviar la escritura
+    std::fs::write(&temp, text)?;
+    std::fs::rename(&temp, file)?;
+    hide_file(file);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn save_chat_message(workspace_path: String, message: ChatMessage) -> Result<(), String> {
     let file = Path::new(&workspace_path).join(".fenix_chat.json");
-    let mut messages: Vec<ChatMessage> =
-        fs::read_to_string(&file).await.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let _one = CHAT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut messages: Vec<ChatMessage> = match std::fs::read_to_string(&file) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(list) => list,
+            Err(_) => {
+                // Ilegible: se aparta en vez de pisarlo.
+                std::fs::rename(&file, file.with_file_name(".fenix_chat.danado.json"))
+                    .map_err(|e| format!("Error guardando chat: {e}"))?;
+                Vec::new()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("Error guardando chat: {e}")),
+    };
     messages.push(message);
     let json = serde_json::to_string_pretty(&messages).map_err(|e| e.to_string())?;
-    fs::write(&file, json).await.map_err(|e| format!("Error guardando chat: {e}"))?;
-    hide_file(&file);
-    Ok(())
+    write_chat(&file, &json).map_err(|e| format!("Error guardando chat: {e}"))
 }
 
 #[tauri::command]
@@ -159,6 +184,47 @@ mod tests {
         let names: Vec<String> = workspace_tree(&dir.to_string_lossy()).into_iter().map(|n| n.name).collect();
         assert!(names.contains(&"app.js".to_string()));
         assert!(!names.iter().any(|n| n == "plan.md"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn mensaje(text: &str) -> ChatMessage {
+        ChatMessage { sender: "user".into(), text: text.into(), timestamp: "1".into() }
+    }
+
+    fn historial(dir: &Path) -> Vec<ChatMessage> {
+        let text = std::fs::read_to_string(dir.join(".fenix_chat.json")).unwrap();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    #[test]
+    fn simultaneous_saves_keep_every_message() {
+        let dir = std::env::temp_dir().join(format!("aura_chat_par_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = dir.to_string_lossy().into_owned();
+        tauri::async_runtime::block_on(async {
+            let tasks: Vec<_> = (0..30)
+                .map(|i| tauri::async_runtime::spawn(save_chat_message(ws.clone(), mensaje(&i.to_string()))))
+                .collect();
+            for t in tasks {
+                t.await.unwrap().unwrap();
+            }
+        });
+        assert_eq!(historial(&dir).len(), 30);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_history_is_set_aside_not_erased() {
+        let dir = std::env::temp_dir().join(format!("aura_chat_roto_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".fenix_chat.json"), "[{\"sender\":\"us").unwrap();
+        let ws = dir.to_string_lossy().into_owned();
+        tauri::async_runtime::block_on(save_chat_message(ws, mensaje("nuevo"))).unwrap();
+        assert_eq!(historial(&dir).len(), 1);
+        let kept = std::fs::read_to_string(dir.join(".fenix_chat.danado.json")).unwrap();
+        assert_eq!(kept, "[{\"sender\":\"us");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

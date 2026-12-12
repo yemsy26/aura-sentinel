@@ -1,7 +1,7 @@
 //! Conversaciones anteriores de cada proyecto. La actual sigue en `.fenix_chat.json`; las anteriores se
 //! guardan en los datos de la aplicación, fuera del proyecto, para que una carpeta ajena no pueda sembrarlas.
 
-use crate::workspace::{hide_file, ChatMessage};
+use crate::workspace::{write_chat, ChatMessage, CHAT_LOCK};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,10 +30,7 @@ fn read(path: &Path) -> Vec<ChatMessage> {
 }
 
 fn empty_current(workspace: &str) -> Result<(), String> {
-    let file = current(workspace);
-    std::fs::write(&file, "[]").map_err(|e| e.to_string())?;
-    hide_file(&file);
-    Ok(())
+    write_chat(&current(workspace), "[]").map_err(|e| e.to_string())
 }
 
 /// Copia la conversación actual a las anteriores. Vacía: no hace nada.
@@ -82,9 +79,7 @@ fn reopen(dir: &Path, workspace: &str, id: &str) -> Result<Vec<ChatMessage>, Str
     let messages: Vec<ChatMessage> =
         serde_json::from_str(&text).map_err(|_| "Esa conversación está dañada.".to_string())?;
     keep(dir, workspace)?;
-    let file = current(workspace);
-    std::fs::write(&file, text).map_err(|e| format!("No pude abrir la conversación: {e}"))?;
-    hide_file(&file);
+    write_chat(&current(workspace), &text).map_err(|e| format!("No pude abrir la conversación: {e}"))?;
     let _ = std::fs::remove_file(saved); // ahora vive en el proyecto; al cambiar vuelve a guardarse
     Ok(messages)
 }
@@ -95,6 +90,7 @@ fn dir_for(app: &AppHandle, workspace: &str) -> Result<PathBuf, String> {
 
 #[tauri::command]
 pub fn clear_chat_history(app: AppHandle, workspace_path: String) -> Result<(), String> {
+    let _one = CHAT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     start_new(&dir_for(&app, &workspace_path)?, &workspace_path)
 }
 
@@ -105,6 +101,7 @@ pub fn list_chats(app: AppHandle, workspace_path: String) -> Result<Vec<ChatInfo
 
 #[tauri::command]
 pub fn open_chat(app: AppHandle, workspace_path: String, id: String) -> Result<Vec<ChatMessage>, String> {
+    let _one = CHAT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     reopen(&dir_for(&app, &workspace_path)?, &workspace_path, &id)
 }
 
