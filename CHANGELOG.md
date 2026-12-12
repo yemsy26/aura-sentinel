@@ -5,6 +5,13 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.54] — 2026-12-12 (borrado e historial)
+
+- **Cambia:** lo que el agente crea durante una tarea puede borrarlo sin pedirte permiso; lo que ya estaba antes sigue protegido.
+- **Arreglado:** se refuerza esa protección, también en modo Autónomo.
+- **Arreglado:** al cambiar de carpeta y volver, el chat conserva el historial detallado.
+- **No probado:** estos cambios desde la aplicación instalada ni con un modelo.
+
 ## [4.13.53] — 2026-12-12 (modos Asistido y Autónomo)
 
 - **Nuevo:** selector de modo en lugar de la casilla «Revisar el plan». **Asistido** (por defecto): apruebas el plan y los permisos, y puede preguntarte. **Autónomo:** trabaja solo, rechaza lo que necesitaría tu permiso y lo lista al final, y pasa de 200 pasos mientras haya avance (hasta 600).
