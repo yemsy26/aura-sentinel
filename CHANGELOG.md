@@ -5,6 +5,22 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.52] — 2026-12-12 (arreglos de estabilidad y seguridad)
+
+- **Arreglado:** cancelar mientras se revisaba el plan lo daba por aprobado.
+- **Arreglado:** al editar se conservan los finales de línea de Windows, no se elige al azar entre dos coincidencias y se avisa si lo añadido no compila.
+- **Arreglado:** los comandos que escribes llegan a la consola con sus comillas tal cual.
+- **Más seguro:** `calcular` ya solo calcula (sin tocar archivos, lanzar programas ni usar la red), y `verificar` y la guía solo trabajan dentro de sus carpetas. Se valida el nombre de paquete del APK.
+- **Conversaciones:** se guardan de una en una y completas; un historial ilegible se aparta en vez de borrarse.
+- **MCP:** un servidor apagado o quitado deja de estar desde la tarea siguiente; una palabra corta solo lo activa entera o en plural.
+- **Basalt:** se aplican los perfiles por modelo.
+- **Descargas y modelo:** si la conexión se corta, la descarga sigue donde iba sin borrar lo bajado, y la respuesta del modelo sale como un error claro.
+- **Panel de Git:** rutas con tildes y archivos renombrados con su nombre real, y repositorios sin commits.
+- **Interfaz:** con el agente trabajando no se cambia de carpeta ni de conversación; la búsqueda ya no se repite cada 4 segundos; los separadores no se quedan pegados sobre la vista previa; el menú «Anteriores» ya no reaparece.
+- **No probado:** estos cambios desde la aplicación instalada.
+
+---
+
 ## [4.13.51] — 2026-12-12 (todos los modelos de Basalt en el selector)
 
 - **Arreglado:** con Basalt solo aparecía un modelo en el selector. Ahora, al encenderlo desde Aura, quedan registrados todos los `.basalt` de la carpeta del modelo elegido y el selector sigue al que está en memoria.
