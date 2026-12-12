@@ -5,6 +5,14 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.53] — 2026-12-12 (modos Asistido y Autónomo)
+
+- **Nuevo:** selector de modo en lugar de la casilla «Revisar el plan». **Asistido** (por defecto): apruebas el plan y los permisos, y puede preguntarte. **Autónomo:** trabaja solo, rechaza lo que necesitaría tu permiso y lo lista al final, y pasa de 200 pasos mientras haya avance (hasta 600).
+- **Cambia:** como Asistido es el modo por defecto, ahora se pide aprobar el plan antes de empezar.
+- **Nuevo:** aviso cuando otro programa ya usa el puerto del servidor del proyecto.
+- **Arreglado:** los comandos que fallan y sus avisos salen en «Problemas».
+- **No probado:** estos cambios desde la aplicación instalada ni con un modelo.
+
 ## [4.13.52] — 2026-12-12 (arreglos de estabilidad y seguridad)
 
 - **Arreglado:** cancelar mientras se revisaba el plan lo daba por aprobado.
