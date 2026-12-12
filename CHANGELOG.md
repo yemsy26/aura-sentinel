@@ -5,6 +5,15 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.51] — 2026-12-12 (todos los modelos de Basalt en el selector)
+
+- **Arreglado:** con Basalt solo aparecía un modelo en el selector. Ahora, al encenderlo desde Aura, quedan registrados todos los `.basalt` de la carpeta del modelo elegido y el selector sigue al que está en memoria.
+- Basalt carga uno a la vez: cambiar de modelo tardó entre 22 y 25 s en las pruebas (dos Qwen4 de 34 GB).
+- Si Basalt ya estaba encendido, apágalo y enciéndelo desde Aura.
+- **No probado:** este cambio desde la aplicación instalada.
+
+---
+
 ## [4.13.50] — 2026-12-12 (el panel muestra el estado nuevo)
 
 - **Arreglado:** tras activar un motor complementario (Ghidra o el SAT) el panel seguía diciendo «Activar». Ahora Configuración relee motores, servidores MCP y skills al volver a la ventana.
