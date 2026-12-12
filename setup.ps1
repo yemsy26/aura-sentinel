@@ -38,8 +38,7 @@ $node = Version node '-v'
 if ($node -and [version]($node.TrimStart('v')) -ge [version]'24.0.0') { Ok "Node.js $node" }
 else { Falta "Node.js 24 LTS o superior: https://nodejs.org/ (o: winget install OpenJS.NodeJS.LTS)"; $bloquea = $true }
 $git = Version git '--version'
-if ($git) { Ok $git } else { Aviso "Sin Git: el panel Git de Aura y la herramienta git del agente no funcionarán. "
-    + "https://git-scm.com/download/win (o: winget install Git.Git)" }
+if ($git) { Ok $git } else { Aviso "Sin Git: el panel Git de Aura y la herramienta git del agente no funcionarán. https://git-scm.com/download/win (o: winget install Git.Git)" }
 $cargo = Version cargo '-V'
 if ($cargo) { Ok $cargo } else { Falta "Rust: https://rustup.rs/ (elige la opción por defecto, x86_64-pc-windows-msvc)"; $bloquea = $true }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -54,7 +53,7 @@ $python = Version python '--version'
 if ($uv) { Ok "uv (crea el entorno de Python del motor con Python 3.12)" }
 elseif ($python -match 'Python 3\.(1[1-9]|[2-9]\d)') { Ok $python }
 else { Ok "Python: sin uv ni Python 3.12, instalar.bat descarga uv (verificado con su SHA-256) y este trae Python 3.12" }
-$edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ }
+$edge = @(@("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ })
 if ($edge) { Ok "Navegador para probar las páginas web: $(Split-Path -Leaf $edge[0])" } else { Aviso "Sin Edge ni Chrome: el agente no podrá probar páginas web." }
 $gpu = Version nvidia-smi '--query-gpu=name,memory.total', '--format=csv,noheader'
 if ($gpu) { Ok "GPU: $gpu" } else { Aviso "Sin GPU NVIDIA detectada: el modelo irá en CPU (mucho más lento)." }
