@@ -1,5 +1,6 @@
 """Cliente mínimo (solo stdlib) para la API de chat de LM Studio / Bionic / Basalt (`/v1/chat/completions`)."""
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -39,13 +40,15 @@ def modelos_basalt(base: str) -> list[dict]:
     modelos = []
     for f in sorted((f for f in filas if f.get("owned_by") == "basalt"),
                     key=lambda f: (f.get("status") or {}).get("value") != "loaded"):
+        # Basalt no dice la arquitectura, que elige el perfil: se deduce del nombre; si no, el perfil se llama como el modelo
+        arquitectura = "qwen35moe" if re.search(r"qwen3\.[56].*a3b", f["id"], re.I) else f["id"]
         ctx = int(f.get("context_length") or 0)
         usable = (f.get("status") or {}).get("value") not in ("failed", "starting")
         caps = {"vision": "image" in ((f.get("architecture") or {}).get("input_modalities") or []),
                 "trained_for_tool_use": True}
         if esfuerzos := (f.get("reasoning") or {}).get("supported_efforts"):
             caps["reasoning"] = {"allowed_options": ["off", *(e for e in esfuerzos if e != "none"), "on"]}
-        modelos.append({"type": "llm", "key": f["id"], "display_name": f["id"], "format": "basalt",
+        modelos.append({"type": "llm", "key": f["id"], "display_name": f["id"], "format": "basalt", "architecture": arquitectura,
                         "estado": (f.get("status") or {}).get("value"),
                         "max_context_length": ctx, "capabilities": caps,
                         "loaded_instances": [{"id": f["id"], "config": {"context_length": ctx}}] if usable else []})

@@ -1,6 +1,7 @@
 """Basalt como servidor opcional: no tiene /api/v1/models; se reconoce por su /v1/models."""
 import json
 import sys
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agente import llm, modelo  # noqa: E402
+from agente import config, llm, modelo, perfiles  # noqa: E402
 
 
 def fila(alias="qwen4-35b-a3b-nvfp4", estado="unloaded", dueno="basalt", ctx=65536, esfuerzos=("high", "low", "none")):
@@ -51,6 +52,17 @@ class Deteccion(Servidor):
         self.assertTrue(m["capabilities"]["vision"])
         self.assertTrue(m["capabilities"]["trained_for_tool_use"])
         self.assertEqual(llm.opciones_razonar(m), ["off", "high", "low", "on"])
+
+    def test_perfil_de_modelo(self):  # Basalt no dice la arquitectura: sin ella no se aplicaba ningún perfil
+        base = self.basalt(fila("qwen3.6-35b-a3b-nvfp4"), fila("qwen4-35b-a3b-nvfp4"))
+        con_arq, sin_arq = llm.listar_modelos(base)
+        self.assertEqual(con_arq.get("architecture"), "qwen35moe")  # la misma que dice LM Studio
+        with tempfile.TemporaryDirectory() as t:
+            for nombre, temperatura in (("qwen35moe", 0.1), ("qwen4-35b-a3b-nvfp4", 0.2)):
+                (Path(t) / f"{nombre}.json").write_text(json.dumps({"muestreo": {"temperature": temperatura}}))
+            with mock.patch.object(perfiles, "DIR_USUARIO", Path(t)):
+                elegidas = [perfiles.perfil(m, config.DEFECTO)["muestreo"]["temperature"] for m in (con_arq, sin_arq)]
+        self.assertEqual(elegidas, [0.1, 0.2])  # el que no tiene arquitectura conocida, por su nombre
 
     def test_sin_cargar_tambien_vale(self):  # Basalt carga el modelo con el primer pedido
         base = self.basalt(fila())
