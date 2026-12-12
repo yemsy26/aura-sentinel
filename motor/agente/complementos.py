@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import ghidra_re
 from .config import RAIZ_INSTALACION
 
 DIR = RAIZ_INSTALACION / "complementos"
@@ -45,6 +46,30 @@ CATALOGO = {
                  "papel": "anillo en memoria y compresión zstd para las trazas de prueba del resolvedor"}],
     },
 }
+
+
+# Ghidra va aparte (ghidra_re): son dos zip grandes y un venv, y se registra como servidor MCP. Aquí solo su ficha, para
+# que salga en la misma lista de Aura. Nunca se activa solo ni se actualiza al arrancar.
+GHIDRA = "ghidra"
+FICHA_GHIDRA = {
+    "nombre": "Ghidra (ingeniería inversa)",
+    "repo": "https://github.com/NationalSecurityAgency/ghidra",
+    "aporta": ("Analiza y descompila programas (.exe, .dll, .elf, .so) para que el agente entienda cómo funcionan sin su código. "
+               "Úsalo solo con programas tuyos o que tengas permiso para analizar. Descarga unos 710 MB."),
+    "herramientas": ["mcp ghidra"],
+    "usa": [{"nombre": "pyghidra-mcp", "repo": "https://github.com/clearbluejar/pyghidra-mcp",
+             "papel": "da al agente las herramientas de Ghidra"},
+            {"nombre": "JDK 25 (Temurin)", "repo": "https://github.com/adoptium/temurin25-binaries",
+             "papel": "el Java que necesita Ghidra"}],
+}
+
+
+def _ficha_ghidra() -> dict:
+    try:
+        e = ghidra_re.estado()
+    except ValueError as err:  # mcp.json roto: la lista (y el SAT) se sigue viendo
+        return {"id": GHIDRA, **FICHA_GHIDRA, "activo": False, "origen": str(err)}
+    return {"id": GHIDRA, **FICHA_GHIDRA, "activo": e["activo"] and e["instalado"], "origen": "Ghidra 12.2 y JDK 25" if e["instalado"] else ""}
 
 
 def _estado() -> dict:
@@ -70,7 +95,8 @@ def ruta(id_: str) -> Path | None:
 def listar() -> list[dict]:
     estado = _estado()
     return [{"id": i, **{k: c[k] for k in ("nombre", "repo", "aporta", "herramientas", "usa")},
-             "activo": ruta(i) is not None, "origen": estado.get(i, {}).get("origen", "")} for i, c in CATALOGO.items()]
+             "activo": ruta(i) is not None, "origen": estado.get(i, {}).get("origen", "")} for i, c in CATALOGO.items()
+            ] + [_ficha_ghidra()]
 
 
 def _descargar(url: str) -> bytes:
@@ -114,6 +140,8 @@ def _probar(exe: Path) -> None:
 
 
 def activar(id_: str, aviso=print) -> str:
+    if id_ == GHIDRA:
+        return ghidra_re.activar(aviso)
     if id_ not in CATALOGO:
         raise ValueError(f"No existe el complemento '{id_}'. Disponibles: {', '.join(CATALOGO)}")
     c = CATALOGO[id_]
@@ -200,6 +228,8 @@ def actualizar_en_segundo_plano() -> threading.Thread:
 
 
 def desactivar(id_: str) -> str:
+    if id_ == GHIDRA:
+        return ghidra_re.desactivar()
     if id_ not in CATALOGO:
         raise ValueError(f"No existe el complemento '{id_}'.")
     estado = _estado()

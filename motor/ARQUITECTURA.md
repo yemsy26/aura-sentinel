@@ -19,7 +19,7 @@ De abajo arriba; cada capa usa solo las anteriores.
 | Base | `config`, `entorno`, `procesos`, `llm`, `metricas`, `android`, `inversa`, `git_seguro` | Configuración, entorno de los comandos, control de procesos, cliente del modelo, métricas; SDK de Android y herramientas de ingeniería inversa (apktool, jadx); leer un repositorio sin ejecutar nada de su `.git` |
 | Contratos y reglas | `esquemas`, `permisos`, `borrados`, `proyecto`, `autoria`, `en_curso` | Qué puede pedir el modelo; qué se puede hacer sin preguntar; qué código borra fuera de lo suyo; qué es código, el `Informe` y cómo correr un comando; qué código escribió Aura y por tanto puede ejecutar `verificar`; reconocer «continúa» y guardar la tarea en curso |
 | Modelo | `compat`, `modelo`, `descargar`, `prueba_modelo`, `llamadas` | Fichas de modelos, carga en la VRAM, descargas, prueba de un modelo, lectura de las llamadas que escribe |
-| Conocimiento | `pasajes`, `conocimiento`, `lecciones`, `mapa`, `idiomas`, `complementos`, `matematicas` | Lo investigado, guías, lecciones, mapa del repositorio, idiomas, motores opcionales y cálculo exacto |
+| Conocimiento | `pasajes`, `conocimiento`, `lecciones`, `mapa`, `idiomas`, `complementos`, `ghidra_re`, `matematicas` | Lo investigado, guías, lecciones, mapa del repositorio, idiomas, motores opcionales y cálculo exacto |
 | Comprobación | `app_tauri`, `ecosistemas`, `recorrido_web`, `seguridad`, `verificacion`, `revision`, `pantalla` | Control de calidad por lenguaje, usar la web del proyecto de verdad, riesgos para los datos que se ven leyendo el código, revisión independiente, ver la interfaz de verdad |
 | Prompt | `prompts`, `contexto` | Instrucciones del modelo y presupuesto de contexto |
 | Acción | `herramientas` | Ejecuta lo que pide el modelo y aplica los permisos |
@@ -36,7 +36,7 @@ De abajo arriba; cada capa usa solo las anteriores.
 | Cambiar cuándo puede terminar una misión | `bucle._puede_terminar` |
 | Entender otro formato de llamadas de un modelo | `llamadas.py` |
 | Añadir conocimiento sobre una tecnología | Una guía en `guias/` |
-| Añadir un motor opcional | `CATALOGO` de `complementos.py` |
+| Añadir un motor opcional | `CATALOGO` de `complementos.py` (Ghidra: `ghidra_re.py`) |
 
 ## Puntos que dependen de nombres
 

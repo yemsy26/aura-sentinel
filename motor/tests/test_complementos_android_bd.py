@@ -51,7 +51,7 @@ class Complementos(Temporal):
 
     def test_sin_activar_no_hay_herramienta(self):
         datos = complementos.listar()
-        self.assertEqual([d["id"] for d in datos], ["sat-hibrido"])
+        self.assertEqual([d["id"] for d in datos], ["sat-hibrido", "ghidra"])
         self.assertFalse(datos[0]["activo"])
         self.assertIn("github.com/yemsy26/Sat-hibrido-rust", datos[0]["repo"])
         self.assertEqual(datos[0]["usa"][0]["nombre"], "Chronos-VFS")
@@ -65,6 +65,16 @@ class Complementos(Temporal):
             self.assertIn("NO activado", prompts._sat())
 
     @unittest.skipUnless(HUNT, "activa antes sat-hibrido (python -m agente.complementos activar sat-hibrido)")
+    def test_ghidra_sale_en_la_lista_y_usa_su_propio_activador(self):
+        with mock.patch.object(complementos.ghidra_re, "activar", return_value="activado") as activar,                 mock.patch.object(complementos.ghidra_re, "desactivar", return_value="quitado") as desactivar:
+            self.assertEqual(complementos.activar("ghidra", print), "activado")
+            self.assertEqual(complementos.desactivar("ghidra"), "quitado")
+        activar.assert_called_once_with(print)
+        desactivar.assert_called_once_with()
+        with mock.patch.object(complementos.ghidra_re, "estado", side_effect=ValueError("mcp.json roto")):
+            ficha = complementos.listar()[-1]
+        self.assertEqual((ficha["id"], ficha["activo"], ficha["origen"]), ("ghidra", False, "mcp.json roto"))
+
     def test_activa_desde_la_version_publicada_y_comprueba_la_sha(self):
         datos = HUNT.read_bytes()
         with self.release(datos, hashlib.sha256(datos).hexdigest()):
