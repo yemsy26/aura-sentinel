@@ -136,7 +136,16 @@ export default function App() {
   const noBrain = !!brain && !brain.lm && brain.basalt === 'off';
   useEffect(() => { if (!noBrain) setBrainDismissed(false); }, [noBrain]);
 
+  // Con una misión en curso no se cambia de carpeta ni de conversación: la respuesta caería en la otra.
+  const busyRef = useRef(false);
+  busyRef.current = agent.busy;
+  const busyNotice = useCallback(() => {
+    if (busyRef.current) notify('El agente está trabajando: espera a que termine o detenlo.', true);
+    return busyRef.current;
+  }, [notify]);
+
   const openWorkspace = useCallback(async (path: string) => {
+    if (busyNotice()) return;
     setWorkspace(path);
     workspaceRef.current = path;
     store('aura_last_workspace', path);
@@ -150,13 +159,14 @@ export default function App() {
     void refreshTree();
     void refreshProject();
     try { dispatch({ type: 'history', messages: await api.chatHistory(path) }); } catch { dispatch({ type: 'reset' }); }
-  }, [refreshTree, refreshProject]);
+  }, [busyNotice, refreshTree, refreshProject]);
 
   const pickFolder = useCallback(async () => {
+    if (busyNotice()) return;
     const { open } = await import('@tauri-apps/plugin-dialog');
     const dir = await open({ directory: true, defaultPath: workspaceRef.current ?? undefined });
     if (typeof dir === 'string') void openWorkspace(dir);
-  }, [openWorkspace]);
+  }, [busyNotice, openWorkspace]);
 
   // Arranque
   useEffect(() => {
@@ -291,14 +301,14 @@ export default function App() {
     if (kind === 'continuar') void runMission('continúa');
     if (kind === 'verificar') { setBottomOpen(true); setBottomTab('problems'); void runOrder({ tipo: 'verificar' }, 'Verificar el proyecto'); }
     if (kind === 'revisar') void runOrder({ tipo: 'revisar', texto: lastObjective }, 'Revisar el código');
-    if (kind === 'nuevo') void (async () => {
+    if (kind === 'nuevo' && !busyNotice()) void (async () => {
       if (!(await confirmar('¿Empezar una conversación nueva? Esta queda guardada en «Anteriores»; los archivos y el plan se conservan.', false))) return;
       try { await api.clearChat(ws); } catch (e) { notify(errorText(e), true); return; }
       void api.order({ tipo: 'nuevo' }, ws).catch(() => undefined);
       reopened.current = '';
       dispatch({ type: 'reset' });
     })();
-  }, [runMission, runOrder, lastObjective, notify]);
+  }, [runMission, runOrder, lastObjective, notify, busyNotice]);
 
   const listChats = useCallback(async () => {
     const ws = workspaceRef.current;

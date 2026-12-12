@@ -224,6 +224,32 @@ describe('Aura Sentinel', () => {
     expect(screen.getAllByRole('button', { name: /Detener/ }).length).toBeGreaterThan(0);
   });
 
+  it('con el agente trabajando no cambia de carpeta ni empieza otra conversación', async () => {
+    localStorage.setItem('aura_recent_workspaces', JSON.stringify(['C:\\otra']));
+    render(<App />);
+    await screen.findByText('anterior');
+    respuestaAsk = true;
+    const box = screen.getByLabelText('Instrucción para el agente') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'crea la tienda', selectionStart: 14 } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(called('process_user_prompt')).toHaveLength(1));
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = screen.getByLabelText('Buscar archivo o comando');
+    fireEvent.change(input, { target: { value: 'nueva conversación' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByText(/El agente está trabajando/)).toBeTruthy();
+    expect(called('plugin:dialog|ask')).toHaveLength(0);
+    expect(called('clear_chat_history')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cambiar espacio de trabajo' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /otra/ }));
+    await act(async () => undefined);
+    expect(called('load_chat_history')).toHaveLength(1);
+    expect(screen.getByText('crea la tienda')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Detener/ }).length).toBeGreaterThan(0);
+  });
+
   it('una misión sin terminar se marca como tal y conserva su resultado', async () => {
     render(<App />);
     await screen.findByText('index.html');
