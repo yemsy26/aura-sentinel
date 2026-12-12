@@ -361,6 +361,21 @@ describe('Aura Sentinel', () => {
     expect(called('save_chat_message')[0]).toMatchObject({ message: { text: 'añade precios' } });
   });
 
+  it('el menú «Anteriores» se cierra al empezar una misión y no reaparece al terminar', async () => {
+    responses.list_chats = () => [{ id: '1000', title: 'catálogo de la tienda', messages: 2 }];
+    render(<App />);
+    await screen.findByText('anterior');
+    fireEvent.click(screen.getByRole('button', { name: 'Anteriores' }));
+    await screen.findByRole('menu', { name: 'Conversaciones anteriores' });
+    const box = screen.getByLabelText('Instrucción para el agente');
+    fireEvent.change(box, { target: { value: 'añade precios' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(called('process_user_prompt')).toHaveLength(1));
+    await act(async () => missionDone(JSON.stringify({ status: 'FINISH', respuesta_conversacional: 'Hecho' })));
+    await screen.findByText('Hecho');
+    expect(screen.queryByRole('menu', { name: 'Conversaciones anteriores' })).toBeNull();
+  });
+
   it('al quedar listo Basalt elige su modelo y respeta el que elijas después', async () => {
     const antes = responses.get_models;
     responses.get_models = () => ['qwen3.6-35b-a3b', 'qwen4-nvfp4'];

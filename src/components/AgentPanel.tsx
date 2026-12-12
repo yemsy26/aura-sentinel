@@ -371,6 +371,7 @@ function Composer(p: Props) {
 
   const [chats, setChats] = useState<ChatInfo[] | null>(null);
   useEffect(() => { setChats(null); }, [p.workspace]);
+  useEffect(() => { if (p.state.busy) setChats(null); }, [p.state.busy, chats]);  // no reaparece al terminar la misión
   const toggleChats = async () => setChats(chats ? null : (await p.onListChats?.()) ?? []);
 
   const quick: { kind: QuickKind; label: string; title: string }[] = [
