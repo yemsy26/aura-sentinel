@@ -231,6 +231,16 @@ def _sangria(linea: str) -> str:
     return linea[:len(linea) - len(linea.lstrip(" \t"))]
 
 
+def con_finales_de(p: Path, texto: str) -> str:
+    """El texto con los finales de línea del archivo que va a sustituir: leerlo como texto convierte CRLF en LF, y
+    escribirlo así cambiaba todas sus líneas."""
+    datos = p.read_bytes() if p.is_file() else b""
+    crlf = datos.count(b"\r\n")
+    if not crlf or crlf * 2 < datos.count(b"\n"):
+        return texto
+    return texto.replace("\r\n", "\n").replace("\n", "\r\n")
+
+
 def reindentar(reemplazar: str, extra: str = "", quitar: str = "", saltar_primera: bool = False) -> str:
     """El modelo acertó con el texto pero no con la indentación: la diferencia con el archivo se aplica a todo el reemplazo
     (con una sola línea corregida quedaba un bloque descolocado y un error de sintaxis; visto con Gemma)."""
@@ -493,6 +503,19 @@ class Herramientas:
         return (" " + "\n".join(avisos)) if avisos else " Sintaxis OK." if suf in (".py", ".json") else ""
 
     @staticmethod
+    def _aun_no_compila(p: Path, texto: str) -> str:
+        """Tras añadir una parte: avisa sin bloquear, porque a mitad de la escritura es normal que no compile."""
+        try:
+            if p.suffix.lower() == ".py":
+                compile(texto, str(p), "exec")
+            elif p.suffix.lower() == ".json":
+                json.loads(texto)
+        except (SyntaxError, ValueError) as e:
+            return (f"\n[Todavía no compila (línea {getattr(e, 'lineno', None) or '?'}: {getattr(e, 'msg', e)}). Si "
+                    "faltan partes es normal; si esta era la última, corrígelo con editar.]")
+        return ""
+
+    @staticmethod
     def _compila(p: Path, texto: str) -> bool:
         if p.suffix.lower() != ".py":
             return es_codigo(p) and len(texto.strip()) > 0
@@ -640,9 +663,9 @@ class Herramientas:
             completo = antes + ("" if not antes or antes.endswith("\n") else "\n") + contenido
             if aviso := self._copia_recorte(p, antes, completo):
                 return aviso
-            self._escribir_propio(p, completo)
+            self._escribir_propio(p, con_finales_de(p, completo))
             return (f"OK añadido a {self.rel(p)}: ahora tiene {completo.count(chr(10)) + 1} líneas. Sigue con la "
-                    "siguiente parte; cuando esté completo, verifica.")
+                    f"siguiente parte; cuando esté completo, verifica.{self._aun_no_compila(p, completo)}")
         nota = ""
         if "\n" not in contenido and contenido.count("\\n") >= 3 and es_codigo(p):
             # el modelo mandó el código con saltos de línea escapados: se reparan
@@ -723,8 +746,13 @@ class Herramientas:
             # Tolerancia: comparar línea a línea ignorando espacios al inicio/fin.
             objetivo = [l.strip() for l in buscar.strip("\n").splitlines()]
             lineas = texto.splitlines(keepends=True)
-            ini = next((i for i in range(len(lineas) - len(objetivo) + 1)
-                        if objetivo and [l.strip() for l in lineas[i:i + len(objetivo)]] == objetivo), None)
+            inicios = [i for i in range(len(lineas) - len(objetivo) + 1)
+                       if objetivo and [l.strip() for l in lineas[i:i + len(objetivo)]] == objetivo]
+            if len(inicios) > 1:
+                return (f"'buscar' aparece {len(inicios)} veces en {ruta} si no se cuenta la sangría (empieza en las líneas "
+                        f"{', '.join(str(i + 1) for i in inicios[:8])}). Incluye más líneas de contexto para que sea "
+                        f"único.{self._racha_de_fallos(p)}")
+            ini = inicios[0] if inicios else None
             if ini is None:
                 rota = self._donde_rompe(p, texto) + self._racha_de_fallos(p)
                 zona = zona_parecida(texto, buscar)
@@ -745,7 +773,7 @@ class Herramientas:
                     f"de 'buscar'.{self._racha_de_fallos(p)}")
         if aviso := self._copia_recorte(p, texto, nuevo):
             return aviso
-        self._escribir_propio(p, nuevo)
+        self._escribir_propio(p, con_finales_de(p, nuevo))
         return f"OK editado: {self.rel(p)}.{self._validar(p, nuevo)}"
 
     # ---------- comandos ----------
