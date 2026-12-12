@@ -1620,6 +1620,8 @@ class Herramientas:
         nota = ""
         if re.match(r"https?://", ruta or ""):  # la página la abre verificar; una URL daba «No existe» y otra vuelta
             ruta, nota = ".", "\n(verificar revisa el proyecto, también la web en el navegador; para mirar una URL usa ver_pantalla)"
+        if ruta not in ("", "."):  # como el resto de herramientas: nada fuera del proyecto
+            ruta = self.ruta(ruta).relative_to(self.raiz).as_posix()
         self._foto_de_llegados()
         ejecutar, antes = self.autoria.puede_ejecutar(), self.autoria.antes
         # Auditoría (código ajeno sin cambiar): lo que ya había no es de la tarea. Sin foto es que no se ha escrito nada.

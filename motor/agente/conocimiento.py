@@ -54,7 +54,7 @@ REEMPLAZOS = {"pygame": "pygame-ce", "pypdf2": "pypdf", "fuzzywuzzy": "rapidfuzz
 
 def _clave(tema: str) -> str:
     clave = tema.strip().lower().replace(" ", "-")
-    return ALIAS.get(clave, clave)
+    return re.sub(r"[\\/:]+", "-", ALIAS.get(clave, clave))  # es un nombre de archivo: nunca una ruta
 
 
 def _aprendido(clave: str) -> str:
