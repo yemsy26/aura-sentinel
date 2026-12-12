@@ -192,6 +192,33 @@ class Propias(Base):  # D1-D5 (aura-mediciones\m4203_condiciones.txt)
         self.assertEqual(self.nombres(a)[len(ESQUEMAS):], ["falso__eco", "falso__falla", "mcp_listar", "mcp_usar"])
         self.assertTrue(any("roto: no encuentro el programa" in t for t in self.avisos), self.avisos)
 
+    def test_apagado_a_media_sesion_deja_de_estar_en_la_siguiente_tarea(self):  # auditoría del 12-12
+        a = self.listo({"falso": self.definir(confirmar=False)})
+        antes, fijos = a.tokens_herr, a.ctx.fijos
+        proceso = a.h.mcp.servidor("falso").proc
+        self.config.write_text(json.dumps({"mcpServers": {"falso": self.definir(disabled=True)}}), encoding="utf-8")
+        a._preparar("otra cosa", None, None, "")
+        self.assertEqual(self.nombres(a), [e["function"]["name"] for e in ESQUEMAS])
+        self.assertIsNotNone(proceso.poll())
+        self.assertIn("no existe el servidor", a.h.mcp_usar("falso", "eco", {"texto": "x"}))
+        self.assertLess(a.tokens_herr, antes)
+        self.assertEqual(antes - a.tokens_herr, fijos - a.ctx.fijos)
+        self.config.write_text(json.dumps({"mcpServers": {"falso": self.definir(confirmar=False)}}), encoding="utf-8")
+        a._preparar("y otra", None, None, "")
+        self.assertEqual(self.nombres(a)[len(ESQUEMAS):], ["falso__eco", "falso__falla"])
+        self.assertEqual((a.tokens_herr, a.ctx.fijos), (antes, fijos))
+
+    def test_quitar_uno_deja_los_demas_y_las_genericas_solo_nombran_los_que_quedan(self):
+        roto = {"command": "no_existe_este_programa_4203"}
+        a = self.listo({"falso": self.definir(), "roto": roto})
+        self.config.write_text(json.dumps({"mcpServers": {"roto": roto}}), encoding="utf-8")
+        a._preparar("otra cosa", None, None, "")
+        self.assertEqual(self.nombres(a)[len(ESQUEMAS):], ["mcp_listar", "mcp_usar"])
+        self.assertNotIn("falso", a.esquemas[-2]["function"]["description"])
+        self.config.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        a._preparar("y otra", None, None, "")
+        self.assertEqual(self.nombres(a)[len(ESQUEMAS):], [])
+
     def test_lo_que_no_cabe_o_repite_nombre_no_se_ofrece(self):
         h = self.herramientas(self.definir())
         esquemas, problemas = h.mcp.ofrecer(10)

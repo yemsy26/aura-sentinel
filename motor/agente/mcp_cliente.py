@@ -220,10 +220,31 @@ class Servidor:
 
 class Gestor:
     def __init__(self, proyecto: Path, archivo: Path | None = None):
-        self.definiciones, self.aviso = configurados(archivo or ARCHIVO)
+        self.archivo = archivo or ARCHIVO
+        self.definiciones, self.aviso = configurados(self.archivo)
+        self._aviso_visto = self.aviso
         self.proyecto = proyecto
         self._abiertos: dict[str, Servidor] = {}
         self.propias: dict[str, tuple[str, str]] = {}  # herramienta ofrecida al modelo -> (servidor, nombre en él)
+
+    def recargar(self) -> tuple[set[str], set[str]]:
+        """Relee mcp.json: lo que el usuario apagó, quitó o cambió desde la última vez deja de estar (y su proceso se cierra).
+        Devuelve esos servidores y las herramientas propias que se retiran; los cambiados se pueden volver a ofrecer."""
+        antes = self.definiciones
+        self.definiciones, aviso = configurados(self.archivo)
+        if aviso != self._aviso_visto:  # el mismo fallo no se repite en cada tarea
+            self.aviso = self._aviso_visto = aviso
+
+        def arranque(d):
+            return d and tuple(d.get(k) for k in ("command", "args", "env", "cwd"))
+
+        fuera = {n for n, d in antes.items() if arranque(d) != arranque(self.definiciones.get(n))}
+        for nombre in fuera & set(self._abiertos):
+            self._abiertos.pop(nombre).cerrar()
+        herramientas = {h for h, (servidor, _) in self.propias.items() if servidor in fuera}
+        for h in herramientas:
+            del self.propias[h]
+        return fuera, herramientas
 
     def ofrecer(self, presupuesto: int, nombres: list[str] | None = None) -> tuple[list, list[str]]:
         """Arranca los servidores y da sus herramientas como esquemas propios, más lo que no se pudo ofrecer así.

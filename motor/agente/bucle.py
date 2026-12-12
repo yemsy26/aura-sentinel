@@ -99,7 +99,7 @@ class Agente:
         confirmar = (lambda c: True) if not cfg["confirmar_peligrosos"] else self._confirmar if interactivo else None
         self.h = Herramientas(raiz, max_chars, cfg["timeout_comando"], confirmar)
         self.h.cfg_llm = cfg  # ver_pantalla consulta al mismo servidor/modelo
-        # + mapa en repos grandes y las de mcp.json (se deciden al empezar un mandato y ya no se quitan)
+        # + mapa en repos grandes y las de mcp.json (se deciden al empezar un mandato; las de un servidor apagado se quitan)
         self.esquemas = ESQUEMAS
         self.tokens_herr = len(json.dumps(self.esquemas, ensure_ascii=False)) // 3 + 400
         self.con_mapa = self.mcp_meta = False
@@ -356,6 +356,7 @@ class Agente:
         if max_pasos is not None and self.indicadas:
             self.ctx.mensajes[-1]["content"] += "".join(f"\n\n{INDICACION}{t}" for t in self.indicadas)
         self._log(etiqueta or f"USUARIO: {texto}")
+        self._recargar_mcp()
         if self.h.mcp.aviso:  # mcp.json mal escrito: sin esto el usuario no sabría por qué faltan sus herramientas
             self._salida("aviso", self.h.mcp.aviso, "amarillo")
             self.h.mcp.aviso = ""
@@ -701,6 +702,28 @@ class Agente:
             self.ctx.fijos += extra
         self.hilo_mapa = mapa_repo.precalentar(self.h.raiz)
         return True
+
+    def _recargar_mcp(self) -> None:
+        """Apagar o quitar un servidor MCP en Configuración vale desde la tarea siguiente, sin abrir sesión nueva."""
+        fuera, herramientas = self.h.mcp.recargar()
+        if not fuera:
+            return
+        self.mcp_ofrecidos -= fuera
+        quitar = herramientas | ({"mcp_listar", "mcp_usar"} if self.mcp_meta else set())
+        quitadas = [e for e in self.esquemas if e["function"]["name"] in quitar]
+        if not quitadas:
+            return
+        quedan = [e for e in self.esquemas if e["function"]["name"] not in quitar]
+        # las dos genéricas nombran sus servidores: se rehacen con los que quedan
+        genericas = esquemas_mcp(sorted(self.mcp_ofrecidos)) if self.mcp_meta and self.mcp_ofrecidos else []
+        self.mcp_meta = bool(genericas)
+        if self.mcp_resto is not None:
+            self.mcp_resto += sum(len(json.dumps(e, ensure_ascii=False)) for e in quitadas if e["function"]["name"] in herramientas)
+        extra = len(json.dumps(genericas, ensure_ascii=False)) // 3 if genericas else 0
+        extra -= len(json.dumps(quitadas, ensure_ascii=False)) // 3
+        self.esquemas = [*quedan, *genericas]
+        self.tokens_herr += extra
+        self.ctx.fijos += extra
 
     def _ofrecer_mcp(self, orden: str) -> None:
         """Las herramientas de los servidores de mcp.json que encajan con la tarea (seleccion.py), como herramientas propias:
