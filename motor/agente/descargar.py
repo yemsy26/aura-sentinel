@@ -5,6 +5,7 @@ modelos de LM Studio / Bionic. Reanuda si se corta y comprueba tamaño y SHA-256
 que ya está y cuadra no se vuelve a bajar."""
 import argparse
 import hashlib
+import http.client
 import json
 import shutil
 import sys
@@ -77,6 +78,8 @@ def bajar(url: str, parte: Path, tam: int) -> None:
                     print(f"    {parte.name[:-5]}: {100 * hecho // tam}%  {_gb(hecho)}/{_gb(tam)} GB  "
                           f"{vel / 1024 ** 2:.0f} MB/s  quedan {falta / 60:.0f} min", flush=True)
                     aviso = time.time()
+    if hecho < tam:  # el servidor cerró antes de tiempo sin dar error: se reanuda, no se da por dañado
+        raise ConnectionError(f"la conexión se cortó en {_gb(hecho)} de {_gb(tam)} GB")
 
 
 def asegurar(repo: str, nombre: str, carpeta: Path, tam: int, sha: str, intentos: int = 5) -> Path:
@@ -97,7 +100,7 @@ def asegurar(repo: str, nombre: str, carpeta: Path, tam: int, sha: str, intentos
         try:
             bajar(url, parte, tam)
             break
-        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+        except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException) as e:
             if intento == intentos:
                 raise RuntimeError(f"la descarga de {nombre} falló {intentos} veces: {e}. Vuelve a ejecutarlo: "
                                    "continúa donde se quedó.") from e

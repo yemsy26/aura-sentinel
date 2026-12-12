@@ -1,4 +1,5 @@
 """Cliente mínimo (solo stdlib) para la API de chat de LM Studio / Bionic / Basalt (`/v1/chat/completions`)."""
+import http.client
 import json
 import re
 import sys
@@ -25,7 +26,7 @@ def http_json(url: str, cuerpo: dict | None = None, timeout: float = 10, metodo:
             return json.loads(r.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as e:
         raise ErrorLLM(f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:500]}") from e
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
         raise ErrorLLM(f"Sin conexión con {url}: {e}") from e
 
 
@@ -177,7 +178,7 @@ class LLM:
                         al_progreso(sum(map(len, razon)), sum(map(len, texto)) + sum(len(c["arguments"]) for c in llamadas.values()))
         except urllib.error.HTTPError as e:
             raise ErrorLLM(f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:500]}") from e
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
             raise ErrorLLM(f"Conexión perdida con el modelo: {e}") from e
         return {
             "content": "".join(texto),

@@ -1,5 +1,6 @@
 """Descarga del modelo: reanuda, verifica el SHA-256 y no repite lo que ya está bien (sin red: urlopen simulado)."""
 import hashlib
+import http.client
 import io
 import tempfile
 import unittest
@@ -82,6 +83,26 @@ class TestDescargar(unittest.TestCase):
                 mock.patch.object(descargar.time, "sleep"):
             descargar.asegurar("u/r", "m.gguf", self.dir, len(DATOS), SHA)
         self.assertEqual(llamadas["n"], 2)
+
+    def test_un_corte_a_media_respuesta_reanuda_sin_borrar_lo_bajado(self):
+        """El servidor cierra antes de tiempo: con error (IncompleteRead) o en silencio (lectura vacía)."""
+        class Rota(Respuesta):
+            def read(self, n=-1):
+                raise http.client.IncompleteRead(b"")
+
+        for primera in (lambda: Respuesta(DATOS[:5000], 200), lambda: Rota(b"", 200)):
+            (self.dir / "m.gguf").unlink(missing_ok=True)
+            pedidos = []
+            real = servidor(pedidos)
+
+            def con_corte(pedido, timeout=None):
+                respuesta = real(pedido, timeout)
+                return primera() if len(pedidos) == 1 else respuesta
+            with mock.patch.object(descargar.urllib.request, "urlopen", con_corte), \
+                    mock.patch.object(descargar.time, "sleep"):
+                descargar.asegurar("u/r", "m.gguf", self.dir, len(DATOS), SHA)
+            self.assertEqual((self.dir / "m.gguf").read_bytes(), DATOS)
+            self.assertEqual(len(pedidos), 2)
 
 
 if __name__ == "__main__":
