@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import ghidra_re
+from . import ghidra_re, seguridad_re
 from .config import RAIZ_INSTALACION
 
 DIR = RAIZ_INSTALACION / "complementos"
@@ -72,6 +72,33 @@ def _ficha_ghidra() -> dict:
     return {"id": GHIDRA, **FICHA_GHIDRA, "activo": e["activo"] and e["instalado"], "origen": "Ghidra 12.2 y JDK 25" if e["instalado"] else ""}
 
 
+# Seguridad (análisis de seguridad / pentesting) también va aparte (seguridad_re): varios binarios y se registra
+# como servidor MCP. Solo su ficha aquí, para que salga en la misma lista. Nunca se activa solo ni se actualiza al arrancar.
+SEGURIDAD = "seguridad"
+FICHA_SEGURIDAD = {
+    "nombre": "Análisis de seguridad (pentesting)",
+    "repo": "https://github.com/projectdiscovery",
+    "aporta": ("Analiza la seguridad de sitios y aplicaciones propios o de un programa de bug bounty autorizado: "
+               "puertos y servicios (nmap, si ya está en el sistema), sondeo HTTP, subdominios, rastreo de "
+               "endpoints, vulnerabilidades conocidas (nuclei) e inyección SQL real (sqlmap). Solo contra sistemas "
+               "con permiso. Descarga unos 95 MB."),
+    "herramientas": ["mcp seguridad"],
+    "usa": [{"nombre": "nuclei/httpx/subfinder/katana", "repo": "https://github.com/projectdiscovery",
+             "papel": "escaneo de vulnerabilidades, sondeo HTTP, subdominios y rastreo de endpoints"},
+            {"nombre": "ffuf", "repo": "https://github.com/ffuf/ffuf", "papel": "fuzzing de rutas y parámetros"},
+            {"nombre": "sqlmap", "repo": "https://github.com/sqlmapproject/sqlmap", "papel": "inyección SQL real"}],
+}
+
+
+def _ficha_seguridad() -> dict:
+    try:
+        e = seguridad_re.estado()
+    except ValueError as err:
+        return {"id": SEGURIDAD, **FICHA_SEGURIDAD, "activo": False, "origen": str(err)}
+    return {"id": SEGURIDAD, **FICHA_SEGURIDAD, "activo": e["activo"] and e["instalado"],
+            "origen": f"nuclei/httpx/subfinder/katana/ffuf/sqlmap" if e["instalado"] else ""}
+
+
 def _estado() -> dict:
     try:
         return json.loads((DIR / "estado.json").read_text(encoding="utf-8"))
@@ -96,7 +123,7 @@ def listar() -> list[dict]:
     estado = _estado()
     return [{"id": i, **{k: c[k] for k in ("nombre", "repo", "aporta", "herramientas", "usa")},
              "activo": ruta(i) is not None, "origen": estado.get(i, {}).get("origen", "")} for i, c in CATALOGO.items()
-            ] + [_ficha_ghidra()]
+            ] + [_ficha_ghidra(), _ficha_seguridad()]
 
 
 def _descargar(url: str) -> bytes:
@@ -142,6 +169,8 @@ def _probar(exe: Path) -> None:
 def activar(id_: str, aviso=print) -> str:
     if id_ == GHIDRA:
         return ghidra_re.activar(aviso)
+    if id_ == SEGURIDAD:
+        return seguridad_re.activar(aviso)
     if id_ not in CATALOGO:
         raise ValueError(f"No existe el complemento '{id_}'. Disponibles: {', '.join(CATALOGO)}")
     c = CATALOGO[id_]
@@ -230,6 +259,8 @@ def actualizar_en_segundo_plano() -> threading.Thread:
 def desactivar(id_: str) -> str:
     if id_ == GHIDRA:
         return ghidra_re.desactivar()
+    if id_ == SEGURIDAD:
+        return seguridad_re.desactivar()
     if id_ not in CATALOGO:
         raise ValueError(f"No existe el complemento '{id_}'.")
     estado = _estado()
