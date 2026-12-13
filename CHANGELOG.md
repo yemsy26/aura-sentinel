@@ -5,6 +5,12 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.62] — 2026-12-13 (análisis de seguridad)
+
+- **Nuevo:** complemento de análisis de seguridad (nuclei, httpx, subfinder, katana, ffuf, sqlmap, nmap en modo detección), con el mismo patrón que el de Ghidra: se activa a pedido, descarga y verifica por SHA-256 cada herramienta y se expone como servidor MCP propio.
+- **Probado:** activación real (descarga y verificación de las 6 herramientas, ~103 MB) y ejecución contra un objetivo local autorizado: httpx, katana y nuclei detectaron correctamente la tecnología, las rutas y fallos reales (debugger de Werkzeug expuesto, cabeceras de seguridad faltantes).
+- **No probado:** ffuf, sqlmap ni nmap en un objetivo real; sin prueba desde la aplicación instalada.
+
 ## [4.13.61] — 2026-12-13 (encender Basalt al abrir Aura)
 
 - **Nuevo:** en la pestaña Cerebro, sección Basalt, la casilla **Encender Basalt al abrir Aura**. Viene apagada. Marcada, y con Basalt elegido como cerebro, Aura lo enciende al abrirse si no está ya encendido; si no puede, avisa. Se desmarca cuando se quiera y sigue disponible el botón de encender a mano.
