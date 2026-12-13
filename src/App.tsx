@@ -121,6 +121,15 @@ export default function App() {
   const refreshBrain = useCallback(async () => {
     try { setBrain(await api.brain()); } catch { /* se reintenta */ }
   }, []);
+  // Con la casilla marcada, Basalt se enciende una sola vez al abrir Aura; si no puede, avisa y no insiste.
+  const autoTried = useRef(false);
+  useEffect(() => {
+    if (!brain || autoTried.current) return;
+    autoTried.current = true;
+    if (brain.auto && brain.usa === 'basalt' && brain.basalt === 'off') {
+      void api.startBasalt().catch((e) => notify(errorText(e), true)).then(refreshBrain);
+    }
+  }, [brain, notify, refreshBrain]);
   // Al encenderse o apagarse un cerebro cambia la lista de modelos; mientras arranca se mira a menudo.
   const brainKey = brain ? `${brain.lm}|${brain.basalt}` : '';
   const lastBrain = useRef('');

@@ -117,10 +117,12 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
   const [working, setWorking] = useState(false);
   const [choice, setChoice] = useState<BrainStatus['usa'] | null>(null);
   const [hardware, setHardware] = useState<Hardware | null>(null);
+  const [autoChoice, setAutoChoice] = useState<boolean | null>(null);
   useEffect(() => { void api.hardware().then(setHardware).catch(() => undefined); }, []);
   const usa = choice ?? brain?.usa ?? 'lm';
   const carpeta = folder ?? brain?.carpeta ?? '';
   const modelo = model ?? brain?.modelo ?? '';
+  const auto = autoChoice ?? !!brain?.auto;
 
   const pick = async (directory: boolean) => {
     const { open } = await import('@tauri-apps/plugin-dialog');
@@ -181,6 +183,14 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
         <div><button className="btn" onClick={() => open('basalt')}>Descargar Basalt a mano (versión probada)</button></div>
         {row('Carpeta de Basalt', carpeta, setFolder, true)}
         {row('Archivo del modelo (.basalt)', modelo, setModel, false)}
+        <label className="field-row">
+          <input type="checkbox" checked={auto} disabled={!brain} onChange={(e) => {
+            const next = e.target.checked;
+            setAutoChoice(next);
+            void act(() => api.saveBrain(carpeta, modelo, usa, next));
+          }} />
+          <span>Encender Basalt al abrir Aura</span>
+        </label>
         <span className="muted">Al encender, los demás .basalt de su carpeta quedan también en el selector de modelo. Basalt
           carga uno a la vez: cambiar de modelo tarda lo que tarde en leerlo del disco.</span>
         <div className="card">

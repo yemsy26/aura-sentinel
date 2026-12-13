@@ -39,6 +39,8 @@ export interface BrainStatus {
   usa: 'lm' | 'basalt';
   lm: string | null; basalt: 'off' | 'starting' | 'ready'; percent: number | null; mine: boolean;
   error: string | null; carpeta: string; modelo: string; basaltModel?: string | null;
+  /** Encender Basalt al abrir Aura. */
+  auto?: boolean;
 }
 export interface AgentSettings { carpeta: string; instalado: boolean; motor: boolean; dependencias?: boolean }
 export interface Addon {
@@ -113,8 +115,8 @@ export const api = {
   models: () => invoke<string[]>('get_models'),
   probeModel: (model: string) => invoke<ModelProbe>('probe_model', { model }),
   brain: () => invoke<BrainStatus | null>('get_brain_status'),
-  saveBrain: (carpeta: string, modelo: string, usa: BrainStatus['usa']) =>
-    invoke<void>('save_brain_settings', { carpeta, modelo, usa }),
+  saveBrain: (carpeta: string, modelo: string, usa: BrainStatus['usa'], auto?: boolean) =>
+    invoke<void>('save_brain_settings', { carpeta, modelo, usa, auto }),
   hardware: () => invoke<Hardware | null>('get_hardware'),
   openBrainPage: (page: string) => invoke<void>('open_brain_page', { page }),
   installPlan: (carpeta: string) => invoke<InstallPlan | null>('basalt_install_plan', { carpeta }),

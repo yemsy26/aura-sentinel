@@ -402,7 +402,7 @@ pub async fn install_basalt(app: AppHandle, carpeta: String) -> Result<Value, St
     progress("", 0, 0); // fin, haya ido bien o mal
     let (program, model) = installed?;
     let (program, model) = (program.to_string_lossy().into_owned(), model.to_string_lossy().into_owned());
-    save_brain_settings(app, program.clone(), model.clone(), "basalt".into())?;
+    save_brain_settings(app, program.clone(), model.clone(), "basalt".into(), None)?;
     Ok(json!({"carpeta": program, "modelo": model, "faltaVcredist": needs_redistributable()}))
 }
 

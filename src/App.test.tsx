@@ -184,6 +184,47 @@ describe('Aura Sentinel', () => {
     expect(calls.some(([c]) => c === 'stop_basalt')).toBe(true);
   });
 
+  const conRutas = { ...sinCerebro, usa: 'basalt', carpeta: 'C:\\basalt', modelo: 'C:\\m.basalt' };
+
+  it('con la casilla marcada enciende Basalt una sola vez al abrir', async () => {
+    cerebro = { ...conRutas, auto: true };
+    responses.start_basalt = () => null;  // sigue apagado: no debe insistir
+    render(<App />);
+    await waitFor(() => expect(called('start_basalt').length).toBe(1));
+    fireEvent.click(await screen.findByRole('button', { name: /^Cerebro|Sin cerebro/ }));
+    await waitFor(() => expect(called('get_brain_status').length).toBeGreaterThan(2));
+    expect(called('start_basalt').length).toBe(1);
+  });
+
+  it.each([
+    ['sin la casilla', conRutas],
+    ['con LM Studio elegido', { ...conRutas, auto: true, usa: 'lm' }],
+    ['si ya responde un Basalt', { ...conRutas, auto: true, basalt: 'ready' }],
+  ])('%s no enciende Basalt al abrir', async (_caso, estado) => {
+    cerebro = estado;
+    render(<App />);
+    expect(await screen.findByText(/LM Studio ✓|Basalt ✓|Sin cerebro ✗/)).toBeTruthy();
+    expect(called('start_basalt')).toEqual([]);
+  });
+
+  it('si no puede encender al abrir, dice por qué', async () => {
+    cerebro = { ...conRutas, auto: true };
+    responses.start_basalt = () => { throw 'Bionic tiene un modelo cargado.'; };
+    render(<App />);
+    expect(await screen.findByText(/Bionic tiene un modelo cargado/)).toBeTruthy();
+    expect(called('start_basalt').length).toBe(1);
+  });
+
+  it('la casilla se guarda al marcarla y no enciende en ese momento', async () => {
+    cerebro = conRutas;
+    render(<App />);
+    fireEvent.click(await screen.findByText('Sin cerebro ✗'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Encender Basalt al abrir Aura' }));
+    await waitFor(() => expect(called('save_brain_settings')).toEqual([
+      { carpeta: 'C:\\basalt', modelo: 'C:\\m.basalt', usa: 'basalt', auto: true }]));
+    expect(called('start_basalt')).toEqual([]);
+  });
+
   it('abre la última carpeta con su árbol, historial y modelos', async () => {
     render(<App />);
     expect(await screen.findByText('index.html')).toBeTruthy();

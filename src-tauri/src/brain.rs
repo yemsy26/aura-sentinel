@@ -34,13 +34,23 @@ fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_config_dir().map_err(|e| e.to_string())
 }
 
-/// Carpeta de Basalt, modelo y cerebro elegido («lm» o «basalt»).
-fn saved(app: &AppHandle) -> (String, String, String) {
-    let value = config_dir(app)
+fn saved_file(app: &AppHandle) -> Value {
+    config_dir(app)
         .ok()
         .and_then(|dir| std::fs::read_to_string(dir.join("cerebro.json")).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Lo que se guarda en cerebro.json. Sin `auto` se conserva la casilla que hubiera; de fábrica, apagada.
+fn settings(previous: &Value, carpeta: &str, modelo: &str, usa: &str, auto: Option<bool>) -> Value {
+    let auto = auto.unwrap_or_else(|| previous["auto"] == true);
+    json!({"carpeta": carpeta.trim(), "modelo": modelo.trim(), "usa": usa, "auto": auto})
+}
+
+/// Carpeta de Basalt, modelo y cerebro elegido («lm» o «basalt»).
+fn saved(app: &AppHandle) -> (String, String, String) {
+    let value = saved_file(app);
     let text = |key: &str| value[key].as_str().unwrap_or_default().to_string();
     let carpeta = text("carpeta");
     let usa = chosen(&text("usa"), &carpeta);
@@ -54,10 +64,10 @@ fn chosen(usa: &str, carpeta: &str) -> String {
 }
 
 #[tauri::command]
-pub fn save_brain_settings(app: AppHandle, carpeta: String, modelo: String, usa: String) -> Result<(), String> {
+pub fn save_brain_settings(app: AppHandle, carpeta: String, modelo: String, usa: String, auto: Option<bool>) -> Result<(), String> {
     let dir = config_dir(&app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let value = json!({"carpeta": carpeta.trim(), "modelo": modelo.trim(), "usa": usa});
+    let value = settings(&saved_file(&app), &carpeta, &modelo, &usa, auto);
     std::fs::write(dir.join("cerebro.json"), value.to_string()).map_err(|e| e.to_string())
 }
 
@@ -123,6 +133,7 @@ pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
         "carpeta": carpeta,
         "modelo": modelo,
         "usa": usa,
+        "auto": saved_file(&app)["auto"] == true,
     }))
 }
 
@@ -391,6 +402,15 @@ mod tests {
         assert_eq!(health_state(&json!({"status": "ok", "service": "basalt", "loading": true})), Some("starting"));
         assert_eq!(health_state(&json!({"status": "ok", "service": "basalt", "loading": false})), Some("ready"));
         assert_eq!(health_state(&json!({"status": "ok"})), None);
+    }
+
+    #[test]
+    fn auto_start_is_off_until_ticked_and_survives_other_saves() {
+        let off = settings(&Value::Null, "c", "m", "basalt", None);
+        assert_eq!(off["auto"], false);
+        let on = settings(&off, "c", "m", "basalt", Some(true));
+        assert_eq!(settings(&on, "c2", "m", "lm", None)["auto"], true);
+        assert_eq!(settings(&on, "c", "m", "basalt", Some(false))["auto"], false);
     }
 
     #[test]
