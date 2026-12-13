@@ -5,6 +5,12 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.61] — 2026-12-13 (encender Basalt al abrir Aura)
+
+- **Nuevo:** en la pestaña Cerebro, sección Basalt, la casilla **Encender Basalt al abrir Aura**. Viene apagada. Marcada, y con Basalt elegido como cerebro, Aura lo enciende al abrirse si no está ya encendido; si no puede, avisa. Se desmarca cuando se quiera y sigue disponible el botón de encender a mano.
+- **Probado:** en pantalla con un Basalt simulado: apagada no arranca nada, marcada arranca una vez, con LM Studio elegido no arranca, con una ruta mala avisa.
+- **No probado:** con Basalt real ni desde la aplicación instalada; que no arranque otro si ya está encendido, solo con pruebas automáticas.
+
 ## [4.13.60] — 2026-12-13 (instalar Basalt desde Aura)
 
 - **Nuevo:** en la pestaña Cerebro, si el equipo sirve para Basalt (NVIDIA RTX 40), el botón **Instalar Basalt** enseña cada pieza con su tamaño y su origen, pide confirmación y descarga Basalt 0.7.2-ada.6, sus dependencias de Python, cuBLAS 13 y el modelo Qwen4 35B NVFP4 (32 GB). Las versiones y las huellas SHA-256 del programa y del modelo están fijas; se puede cancelar, las descargas continúan donde quedaron y lo que ya estaba instalado no se toca. Si falta Visual C++ Redistributable, ofrece la página de Microsoft.
