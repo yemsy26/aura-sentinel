@@ -5,6 +5,12 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.60] — 2026-12-13 (instalar Basalt desde Aura)
+
+- **Nuevo:** en la pestaña Cerebro, si el equipo sirve para Basalt (NVIDIA RTX 40), el botón **Instalar Basalt** enseña cada pieza con su tamaño y su origen, pide confirmación y descarga Basalt 0.7.2-ada.6, sus dependencias de Python, cuBLAS 13 y el modelo Qwen4 35B NVFP4 (32 GB). Las versiones y las huellas SHA-256 del programa y del modelo están fijas; se puede cancelar, las descargas continúan donde quedaron y lo que ya estaba instalado no se toca. Si falta Visual C++ Redistributable, ofrece la página de Microsoft.
+- **Probado:** la instalación desde cero en una carpeta vacía (sin volver a bajar el modelo): Basalt contestó un chat y llamó a una herramienta.
+- **No probado:** el botón desde la aplicación instalada, cancelar o cortar una descarga real y el aviso de Visual C++.
+
 ## [4.13.59] — 2026-12-13 (aviso al terminar)
 
 - **Arreglado:** mientras el agente trabajaba no se podía subir por la conversación: al desplazarse poco a poco, cada paso devolvía el panel abajo y parecía que lo anterior se había perdido. Ahora cualquier subida lo suelta, y al volver al final sigue lo nuevo.
