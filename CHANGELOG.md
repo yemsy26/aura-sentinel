@@ -5,6 +5,12 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.55] — 2026-12-12 (archivos previos)
+
+- **Arreglado:** la protección de los archivos que ya estaban antes de la tarea no era tan completa como decía la 4.13.54; en una prueba en modo Autónomo el agente borró archivos previos. Se refuerza.
+- **Cambia:** cuando la protección bloquea un borrado, el aviso ya no sugiere otra forma de hacerlo.
+- **No probado:** desde la aplicación instalada. La protección reduce el riesgo pero no es un aislamiento completo: conviene tener copia de lo importante.
+
 ## [4.13.54] — 2026-12-12 (borrado e historial)
 
 - **Cambia:** lo que el agente crea durante una tarea puede borrarlo sin pedirte permiso; lo que ya estaba antes sigue protegido.
