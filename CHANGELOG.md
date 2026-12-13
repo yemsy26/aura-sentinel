@@ -5,6 +5,11 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.58] — 2026-12-13 (el nombre no sale de Perfil)
+
+- **Cambiado:** el nombre del perfil ya no se envía al modelo. El modelo saludaba con él y el saludo quedaba escrito en el proyecto (resumen, registro e historial de la conversación). Ciudad, país, idioma, zona horaria y estilo se siguen enviando. Por lo mismo, el agente ya no sabe cómo te llamas. Lo que ya estaba escrito no se modifica.
+- **No probado:** ni con modelo ni desde la aplicación instalada; solo con las pruebas de Rust y de la interfaz y el chequeo de tipos.
+
 ## [4.13.57] — 2026-12-13 (perfil fuera del proyecto)
 
 - **Arreglado:** el perfil del usuario se escribía, junto con la tarea, en los archivos de `.agente` del proyecto. Ahora va aparte: el modelo lo sigue leyendo, pero no se guarda allí. Los archivos `.agente` que ya existían no se modifican.
