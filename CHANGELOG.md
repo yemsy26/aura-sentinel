@@ -5,6 +5,12 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.59] — 2026-12-13 (aviso al terminar)
+
+- **Arreglado:** mientras el agente trabajaba no se podía subir por la conversación: al desplazarse poco a poco, cada paso devolvía el panel abajo y parecía que lo anterior se había perdido. Ahora cualquier subida lo suelta, y al volver al final sigue lo nuevo.
+- **Nuevo:** al terminar una misión u orden, o cuando el agente pregunta, suena un aviso; si la ventana no está al frente, además sale una notificación de Windows.
+- **No probado:** desde la aplicación instalada. El panel se comprobó en un navegador con un agente simulado; el aviso, solo con pruebas y una notificación de prueba de Windows.
+
 ## [4.13.58] — 2026-12-13 (el nombre no sale de Perfil)
 
 - **Cambiado:** el nombre del perfil ya no se envía al modelo. El modelo saludaba con él y el saludo quedaba escrito en el proyecto (resumen, registro e historial de la conversación). Ciudad, país, idioma, zona horaria y estilo se siguen enviando. Por lo mismo, el agente ya no sabe cómo te llamas. Lo que ya estaba escrito no se modifica.
