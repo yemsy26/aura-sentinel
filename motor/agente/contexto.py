@@ -50,6 +50,7 @@ class Contexto:
         self.tarea = ""
         self.anadidos: list[str] = []  # lo que el usuario añadió al pedir que siguiera
         self.lecciones = ""  # las de la tarea (lecciones.para_tarea): van en su mensaje y sobreviven al resumen
+        self.perfil = ""  # el del usuario: lo lee el modelo, pero no es parte de la tarea ni se guarda en .agente
         self.tras_compactar = 0
 
     # ---- medición ----
@@ -172,7 +173,7 @@ class Contexto:
             resumen = r["content"].strip() or transcripcion[-1500:]
         except Exception:  # sin modelo: conservar el final de la transcripción
             resumen = transcripcion[-1500:]
-        nuevo = {"role": "user", "content": (f"TAREA: {self.peticion()}{self.lecciones}"
+        nuevo = {"role": "user", "content": (f"TAREA: {self.peticion()}{self.perfil}{self.lecciones}"
                                              f"\n\nPROGRESO HASTA AHORA (resumen):\n{resumen}"
                                              f"\n\nPLAN Y ESTADO:\n{plan or '(sin plan)'}\n\nContinúa desde donde quedaste.")}
         self.mensajes = [self.mensajes[0], nuevo] + self.mensajes[corte:]

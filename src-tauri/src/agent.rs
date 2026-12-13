@@ -768,15 +768,11 @@ fn answer_order(asked: Result<String, String>, cancelled: bool) -> Result<Option
     }
 }
 
-/// Preferencias del perfil local, para que el agente las conozca desde el primer mensaje.
-fn with_profile(app: &AppHandle, workspace: &str, message: String) -> String {
+/// Preferencias del perfil local, para que el agente las conozca. Va aparte del texto de la tarea: el motor
+/// guarda ese texto en los archivos de `.agente` del proyecto.
+fn profile_note(app: &AppHandle, workspace: &str) -> String {
     let snapshot = crate::user_profile::load(app, Some(workspace)).unwrap_or_default();
-    let context = crate::user_profile::prompt_context(&snapshot);
-    if context.trim().is_empty() {
-        message
-    } else {
-        format!("{message}\n\n(Perfil del usuario, tenlo en cuenta: {})", context.trim())
-    }
+    crate::user_profile::prompt_context(&snapshot).trim().to_string()
 }
 
 // ── Misión y órdenes ────────────────────────────────────────────────────────
@@ -934,16 +930,12 @@ pub async fn process_user_prompt(
     let mut slot = session().lock().await;
     let result = match ready_session(&app_handle, &workspace_path, Some(&model), slot.take()).await {
         Ok((current, new_session)) => {
-            let text = if new_session && !is_resume(&message) {
-                with_profile(&app_handle, &workspace_path, message)
-            } else {
-                message
-            };
+            let profile = profile_note(&app_handle, &workspace_path);
             run_order(
                 &app_handle,
                 &workspace_path,
                 current,
-                json!({"tipo": "tarea", "texto": text, "revisar_plan": review_plan, "modo": mode}),
+                json!({"tipo": "tarea", "texto": message, "perfil": profile, "revisar_plan": review_plan, "modo": mode}),
                 &mut slot,
             )
             .await

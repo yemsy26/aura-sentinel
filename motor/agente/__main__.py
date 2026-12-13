@@ -36,7 +36,7 @@ def modo_json(cfg: dict, carpeta: str) -> int:
     """Protocolo para IDEs: órdenes JSON por stdin y eventos JSON por stdout, uno por línea.
 
     Órdenes: {"tipo": "tarea"|"regla"|"revisar", "texto": ...} ("tarea" con "revisar_plan": true pregunta por el plan
-    antes de cambiar nada; con "modo": "autonomo" no pide permisos ni pregunta), {"tipo": "nuevo"|"verificar"|"plan"|
+    antes de cambiar nada; con "modo": "autonomo" no pide permisos ni pregunta; "perfil" lo lee el modelo y no se guarda), {"tipo": "nuevo"|"verificar"|"plan"|
     "procesos"|"salir"}, {"tipo": "detener", "id": N}, {"tipo": "restaurar", "numero": N} y
     {"tipo": "respuesta", "si": bool} tras un evento "confirmar" (trae "comando" y "motivo") y
     {"tipo": "respuesta", "texto": "..."} tras un evento "pregunta" (trae "pregunta" y "opciones"). Cada orden acaba con un evento "fin"
@@ -137,6 +137,7 @@ def _protocolo(cfg: dict, carpeta: str, canal) -> int:
                 if tipo == "tarea":
                     agente.autonomo = orden.get("modo") == "autonomo"
                     agente.revisar_plan = bool(orden.get("revisar_plan")) and not agente.autonomo
+                    agente.perfil = nota_perfil(orden.get("perfil"))
                     respuesta = agente.tarea(texto)
                     estado = "incompleta" if INCOMPLETA.match(respuesta) else "ok"
                 elif tipo == "nuevo":
@@ -172,6 +173,12 @@ def _protocolo(cfg: dict, carpeta: str, canal) -> int:
         agente.cerrar()
         soltar_temporales()
     return 0
+
+
+def nota_perfil(perfil) -> str:
+    """La nota que acompaña a la tarea en el mensaje al modelo; vacía si Aura no manda perfil."""
+    texto = str(perfil or "").strip()
+    return f"\n\n(Perfil del usuario, tenlo en cuenta: {texto})" if texto else ""
 
 
 def _vaciar(cola: queue.Queue) -> list:

@@ -130,6 +130,7 @@ class Agente:
         self.revisar_plan = False  # el usuario aprueba el plan antes de que se cambie nada (opción de Aura)
         self.autonomo = False  # modo Autónomo de Aura: sin permisos ni preguntas; lo que los pide no se ejecuta
         self.bloqueados: list[tuple[str, str]] = []  # (motivo, comando) rechazados en modo Autónomo
+        self.perfil = ""  # nota con el perfil del usuario (orden «tarea» de Aura)
 
     # ---------- utilidades de consola ----------
     def _confirmar(self, comando: str, motivo: str = "ejecutar un comando potencialmente destructivo") -> bool:
@@ -393,6 +394,10 @@ class Agente:
         retoma = self.ctx.peticion(8000) if previa else ""
         nueva = not (sigue and (conocida or previa))
         self.ctx.usuario(texto, nueva)
+        # El perfil va en el mensaje, no en `texto`: resumen.md, registro.log y en_curso.json viven en el proyecto.
+        self.ctx.perfil = self.perfil
+        if self.perfil and not any(self.perfil in (x.get("content") or "") for x in self.ctx.mensajes):
+            self.ctx.mensajes[-1]["content"] += self.perfil
         if anadido and not nueva and anadido not in self.ctx.anadidos:
             self.ctx.anadidos.append(anadido)
         if self.con_mapa and max_pasos is None:
