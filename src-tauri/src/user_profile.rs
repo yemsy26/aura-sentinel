@@ -96,9 +96,7 @@ fn save_project_country_at(root: &Path, workspace: &str, country: Option<String>
 pub fn prompt_context(snapshot: &ProfileSnapshot) -> String {
     let p = &snapshot.profile;
     let mut facts = Vec::new();
-    if let Some(v) = p.display_name.as_deref().filter(|v| !v.is_empty()) {
-        facts.push(format!("nombre preferido: {v}"));
-    }
+    // El nombre no se envía: el modelo saluda con él y el saludo queda escrito en los archivos del proyecto.
     if let Some(v) = p.city.as_deref().filter(|v| !v.is_empty()) {
         facts.push(format!("ciudad de referencia del usuario: {v}"));
     }
@@ -456,6 +454,17 @@ mod tests {
     fn invalid_profile_fields_are_rejected() {
         assert!(validate_country("BOL").is_err());
         assert!(sanitize(UserProfile { preferred_language: Some("xx".into()), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn the_name_never_reaches_the_model() {
+        let context = prompt_context(&ProfileSnapshot {
+            profile: UserProfile { display_name: Some("Zutanita".into()), city: Some("Sucre".into()), ..Default::default() },
+            windows_region_suggestion: None,
+            project_country: None,
+        });
+        assert!(!context.contains("Zutanita"));
+        assert!(context.contains("ciudad de referencia del usuario: Sucre"));
     }
 
     #[test]

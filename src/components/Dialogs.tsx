@@ -144,7 +144,7 @@ export function SettingsDialog({ initialTab, workspace, onClose, onToast, onEngi
         </>}
         {tab === 'profile' && <>
           <div className="dialog-body">
-            <p className="muted" style={{ margin: 0 }}>Se comparte con el agente al empezar cada conversación. Se guarda solo en este equipo.</p>
+            <p className="muted" style={{ margin: 0 }}>Se comparte con el agente al empezar cada conversación, salvo el nombre. Se guarda solo en este equipo.</p>
             <div className="field-row">{field('displayName', 'Nombre')}
               <label className="field grow"><span>Idioma</span>
                 <select className="input" value={profile.preferredLanguage ?? ''} onChange={(e) => setProfile({ ...profile, preferredLanguage: e.target.value || null })}>
