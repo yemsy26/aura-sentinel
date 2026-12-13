@@ -1,3 +1,4 @@
+import { followBottom } from './text';
 import { describe, expect, it } from 'vitest';
 import { agentReducer, captureOf, initialAgent, parsePlan, parseProblems, parseUsage, summarize, viewOf, type AgentState } from './agent';
 import type { AgentEvent } from './api';
@@ -172,5 +173,15 @@ describe('historial por carpeta', () => {
       const back = agentReducer(initialAgent, { type: 'history', messages: [{ ...messages[0], text: 'otra cosa' }], view });
       expect(back.items).toEqual([{ kind: 'user', text: 'otra cosa', time: '1' }]);
     }
+  });
+});
+
+describe('panel pegado al final', () => {
+  it('subir un poco lo suelta y bajar al final lo vuelve a pegar', () => {
+    expect(followBottom(true, 500, 460, 40)).toBe(false);
+    expect(followBottom(false, 460, 480, 80)).toBe(false);
+    expect(followBottom(false, 480, 500, 10)).toBe(true);
+    expect(followBottom(true, 500, 400, 0)).toBe(true); // se encogió el contenido
+    expect(followBottom(true, 500, 500, 200)).toBe(true); // llegó texto nuevo antes del evento
   });
 });

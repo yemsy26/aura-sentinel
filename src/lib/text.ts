@@ -72,3 +72,9 @@ export function serverUrl(command: string): string | null {
     ?? (/http\.server\s*$/.test(command) ? '8000' : undefined); // python -m http.server sin puerto
   return port ? `http://localhost:${port}` : null;
 }
+
+/** ¿El panel sigue pegado al final? Subir un poco ya lo suelta (si no, cada evento devolvía abajo); bajar hasta el final lo vuelve a pegar. */
+export function followBottom(stick: boolean, lastTop: number, top: number, gap: number): boolean {
+  if (top < lastTop) return gap > 2 ? false : stick; // sin hueco: el contenido se encogió, no subió el usuario
+  return gap < 60 ? true : stick;
+}

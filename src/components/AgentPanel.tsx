@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PHASE_LABEL, toolLabel, type AgentState, type ChatItem, type PlanItem, type RunEntry, type Step, type Summary } from '../lib/agent';
 import { api, MODES, type Mode, type PendingMission, ChatInfo } from '../lib/api';
-import { formatElapsed, formatTokens, joinPath, markdown, relativePath } from '../lib/text';
+import { followBottom, formatElapsed, formatTokens, joinPath, markdown, relativePath } from '../lib/text';
 import { Meter } from './Bars';
 import { Icon, type IconName } from './Icon';
 
@@ -41,6 +41,7 @@ export function AgentPanel(p: Props) {
   const [lightbox, setLightbox] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const lastTop = useRef(0);
   const inner = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -87,7 +88,12 @@ export function AgentPanel(p: Props) {
         </div>
       )}
       <div className="transcript" ref={scroller} aria-live="polite"
-        onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+        onWheel={(e) => { if (e.deltaY < 0 && e.currentTarget.scrollTop > 0 && !(e.target as Element).closest('pre')) stick.current = false; }}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = followBottom(stick.current, lastTop.current, el.scrollTop, el.scrollHeight - el.scrollTop - el.clientHeight);
+          lastTop.current = el.scrollTop;
+        }}>
         <div className="transcript-inner" ref={inner}>
         {!state.items.length && <Intro workspace={p.workspace} />}
         {state.items.map((item, i) => (

@@ -4,6 +4,7 @@ mod brain;
 mod conversations;
 mod diagnostics;
 pub mod ide;
+mod notice;
 mod updater;
 pub mod user_profile;
 pub mod workspace;
@@ -167,6 +168,7 @@ pub fn run() {
             agent::install_engine,
             agent::get_addons,
             agent::update_addons,
+            notice::show_notice,
             updater::check_update,
             updater::install_update,
             agent::activate_addon,

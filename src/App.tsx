@@ -13,6 +13,7 @@ import {
   type BrainStatus, type Mode,
 } from './lib/api';
 import { confirmar } from './lib/confirmar';
+import { alertUser, firstLine } from './lib/notify';
 import { relativePath, samePath, serverUrl } from './lib/text';
 
 // Monaco pesa ~4 MB: se carga aparte para que la ventana aparezca antes.
@@ -28,6 +29,8 @@ function store(key: string, value: unknown) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* sin almacenamiento: solo se pierde la preferencia */ }
 }
 const now = () => new Date().toISOString();
+const announce = (workspace: string, ok: boolean, answer: string) => alertUser(
+  ok ? 'Aura terminó' : 'Aura no pudo terminar', `${workspace.split(/[\\/]/).filter(Boolean).at(-1)}: ${firstLine(answer)}`);
 
 export default function App() {
   const [workspace, setWorkspace] = useState<string | null>(null);
@@ -207,7 +210,11 @@ export default function App() {
         }
       }),
       onFileUpdated((path) => { dispatch({ type: 'changed', path }); editor.current?.reload(path); }),
-      onAsk((ask) => dispatch({ type: 'ask', ask })),
+      onAsk((ask) => {
+        dispatch({ type: 'ask', ask });
+        // De un comando no se enseña el texto en la notificación.
+        alertUser('Aura necesita tu respuesta', ask.context === 'pregunta' ? firstLine(ask.question) : 'El agente pide permiso para continuar.');
+      }),
       onAskClosed((id) => dispatch({ type: 'askClosed', id })),
     ];
     return () => { for (const s of subs) void s.then((off) => off()); };
@@ -269,8 +276,10 @@ export default function App() {
       const result = await api.mission(message, ws, model || null, mode);
       dispatch({ type: 'done', text: result.respuesta_conversacional, status: result.status });
       void api.saveChat(ws, { sender: 'agent', text: result.respuesta_conversacional, timestamp: now() }).catch(() => undefined);
+      if (result.status !== 'CANCELLED') announce(ws, result.status === 'FINISH', result.respuesta_conversacional);
     } catch (e) {
       dispatch({ type: 'done', text: `Error: ${errorText(e)}`, status: 'ERROR' });
+      announce(ws, false, errorText(e));
     }
     afterRun();
   }, [agent.busy, files, model, mode, afterRun]);
@@ -297,6 +306,7 @@ export default function App() {
       dispatch({ type: 'done', text: fin.respuesta, status: fin.estado === 'error' ? 'ERROR' : 'FINISH' });
       void api.saveChat(ws, { sender: 'user', text: label, timestamp: now() }).catch(() => undefined);
       void api.saveChat(ws, { sender: 'agent', text: fin.respuesta, timestamp: now() }).catch(() => undefined);
+      announce(ws, fin.estado !== 'error', fin.respuesta);
     } catch (e) {
       dispatch({ type: 'done', text: errorText(e), status: 'ERROR' });
     }

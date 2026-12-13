@@ -92,6 +92,7 @@ export const api = {
   chatHistory: async (workspacePath: string) =>
     JSON.parse(await invoke<string>('load_chat_history', { workspacePath })) as ChatMessage[],
   saveChat: (workspacePath: string, message: ChatMessage) => invoke<void>('save_chat_message', { workspacePath, message }),
+  notice: (title: string, body: string) => invoke<void>('show_notice', { title, body }),
   saveView: (workspacePath: string, view: string) => invoke<void>('save_chat_view', { workspacePath, view }),
   loadView: (workspacePath: string) => invoke<string | null>('load_chat_view', { workspacePath }),
   clearChat: (workspacePath: string) => invoke<void>('clear_chat_history', { workspacePath }),
