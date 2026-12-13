@@ -5,6 +5,11 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.56] — 2026-12-12 (revisor y archivos previos)
+
+- **Arreglado:** cuando no hay permiso para borrar archivos que ya estaban, el revisor podía rechazar la entrega y pedir que se borraran. Ahora no lo pide y el agente avisa de lo que quedó sin borrar.
+- **No probado:** desde la aplicación instalada. Probado desde el motor con Basalt (Qwen4), 5 de 5.
+
 ## [4.13.55] — 2026-12-12 (archivos previos)
 
 - **Arreglado:** la protección de los archivos que ya estaban antes de la tarea no era tan completa como decía la 4.13.54; en una prueba en modo Autónomo el agente borró archivos previos. Se refuerza.
