@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, errorText, type BrainStatus, type Hardware } from '../lib/api';
+import { api, errorText, onInstallStep, type BrainStatus, type Hardware, type InstallPlan, type InstallStep } from '../lib/api';
 import { Icon } from './Icon';
 
 type Toast = (text: string, error?: boolean) => void;
@@ -35,6 +35,78 @@ export function brainLabel(b: BrainStatus | null): string {
     b.basalt === 'starting' && `Basalt arrancando${percent(b)}`,
   ].filter(Boolean);
   return names.join(' · ') || 'Sin cerebro ✗';
+}
+
+/** Instala Basalt y el modelo probado; antes enseña cada pieza y pide confirmación. */
+function Installer({ onToast, onInstalled, open }: {
+  onToast: Toast; onInstalled: (carpeta: string, modelo: string) => void; open: (page: string) => void;
+}) {
+  const [dest, setDest] = useState('');
+  const [plan, setPlan] = useState<InstallPlan | null>(null);
+  const [step, setStep] = useState<InstallStep | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [needsRuntime, setNeedsRuntime] = useState(false);
+  useEffect(() => {
+    // Con la ventana reabierta a mitad de una instalación, el siguiente aviso vuelve a mostrar el avance.
+    const listening = onInstallStep((s) => setStep(s.paso ? s : null));
+    return () => void listening.then((stop) => stop()).catch(() => undefined);
+  }, []);
+
+  const load = async (carpeta: string) => {
+    try { setPlan(await api.installPlan(carpeta)); } catch (e) { setPlan(null); onToast(errorText(e), true); }
+  };
+  const choose = async () => {
+    const { open: dialog } = await import('@tauri-apps/plugin-dialog');
+    const chosen = await dialog({ directory: true, defaultPath: plan?.destino });
+    if (typeof chosen === 'string') { setDest(chosen); await load(chosen); }
+  };
+  const run = async () => {
+    setInstalling(true);
+    try {
+      const done = await api.installBasalt(dest);
+      setNeedsRuntime(done.faltaVcredist);
+      setPlan(null);
+      onInstalled(done.carpeta, done.modelo);
+      onToast('Basalt instalado. Pulsa «Encender Basalt».');
+    } catch (e) { onToast(errorText(e), true); }
+    setInstalling(false);
+    setStep(null);
+  };
+  const size = (bytes: number) => bytes >= 1 << 30 ? `${gb(bytes / 1024 ** 3)} GB` : bytes ? `${gb(bytes / 1024 ** 2)} MB` : 'según lo que falte';
+  const running = installing || !!step;
+
+  return <div className="card">
+    <strong>Instalación automática</strong>
+    {needsRuntime && <>
+      <span className="warn">Falta Visual C++ Redistributable: instálalo desde Microsoft antes de encender.</span>
+      <div><button className="btn small" onClick={() => open('vcredist')}>Página de Microsoft</button></div>
+    </>}
+    {running ? <>
+      <span role="status">{step ? step.paso : 'Preparando…'}
+        {step && step.total > 0 && ` · ${Math.floor((step.hecho / step.total) * 100)} % de ${size(step.total)}`}</span>
+      {step && step.total > 0 && <progress value={step.hecho} max={step.total} style={{ width: '100%' }} />}
+      <div><button className="btn small" onClick={() => void api.cancelInstall()}>Cancelar</button></div>
+    </> : !plan ? <>
+      <span className="muted">Aura descarga Basalt y el modelo probado. Antes te enseña qué va a bajar.</span>
+      <div><button className="btn" onClick={() => void load(dest)}>Instalar Basalt</button></div>
+    </> : <>
+      <div className="card-head">
+        <span className="grow mono">{plan.destino}</span>
+        <button className="btn small" onClick={() => void choose()}>Cambiar carpeta</button>
+      </div>
+      {plan.piezas.map((p) => <div className="card-head" key={p.nombre}>
+        <span className="grow">{p.nombre} <span className="muted">· {size(p.bytes)} · {p.origen}</span></span>
+        <span className={p.hecho ? 'ok' : 'muted'}>{p.hecho ? 'ya está' : 'se descarga'}</span>
+      </div>)}
+      <span className="muted">Faltan por ocupar unos {size(plan.necesarioBytes)}
+        {plan.libreGib != null && ` y hay ${gb(plan.libreGib)} GB libres`}. Cada archivo se comprueba; si se corta, continúa.
+        {plan.faltaVcredist && ' Además falta Visual C++ Redistributable, que se instala aparte.'}</span>
+      <div className="field-row">
+        <button className="btn primary" onClick={() => void run()}>Confirmar e instalar</button>
+        <button className="btn" onClick={() => setPlan(null)}>Ahora no</button>
+      </div>
+    </>}
+  </div>;
 }
 
 export function BrainTab({ brain, busy, onToast, onChanged }: {
@@ -99,9 +171,14 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
         <p className="muted" style={{ margin: 0 }}>Instálalo, descarga en él un modelo y cárgalo. Aura lo detecta sola.</p>
         <div><button className="btn" onClick={() => open('lmstudio')}>Descargar LM Studio</button></div>
       </> : <>
-        <p className="muted" style={{ margin: 0 }}>Basalt es opcional y solo para GPU NVIDIA RTX 40. Descarga el programa y un
-          modelo, y elige aquí dónde quedaron. Además necesita Python 3.12, Visual C++ Redistributable y cuBLAS 13.</p>
-        <div><button className="btn" onClick={() => open('basalt')}>Descargar Basalt (versión probada)</button></div>
+        <p className="muted" style={{ margin: 0 }}>Basalt es opcional y solo para GPU NVIDIA RTX 40. Si ya lo tienes,
+          elige abajo dónde está.</p>
+        {hardware && !hardware.basaltProblem && <Installer onToast={onToast} open={open} onInstalled={(c, m) => {
+          setFolder(c);
+          setModel(m);
+          onChanged();
+        }} />}
+        <div><button className="btn" onClick={() => open('basalt')}>Descargar Basalt a mano (versión probada)</button></div>
         {row('Carpeta de Basalt', carpeta, setFolder, true)}
         {row('Archivo del modelo (.basalt)', modelo, setModel, false)}
         <span className="muted">Al encender, los demás .basalt de su carpeta quedan también en el selector de modelo. Basalt

@@ -129,6 +129,22 @@ describe('Aura Sentinel', () => {
     expect(abiertas).toEqual([{ page: 'lmstudio' }, { page: 'Hy4-flash' }]);
   });
 
+  it('instala Basalt solo tras enseñar las piezas y confirmar', async () => {
+    cerebro = { ...sinCerebro, usa: 'basalt' };
+    responses.get_hardware = () => ({ gpu: { name: 'RTX 4060', vramGib: 8 }, ramGib: 31.7, diskGib: 120, disk: 'C:', basaltProblem: null });
+    responses.basalt_install_plan = () => ({ destino: 'C:\\Users\\x\\Basalt', necesarioBytes: 100 * 1024 ** 2, libreGib: 120, faltaVcredist: true,
+      piezas: [{ nombre: 'Basalt', bytes: 70 * 1024 ** 2, origen: 'GitHub', hecho: false }] });
+    responses.install_basalt = () => ({ carpeta: 'C:\\Users\\x\\Basalt\\ada', modelo: 'C:\\Users\\x\\Basalt\\m.basalt', faltaVcredist: true });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Cerebro/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Instalar Basalt' }));
+    expect(await screen.findByText('se descarga')).toBeTruthy();
+    expect(called('install_basalt')).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar e instalar' }));
+    expect(await screen.findByRole('button', { name: 'Página de Microsoft' })).toBeTruthy();
+    expect((screen.getByLabelText('Carpeta de Basalt') as HTMLInputElement).value).toBe('C:\\Users\\x\\Basalt\\ada');
+  });
+
   it('antes de saber qué hay guardado, elegir cerebro no borra las rutas', async () => {
     render(<App />);  // `get_brain_status` todavía no ha respondido
     fireEvent.click(await screen.findByRole('button', { name: /^Cerebro/ }));

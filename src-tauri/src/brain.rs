@@ -1,6 +1,8 @@
 //! Los «cerebros»: qué servidor de modelos responde y el encendido de Basalt, que no tiene aplicación propia.
 //! Aura solo apaga el Basalt que ella encendió: va en un trabajo de Windows que se cierra con la app.
 
+pub mod install;
+
 use crate::agent::{basalt_rows, MissionLock, BASALT, SERVERS};
 use crate::ide::output;
 use serde_json::{json, Value};
@@ -323,6 +325,7 @@ fn page_url(page: &str) -> Option<String> {
         "Qwen3.8-Flash-Next", "Hy4-flash", "DeepSeek-V4.1-Flash-1017"];
     match page {
         "lmstudio" => Some("https://lmstudio.ai/download".into()),
+        "vcredist" => Some("https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist".into()),
         "basalt" => Some("https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.7.2-ada.6".into()),
         repo => MODELS.contains(&repo).then(|| format!("https://huggingface.co/jesdga/{repo}-Basalt")),
     }

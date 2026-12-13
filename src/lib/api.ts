@@ -30,6 +30,11 @@ export interface Hardware {
   basaltProblem: string | null;
 }
 
+export interface InstallPlan {
+  destino: string; necesarioBytes: number; libreGib: number | null; faltaVcredist: boolean;
+  piezas: { nombre: string; bytes: number; origen: string; hecho: boolean }[];
+}
+export interface InstallStep { paso: string; hecho: number; total: number }
 export interface BrainStatus {
   usa: 'lm' | 'basalt';
   lm: string | null; basalt: 'off' | 'starting' | 'ready'; percent: number | null; mine: boolean;
@@ -112,6 +117,10 @@ export const api = {
     invoke<void>('save_brain_settings', { carpeta, modelo, usa }),
   hardware: () => invoke<Hardware | null>('get_hardware'),
   openBrainPage: (page: string) => invoke<void>('open_brain_page', { page }),
+  installPlan: (carpeta: string) => invoke<InstallPlan | null>('basalt_install_plan', { carpeta }),
+  installBasalt: (carpeta: string) =>
+    invoke<{ carpeta: string; modelo: string; faltaVcredist: boolean }>('install_basalt', { carpeta }),
+  cancelInstall: () => invoke<void>('cancel_basalt_install'),
   startBasalt: () => invoke<void>('start_basalt'),
   stopBasalt: () => invoke<void>('stop_basalt'),
   agentSettings: () => invoke<AgentSettings>('get_agent_settings'),
@@ -151,6 +160,9 @@ export const api = {
 
 export function onAgentEvent(handler: (event: AgentEvent) => void): Promise<UnlistenFn> {
   return listen<AgentEvent>('agent-event', (e) => handler(e.payload));
+}
+export function onInstallStep(handler: (step: InstallStep) => void): Promise<UnlistenFn> {
+  return listen<InstallStep>('basalt-install', (e) => handler(e.payload));
 }
 export function onFileUpdated(handler: (path: string) => void): Promise<UnlistenFn> {
   return listen<{ path: string }>('file-updated', (e) => handler(e.payload.path));
