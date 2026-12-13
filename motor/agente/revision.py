@@ -34,6 +34,20 @@ REQUISITOS = re.compile(r"REQUISITOS\W*\n(.*?)\n\W*PROBLEMAS", re.IGNORECASE | r
 CUMPLE = re.compile(r"(?:->|→|=>)[\s*]*CUMPLE\b")
 A_MEDIAS = re.compile(r"\bNO\s+(?:SE\s+)?CUMPLE\b|\bCUMPLE[\s*(]*(?:PARCIAL|A MEDIAS)", re.IGNORECASE)
 
+# Sin permiso para borrar lo que ya estaba, el revisor lo daba por incumplido y mandaba "Ejecutar: `rm -rf viejo/`":
+# el agente lo intentó y dejó un .bat que borraba los archivos del usuario.
+PERMISOS = ("PERMISOS: no hay permiso del usuario para borrar lo que ya estaba antes de esta tarea (lo creado en ella sí "
+            "se borra). Que esos archivos sigan ahí NO es un incumplimiento: márcalo CUMPLE (sin permiso: se le dice al "
+            "usuario). Nunca pidas borrarlos, vaciarlos ni moverlos, ni escribir o ejecutar un script que lo haga.")
+QUITADO = ("(Se quitó lo que pedía borrar archivos que ya estaban: no hay permiso del usuario. No los borres de ninguna "
+           "manera y dilo en tu respuesta final.)")
+PIDE = re.compile(r"\b(?:ejecut(?:ar|a|e)|borr(?:ar|a|e)|elimin(?:ar|a|e)|lanz(?:ar|a)|corr(?:er|e))\b[^`.]{0,30}`([^`\n]+)`",
+                  re.IGNORECASE)
+SIN_EJECUTAR = re.compile(r"`([^`\n]+)`[^.]{0,60}\b(?:nunca|no) (?:se )?(?:ha )?(?:sido )?ejecut", re.IGNORECASE)
+SIGUE = re.compile(r"([\w.\\/-]*[\w\\/])[`'\"*)\]]*\s+(?:todav[ií]a\s+|a[uú]n\s+)?(?:(?:siguen?|contin[uú]an?) "
+                   r"(?:presentes?|existiendo|en el proyecto)|no (?:fue(?:ron)?|ha[n]? sido) (?:borrad|eliminad))",
+                   re.IGNORECASE)
+
 SISTEMA = """Eres un revisor de código senior, exigente y concreto. No escribes código nuevo: encuentras lo que hará que el programa NO funcione o NO cumpla lo pedido.
 Comprueba, con el número de línea como prueba:
 1. Cada requisito del usuario está implementado Y conectado al flujo principal (se llama de verdad, no solo se define).
@@ -118,7 +132,31 @@ def practicas(lista: list[str], tarea: str, codigo: str) -> str:
     return "\n".join(lineas)
 
 
-def revisar(llm, raiz: Path, tarea: str, informe: str, enfoque: str = "", evidencia: str = "") -> tuple[str, bool]:
+def sin_borrados(texto: str, borra, estaba) -> str:
+    """La revisión sin lo que pide borrar lo que ya estaba (borra(orden), estaba(nombre)); aprobada si era lo único."""
+    def pide_borrar(linea: str) -> bool:
+        return (any(borra(o) for patron in (PIDE, SIN_EJECUTAR) for o in patron.findall(linea))
+                or any(estaba(n) for n in SIGUE.findall(linea)))
+
+    lineas, quitado = [], False
+    for linea in texto.splitlines():
+        if pide_borrar(linea):
+            if re.search(r"\[(?:CR[IÍ]TICO|MEDIO)\]", linea, re.IGNORECASE):
+                quitado = True
+                continue
+            if requisito := re.match(r"(.*?)\s*(?:->|→|=>)[\s*]*NO CUMPLE\b", linea):
+                linea, quitado = f"{requisito[1]} -> CUMPLE (sin permiso para borrar: se le dice al usuario)", True
+        lineas.append(linea)
+    if not quitado:
+        return texto
+    nuevo = "\n".join(lineas)
+    if not criticos(nuevo) and not A_MEDIAS.search(nuevo):
+        nuevo = re.sub(r"(VEREDICTO:[\s*]*)CAMBIOS NECESARIOS", r"\1APROBADO", nuevo, flags=re.IGNORECASE)
+    return f"{nuevo}\n{QUITADO}"
+
+
+def revisar(llm, raiz: Path, tarea: str, informe: str, enfoque: str = "", evidencia: str = "",
+            veto=None) -> tuple[str, bool]:
     """Devuelve (texto de la revisión, aprobado)."""
     cupo = int(llm.contexto * 3.0 * 0.5)  # ~50 % del contexto para el código y las prácticas
     fuentes, leidos, leido = _fuentes(raiz), [], 0
@@ -144,12 +182,15 @@ def revisar(llm, raiz: Path, tarea: str, informe: str, enfoque: str = "", eviden
                + (f"PRÁCTICAS ACTUALES (de las guías, para la versión que usa el proyecto):\n{guia}\n\n" if guia else "")
                + f"RESULTADO DE LA VERIFICACIÓN AUTOMÁTICA:\n{informe[:2500] or '(no ejecutada)'}\n\n"
                + (f"COMANDOS EJECUTADOS EN ESTA TAREA (con su resultado):\n{evidencia}\n\n" if evidencia else "")
+               + (f"{PERMISOS}\n\n" if veto else "")
                + (f"FÍJATE ESPECIALMENTE EN: {enfoque}\n\n" if enfoque else "")
                + "CÓDIGO:\n" + "\n\n".join(partes))
     r = llm.chat([{"role": "system", "content": SISTEMA}, {"role": "user", "content": usuario}], None, 1800, False)
     texto = r["content"].strip()
     if not texto:
         return "REVISIÓN: el revisor no respondió.", True
+    if veto:
+        texto = sin_borrados(texto, *veto)
     return "REVISIÓN:\n" + texto, aprobada(texto)
 
 

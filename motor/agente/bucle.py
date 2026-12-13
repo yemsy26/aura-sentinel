@@ -663,7 +663,8 @@ class Agente:
         self.revisiones += 1
         self._salida("nota", "(revisión independiente del código en curso...)", "gris")
         texto, ok = revisar(self.llm, self.h.raiz, requisitos or self.requisitos_parte or self.ctx.peticion(),
-                            self.h.verificacion["informe"], enfoque, self.h.evidencia_texto())
+                            self.h.verificacion["informe"], enfoque, self.h.evidencia_texto(),
+                            self.h.veto_borrado(self.autonomo))
         self.h.dir_agente.mkdir(exist_ok=True)
         self._revision_real = {"aprobado": ok, "fecha": time.time(), "texto": texto[:5000],
                                "sello": en_curso.sello(self.h.dir_agente)}

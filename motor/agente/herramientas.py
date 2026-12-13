@@ -893,6 +893,20 @@ class Herramientas:
             lineas += [(f"package.json ({n})", str(scripts[n])) for n in nombres if n in scripts]
         return lineas
 
+    def veto_borrado(self, autonomo: bool):
+        """(borra, estaba) para el revisor cuando no hay permiso posible para borrar lo que ya estaba; si no, None."""
+        if self.previos.rutas is None or not (autonomo or self.denegado or not self.confirmar):
+            return None
+
+        def borra(orden: str) -> bool:
+            return any(self.previos.borra_previo(linea) for _, linea in [("", orden), *self._scripts(orden)])
+
+        def estaba(nombre: str) -> bool:
+            p = Path(os.path.abspath(self.raiz / nombre.replace("\\", "/")))
+            return self.raiz in p.parents and os.path.lexists(p) and self.previos.estaba(p)
+
+        return borra, estaba
+
     def _previo(self, p: Path) -> bool:
         return p.is_file() and self.raiz in p.parents and self.previos.rutas is not None and self.previos.estaba(p)
 
