@@ -12,6 +12,12 @@ ningún servicio de IA en la nube.
 
 Creado por **Ramón Antonio Burgos Jerez** ([@yemsy26](https://github.com/yemsy26)), Licenciado en Informática.
 
+![Una misión terminada en Aura Sentinel: plan de tres pasos, verificación sin errores y archivos cambiados](docs/mision.png)
+
+*Una misión real en un portátil con una RTX 4060 de 8 GB y 32 GB de RAM, con Qwen3.6 35B A3B servido por Bionic:
+el agente propone el plan, el usuario lo aprueba (modo Asistido), escribe el método y su prueba, ejecuta las
+pruebas y la tarjeta **Resultado** resume la verificación y los archivos cambiados.*
+
 ## Qué necesitas
 
 El rendimiento depende del modelo que uses y del equipo que lo ejecute.
@@ -200,6 +206,14 @@ VRAM y velocidad de cada modelo están en [`motor\LEEME.md`](motor/LEEME.md).
   y la captura de `ver_pantalla`), confirmación de comandos en línea, misión pendiente, acciones rápidas
   (Verificar, Revisar código, Continuar, Nueva conversación, Anteriores) y `@archivo` en el mensaje. Al terminar,
   la tarjeta **Resultado** resume la verificación, la revisión, la última captura y los archivos cambiados.
+
+![Editor de diferencias con las líneas que añadió el agente](docs/cambios.png)
+
+*Ver cambios: las líneas que añadió el agente frente a cómo estaba el archivo al empezar la misión.*
+
+![Configuración del cerebro: equipo, LM Studio o Bionic frente a Basalt, e instalación de Basalt](docs/cerebro.png)
+
+*Configuración → Cerebro: muestra la GPU, la memoria y el disco del equipo y permite elegir el cerebro.*
 
 ## Cómo funcionan las misiones
 
