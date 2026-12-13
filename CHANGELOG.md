@@ -5,6 +5,11 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.57] — 2026-12-13 (perfil fuera del proyecto)
+
+- **Arreglado:** el perfil del usuario se escribía, junto con la tarea, en los archivos de `.agente` del proyecto. Ahora va aparte: el modelo lo sigue leyendo, pero no se guarda allí. Los archivos `.agente` que ya existían no se modifican.
+- **No probado:** ni con modelo ni desde la aplicación instalada; solo con las pruebas del motor y de Rust.
+
 ## [4.13.56] — 2026-12-12 (revisor y archivos previos)
 
 - **Arreglado:** cuando no hay permiso para borrar archivos que ya estaban, el revisor podía rechazar la entrega y pedir que se borraran. Ahora no lo pide y el agente avisa de lo que quedó sin borrar.
