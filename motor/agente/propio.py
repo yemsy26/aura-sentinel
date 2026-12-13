@@ -5,6 +5,7 @@ borraba (también habría borrado lo del usuario). Ahora lo propio se borra con 
 en la tarea no puede borrar lo que ya estaba (guarda/sitecustomize.py). Un archivo «ya estaba» si su ruta o su número de
 archivo en el disco (se conserva al moverlo) estaban al empezar. Sin foto, nada se considera propio."""
 import fnmatch
+import glob
 import json
 import os
 import re
@@ -21,6 +22,14 @@ GUARDA = Path(__file__).resolve().parent / "guarda"
 BORRAR = re.compile(r"""^\(?\s*(?:if\s+(?:not\s+)?exist\s+(?:"[^"]*"|\S+)\s+)?\(?\s*"""
                     r"""(del|erase|rd|rmdir|rm|remove-item|ri)\b(.*?)\s*\)?$""", re.IGNORECASE)
 TOKEN = re.compile(r""""[^"]*"|'[^']*'|[^\s,]+""")
+# Cualquier borrado, también el simple («del a.txt», «rmdir vieja»), allí donde puede empezar una orden.
+INICIO_ORDEN = (r"""(?:^|[&|;({@]|(?:/c|/k|-c|-command)\s+["']?|\b(?:call|do)\s+|"""
+                r"""\bif\s+(?:/i\s+)?(?:not\s+)?exist\s+(?:"[^"]*"|\S+)\s+)\s*""")
+BORRADO = re.compile(INICIO_ORDEN + r"""(?:del|erase|rd|rmdir|rm|remove-item|ri)(?:\.exe)?(?![^\s/&|;)}"'])"""
+                     r"""((?:"[^"]*"|'[^']*'|[^&|;<>"'(){}\r\n])*)""", re.IGNORECASE)
+CAMBIA = re.compile(INICIO_ORDEN + r"""(?:cd|chdir|pushd|set-location|sl)(?:\s+/d)?(?=\s)\s*"""
+                    r"""("[^"]*"|'[^']*'|[^&|;<>"'(){}\r\n]+)""", re.IGNORECASE)
+AQUI = re.compile(r"%~dp0|%cd%|\$PSScriptRoot|\$PWD", re.IGNORECASE)
 OPCION = re.compile(r"^(?:(?:/[a-z](?::\w*)?)+|-[rfdv]+|-(?:recurse|force|path|literalpath)|--recursive|--force)$",
                     re.IGNORECASE)
 SEPARADOR = re.compile(r"""("[^"]*"|'[^']*')|(&&|\|\||&)""")
@@ -32,6 +41,29 @@ ARCHIVO_PRUEBA = re.compile(r"^(?:test.*\.py|.*_test\.py|conftest\.py|.*\.(?:tes
 
 def _clave(p: Path, raiz: Path) -> str:
     return p.relative_to(raiz).as_posix().lower()
+
+
+REDIRIGE = re.compile(r"""(>>?)\s*("[^"]+"|'[^']+'|[^\s&|<>()]+)""")
+PISA = re.compile(r"(?<![\w.\\/-])(move|mv|ren|rename|copy|cp|xcopy|move-item|rename-item|copy-item|cpi|mi|"
+                  r"set-content|clear-content|add-content|out-file)\s+([^&|<>\r\n]+)", re.IGNORECASE)
+
+
+def negado(p: Path, negados: set[str]) -> bool:
+    """¿p es, o está dentro de, algo cuyo borrado se negó? Vaciarlo o pisarlo es borrarlo de otra manera."""
+    clave = os.path.normcase(os.path.abspath(p))
+    return any(clave == n or clave.startswith(n + os.sep) for n in negados)
+
+
+def pisa(linea: str, raiz: Path, protegido, anadir: bool = True) -> bool:
+    """¿La orden redirige, mueve, renombra, vacía o copia encima de algo protegido? «anadir»: añadir al final cuenta."""
+    destinos = [m.group(2) for m in REDIRIGE.finditer(linea) if anadir or m.group(1) == ">"]
+    for m in PISA.finditer(linea):
+        orden = m.group(1).lower()
+        if orden == "add-content" and not anadir:
+            continue
+        args = [t for t in TOKEN.findall(m.group(2)) if not (t.startswith("-") or OPCION.match(t))]
+        destinos += args[-1:] if orden in ("copy", "cp", "xcopy", "copy-item", "cpi") else args
+    return any(protegido(Path(os.path.abspath(raiz / d.strip("\"'")))) for d in destinos)
 
 
 class Previos:
@@ -128,6 +160,46 @@ class Previos:
             else:
                 destinos.append(t.strip("\"'"))
         return bool(destinos) and all(self._propio(d) for d in destinos)
+
+    def _habia(self, p: Path) -> bool:
+        """¿Borrar p se llevaría algo que no creó la tarea? Sin foto, o fuera del proyecto, todo lo que exista."""
+        if not os.path.lexists(p):
+            return False
+        if self.rutas is None or (p != self.raiz and self.raiz not in p.parents):
+            return True
+        if p != self.raiz and self.estaba(p):
+            return True
+        return any(self.estaba(Path(carpeta, n))  # «del carpeta» borra lo de dentro
+                   for carpeta, sub, archivos in os.walk(p) for n in [*sub, *archivos])
+
+    def borra_previo(self, linea: str) -> bool:
+        """¿Algún borrado de la línea, con opciones o sin ellas, toca algo que ya estaba?"""
+        return any(True for _ in self.borrados(linea))
+
+    def borrados(self, linea: str):
+        """Lo que ya estaba y los borrados de la línea se llevarían (None: lo que llegue por una tubería)."""
+        limpia = SIN_SALIDA.sub("", linea)
+        bases = [self.raiz]  # tras un «cd», el destino puede ser relativo a cualquiera de ellas
+        for m in CAMBIA.finditer(limpia):
+            bases.append(Path(os.path.abspath(bases[-1] / os.path.expandvars(m.group(1).strip().strip("\"'")))))
+        for m in BORRADO.finditer(limpia):
+            destinos, tokens = [], TOKEN.findall(m.group(1))
+            while tokens:
+                t = tokens.pop(0)
+                if t.lower() == "-erroraction" and tokens:
+                    tokens.pop(0)
+                elif not (t.startswith("-") or OPCION.match(t)):
+                    destinos.append(t.strip("\"'"))
+            if not destinos and m.group(0).startswith("|"):  # lo que llegue por la tubería: no se sabe qué es
+                yield None
+            for texto in destinos:
+                texto = os.path.expanduser(os.path.expandvars(AQUI.sub(".\\\\", texto)))
+                for base in bases:
+                    ruta = os.path.abspath(base / texto)
+                    if any(c in texto for c in "*?"):
+                        yield from (Path(x) for x in glob.glob(ruta) if self._habia(Path(x)))
+                    elif self._habia(Path(ruta)):
+                        yield Path(ruta)
 
     def sin_lo_propio(self, linea: str) -> str:
         """La línea sin los borrados que solo tocan lo creado en la tarea: lo que queda se sigue mirando."""

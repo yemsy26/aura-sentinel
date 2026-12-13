@@ -42,7 +42,8 @@ const path = require('path');
     const ruta = path.resolve(destino instanceof URL ? require('url').fileURLToPath(destino) : String(destino));
     if (!estaba(ruta) && ruta.toLowerCase() !== raiz && !dentro(ruta)) return null;
     const e = new Error(`Aura: borrar ${ruta} necesita el permiso del usuario (ya estaba antes de la tarea). No lo borres ` +
-      'desde un script: usa la orden rmdir o del, que pide ese permiso, y si no lo da dilo en tu respuesta final.');
+      'desde un script ni lo intentes de otra forma (del, rmdir, renombrarlo): si no tienes permiso, déjalo y dilo en tu ' +
+      'respuesta final.');
     e.code = 'EPERM';
     return e;
   }

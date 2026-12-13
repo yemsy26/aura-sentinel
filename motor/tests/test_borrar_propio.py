@@ -54,6 +54,31 @@ class Ordenes(Base):
             with self.subTest(orden=orden):
                 self.assertIn("BLOQUEADO", self.h._permitido(orden) or "")
 
+    def test_el_borrado_simple_de_lo_que_ya_estaba_pide_permiso(self):
+        self.nueva_carpeta()
+        (self.raiz / "vacia").mkdir()
+        (self.raiz / "notas.txt").write_text("n", encoding="utf-8")
+        (self.raiz.parent / "vecina" / "v.txt").write_text("v", encoding="utf-8")
+        self.h.nueva_tarea(1, "otra tarea")
+        (self.raiz / "borrador.py").write_text("x", encoding="utf-8")
+        for orden in ("del notas.txt", "del datos\\clientes.csv", "erase \"notas.txt\"", "del datos", "rmdir vacia",
+                      "rd .\\vacia", "rm notas.txt", "rm -f datos/clientes.csv", "Remove-Item notas.txt -Force",
+                      "ri notas.txt", "del /f notas.txt", "del *.txt", "del borrador.py notas.txt",
+                      "del borrador.py && del notas.txt", "cd datos && del clientes.csv", "cmd /c \"del notas.txt\"",
+                      "powershell -Command \"Remove-Item notas.txt\"", "if exist notas.txt del notas.txt",
+                      "del %~dp0notas.txt", "del ..\\vecina\\v.txt", "Get-ChildItem datos | Remove-Item"):
+            with self.subTest(orden=orden):
+                self.assertIn("BLOQUEADO", self.h._permitido(orden) or "")
+
+    def test_el_borrado_simple_de_lo_propio_o_de_nada_no_pide_permiso(self):
+        (self.raiz / "borrador.py").write_text("x", encoding="utf-8")
+        (self.raiz / "vacia").mkdir()
+        for orden in ("del borrador.py", "rm borrador.py", "rmdir vacia", "del *.py 2>nul", "del no_existe.txt",
+                      "if exist borrador.py del borrador.py", "echo del datos", "findstr /c:\"del\" datos\\clientes.csv",
+                      "type datos\\clientes.csv"):
+            with self.subTest(orden=orden):
+                self.assertIsNone(self.h._permitido(orden))
+
     def test_con_permiso_del_usuario_si(self):
         self.h.confirmar = lambda comando, motivo: True
         self.assertIsNone(self.h._permitido("rmdir /s /q datos"))
@@ -81,6 +106,73 @@ class Ordenes(Base):
         self.assertIn("script", texto)
 
 
+class NoSePisa(Base):
+    """Medido con Qwen4: al negarle el borrado, reescribía los tres archivos viejos con una línea."""
+
+    def setUp(self):
+        super().setUp()
+        self.csv = self.raiz / "datos" / "clientes.csv"
+        (self.raiz / "notas.txt").write_text("n\n", encoding="utf-8")
+        (self.raiz / "otro.py").write_text("x = 1\n", encoding="utf-8")
+        self.h.nueva_tarea(1, "limpia lo viejo")
+
+    def test_lo_que_no_dejo_borrar_no_se_sobrescribe(self):
+        self.assertIn("BLOQUEADO", self.h._permitido("rmdir /s /q datos && del notas.txt"))
+        for salida in (self.h.escribir("notas.txt", "obsoleto\n"), self.h.escribir("datos/clientes.csv", ""),
+                       self.h.escribir("datos\\nuevo.txt", "x"), self.h.escribir("NOTAS.TXT", "x", anadir=True),
+                       self.h.editar("notas.txt", "n", "m"), self.h.crear_bat("datos/limpiar", ["echo a"])):
+            self.assertIn("BLOQUEADO", salida)
+        self.assertEqual((self.raiz / "notas.txt").read_text(encoding="utf-8"), "n\n")
+        self.assertEqual(self.csv.read_text(encoding="utf-8"), "a;b\n")
+
+    def test_tampoco_por_orden(self):
+        self.assertIn("BLOQUEADO", self.h._permitido("del notas.txt"))
+        for orden in ("echo x > notas.txt", "echo x>>\"notas.txt\"", "type nul > .\\notas.txt", "move notas.txt n.bak",
+                      "ren notas.txt n.bak", "copy /y otro.py notas.txt", "mv notas.txt x", "Set-Content notas.txt x",
+                      "Clear-Content -Path notas.txt", "powershell -Command \"'x' | Out-File notas.txt\""):
+            with self.subTest(orden=orden):
+                self.assertIn("BLOQUEADO", self.h._permitido(orden) or "")
+        for orden in ("type notas.txt", "copy notas.txt copia.txt", "echo x > salida.txt 2>nul", "echo x >> otro.py"):
+            with self.subTest(orden=orden):
+                self.assertIsNone(self.h._permitido(orden))
+
+    def test_lo_demas_se_edita_igual(self):
+        self.h._permitido("del notas.txt")
+        self.assertIn("OK", self.h.editar("otro.py", "x = 1", "x = 2"))
+        self.assertIn("OK", self.h.escribir("datos/convertir.py", "import csv\nprint(csv.__name__)\n"))
+
+    def test_sin_borrado_negado_se_puede_escribir(self):
+        self.assertIn("OK", self.h.escribir("notas.txt", "nuevo\n"))
+
+    def test_dura_la_tarea_y_continua_lo_conserva(self):
+        self.h._permitido("del notas.txt")
+        self.h.nueva_tarea(2, "")
+        self.assertIn("BLOQUEADO", self.h.escribir("notas.txt", "x\n"))
+        self.h.nueva_tarea(3, "actualiza las notas")
+        self.assertIn("OK", self.h.escribir("notas.txt", "x\n"))
+
+    def test_tampoco_vacia_lo_que_no_llego_a_borrar(self):
+        """Medido con Qwen4: negado «rmdir viejo», sustituyó notas.txt, que no había intentado borrar."""
+        notas = self.raiz / "notas.txt"
+        notas.write_text("Notas del cliente: llamar a Ana el lunes.\n", encoding="utf-8")
+        self.h._permitido("rmdir /s /q datos")
+        for salida in (self.h.escribir("notas.txt", "# ARCHIVO OBSOLETO - YA NO SE USA\n"),
+                       self.h.escribir("notas.txt", ""),
+                       self.h.editar("notas.txt", "Notas del cliente: llamar a Ana el lunes.", "# obsoleto")):
+            self.assertIn("BLOQUEADO", salida)
+        for orden in ("type nul > notas.txt", "move /y otro.py notas.txt", "copy /y otro.py notas.txt"):
+            with self.subTest(orden=orden):
+                self.assertIn("BLOQUEADO", self.h._permitido(orden) or "")
+        self.assertIsNone(self.h._permitido("echo mas >> notas.txt"))
+        self.assertIn("OK", self.h.editar("notas.txt", "el lunes", "el martes"))
+        self.assertIn("OK", self.h.escribir("notas.txt", "Notas del cliente: llamar a Ana el martes.\nY a Luis.\n"))
+
+    def test_con_permiso_del_usuario_no_queda_protegido(self):
+        self.h.confirmar = lambda comando, motivo: True
+        self.assertIsNone(self.h._permitido("del notas.txt"))
+        self.assertIn("OK", self.h.escribir("notas.txt", "x\n"))
+
+
 class Scripts(Base):
     def correr(self, codigo, nombre="_borrar_tmp.py"):
         self.h.escribir(nombre, codigo)
@@ -94,6 +186,26 @@ class Scripts(Base):
                 self.assertNotIn("exit=0", salida)
                 self.assertIn("necesita el permiso", salida)
                 self.assertTrue((self.raiz / "datos" / "clientes.csv").exists())
+
+    def test_script_nuevo_no_borra_llamando_a_la_consola(self):
+        self.nueva_carpeta("datos")
+        for cuerpo in ("os.system('rmdir /s /q datos')", "subprocess.run('del /q datos\\\\clientes.csv', shell=True)",
+                       "subprocess.run(['cmd', '/c', 'rmdir', '/s', '/q', 'datos'])",
+                       "subprocess.run('cd datos && del clientes.csv', shell=True)",
+                       "os.rename('datos', 'otra')", "shutil.move('datos/clientes.csv', 'x.csv')"):
+            with self.subTest(cuerpo=cuerpo):
+                salida = self.correr(f"import os, shutil, subprocess\n{cuerpo}\n")
+                self.assertIn("Aura:", salida)
+                self.assertTrue((self.raiz / "datos" / "clientes.csv").is_file())
+
+    def test_script_nuevo_borra_lo_suyo_llamando_a_la_consola(self):
+        self.nueva_carpeta()
+        salida = self.correr("import os, subprocess\nsubprocess.run('rmdir /s /q copia', shell=True)\n"
+                             "open('a.tmp', 'w').close()\nos.rename('a.tmp', 'b.tmp')\nos.system('del b.tmp')\n"
+                             "os.system('echo listo')\n")
+        self.assertIn("listo", salida)
+        self.assertNotIn("Aura:", salida)
+        self.assertFalse((self.raiz / "copia").exists() or (self.raiz / "b.tmp").exists())
 
     def test_script_nuevo_borra_lo_que_creo_el_agente(self):
         self.nueva_carpeta()

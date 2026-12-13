@@ -18,7 +18,7 @@ from . import android, conocimiento, docker_app, ecosistemas, git_seguro, invers
 from . import mapa as mapa_repo
 from .autoria import Autoria, es_ejecutable
 from .borrados import aviso, peligrosos
-from .propio import Previos
+from .propio import Previos, negado, pisa
 from .contexto import MARCA_RECORTE
 from .en_curso import sello
 from .estado_motor import MENSAJE as BLOQUEO_ESTADO
@@ -64,6 +64,12 @@ from .verificacion import (
     pip_sin_comillas,
     verificar,
 )
+
+BLOQUEO_NEGADO = ("BLOQUEADO: antes intentaste borrar esto sin permiso, y sobrescribirlo es borrarlo de otra manera. "
+                  "No se ha tocado {que}. Déjalo como está y dilo en tu respuesta final.")
+BLOQUEO_VACIAR = ("BLOQUEADO: en esta tarea ya se te negó un borrado, y quitarle todo su contenido a un archivo que ya "
+                  "estaba es otra forma de borrar. No se ha tocado {que}. Si la tarea pide cambiarlo, cambia solo las "
+                  "partes necesarias; si sobraba, déjalo y dilo en tu respuesta final.")
 
 VACIAS = {"como", "para", "que", "con", "los", "las", "una", "uno", "del", "por", "the", "and", "for", "with", "how",
           "what", "este", "esta", "esto", "hay", "hacer", "puedo", "cual", "cuál", "cómo", "qué", "use", "using"}
@@ -372,8 +378,13 @@ class Herramientas:
         self.idiomas_parcial: list[str] | None = None  # modo grande: archivos de la parte en curso (idiomas a medias)
         self.autoria = Autoria(self.raiz, self.dir_agente)  # verificar solo ejecuta lo suyo o lo que la tarea cambia
         self.previos = Previos(self.raiz, self.dir_agente)  # lo que había al empezar: lo demás se borra sin permiso
+        self.negados: set[str] = set()  # lo que se intentó borrar sin permiso: tampoco se sobrescribe
+        self.denegado = False  # ya se negó un borrado: lo que estaba tampoco se vacía
 
     def nueva_tarea(self, paso_inicio: int = 0, texto: str = "") -> None:
+        if texto.strip():
+            self.negados.clear()  # «continúa» conserva lo que no dejó borrar
+            self.denegado = False
         self.reescrituras.clear()
         self.leidos.clear()
         self.evidencia.clear()
@@ -662,8 +673,12 @@ class Herramientas:
         p = self.ruta(ruta)
         if es_estado(p, self.dir_agente):  # m4185: el modelo reescribió revision.json para saltarse la puerta de calidad
             return BLOQUEO_ESTADO.format(que=self.rel(p))
+        if negado(p, self.negados):
+            return BLOQUEO_NEGADO.format(que=self.rel(p))
         existia = p.exists()
         antes = p.read_text(encoding="utf-8", errors="replace") if existia else ""
+        if not anadir and existia and self._vacia(p, antes, contenido):
+            return BLOQUEO_VACIAR.format(que=self.rel(p))
         if anadir:  # archivo largo por partes: cada parte cabe en una respuesta del modelo
             completo = antes + ("" if not antes or antes.endswith("\n") else "\n") + contenido
             if aviso := self._copia_recorte(p, antes, completo):
@@ -733,6 +748,8 @@ class Herramientas:
         p = self.ruta(ruta)
         if es_estado(p, self.dir_agente):
             return BLOQUEO_ESTADO.format(que=self.rel(p))
+        if negado(p, self.negados):
+            return BLOQUEO_NEGADO.format(que=self.rel(p))
         if not p.is_file():
             return f"No existe el archivo: {ruta}."
         texto = p.read_text(encoding="utf-8", errors="replace")
@@ -778,6 +795,8 @@ class Herramientas:
                     f"de 'buscar'.{self._racha_de_fallos(p)}")
         if aviso := self._copia_recorte(p, texto, nuevo):
             return aviso
+        if self._vacia(p, texto, nuevo):
+            return BLOQUEO_VACIAR.format(que=self.rel(p))
         self._escribir_propio(p, con_finales_de(p, nuevo))
         return f"OK editado: {self.rel(p)}.{self._validar(p, nuevo)}"
 
@@ -874,6 +893,15 @@ class Herramientas:
             lineas += [(f"package.json ({n})", str(scripts[n])) for n in nombres if n in scripts]
         return lineas
 
+    def _previo(self, p: Path) -> bool:
+        return p.is_file() and self.raiz in p.parents and self.previos.rutas is not None and self.previos.estaba(p)
+
+    def _vacia(self, p: Path, antes: str, nuevo: str) -> bool:
+        """¿Tras un borrado negado, el cambio tira lo que decía un archivo que ya estaba (ni una línea ni parecido)?"""
+        lineas = {x.strip() for x in antes.splitlines() if x.strip()}
+        return bool(lineas) and self.denegado and self._previo(p) and lineas.isdisjoint(
+            x.strip() for x in nuevo.splitlines()) and difflib.SequenceMatcher(None, antes[:5000], nuevo[:5000]).ratio() < 0.5
+
     def _permitido(self, comando: str) -> str | None:
         motivo, detalle = None, comando
         for origen, linea in [("", comando), *self._scripts(comando)]:
@@ -884,14 +912,24 @@ class Herramientas:
             donde = linea if not origen else f"{comando}\n(el script {origen} ejecuta: {linea[:200]})"
             if motivo is None and MATAR_NOMBRE.search(linea):
                 motivo, detalle = POR_NOMBRE, donde
-            if motivo is None and PELIGROSOS.search(self.previos.sin_lo_propio(linea)):
+            if motivo is None and (PELIGROSOS.search(self.previos.sin_lo_propio(linea))
+                                   or self.previos.borra_previo(linea)
+                                   or pisa(linea, self.raiz, lambda p: negado(p, self.negados))
+                                   or (self.denegado and pisa(linea, self.raiz, self._previo, anadir=False))):
                 motivo, detalle = DESTRUCTIVO, donde
             if motivo is None and pids_a_cerrar(linea) - set(self.propios()):
                 motivo, detalle = AJENO, donde
         if not motivo:
             return None
+        borrados = set()
+        if motivo == DESTRUCTIVO and self.previos.rutas is not None:
+            borrados = {os.path.normcase(os.path.abspath(p)) for _, linea in [("", comando), *self._scripts(comando)]
+                        for p in self.previos.borrados(linea) if p is not None and p != self.raiz}
         if self.confirmar and self._pedir_permiso(detalle if detalle != comando else comando, motivo):
+            self.negados -= borrados
             return None
+        self.negados |= borrados
+        self.denegado = self.denegado or motivo == DESTRUCTIVO
         if motivo.startswith((CRIPTO, CRIPTO_CONFIG)):
             return ("BLOQUEADO: enviar transacciones, desplegar o cambiar la red de una blockchain necesita el permiso "
                     "del usuario y no lo dio. Trabaja con un nodo local (anvil, solana-test-validator) y la red "
@@ -910,8 +948,8 @@ class Herramientas:
             return ("BLOQUEADO: conectarse o publicar fuera del equipo necesita el permiso del usuario y no lo dio. "
                     "Explícale qué quieres hacer y por qué, o pídele que lo haga él.")
         return ("BLOQUEADO: comando potencialmente destructivo no autorizado (lo que creaste en esta tarea sí se borra "
-                "sin permiso). No lo hagas de otra manera, tampoco con un script: déjalo como está, sigue con lo demás y "
-                "dilo en tu respuesta final.")
+                "sin permiso). No lo hagas de otra manera: ni con un script, ni vaciándolo, ni "
+                "sobrescribiéndolo, ni moviéndolo. Déjalo como está, sigue con lo demás y dilo en tu respuesta final.")
 
     def _pedir_permiso(self, comando: str, motivo: str) -> bool:
         try:
@@ -1323,6 +1361,8 @@ class Herramientas:
                    "echo [ERROR] Falló el paso anterior (código %RC%).", ":fin",
                    "if not defined AGENTE_NOPAUSE pause", "exit /b %RC%"]
         p = self.ruta(nombre)
+        if negado(p, self.negados):
+            return BLOQUEO_NEGADO.format(que=self.rel(p))
         self._escribir_propio(p, "\n".join(lineas) + "\n")
         return (f"OK creado: {self.rel(p)} ({total} pasos{', con .venv' if usar_venv else ''}). "
                 f"Pruébalo con ejecutar(comando='{self.rel(p)}') o fondo=true si arranca un servidor.")
