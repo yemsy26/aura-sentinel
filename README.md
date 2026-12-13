@@ -4,53 +4,70 @@
 ![Plataforma](https://img.shields.io/badge/plataforma-Windows%2010%20%7C%2011-0078D6.svg)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB.svg)
 
-Entorno de desarrollo con agente: interfaz Tauri (React + TypeScript), editor Monaco y **Agente Local** como
-motor de las misiones (carpeta `motor/`), con el modelo servido en tu equipo por LM Studio o Bionic y, como
-opción para GPU NVIDIA RTX 40, por [Basalt](#el-cerebro-lm-studio-bionic-o-basalt). El modelo se ejecuta en tu
-ordenador: no se envía tu código a ningún servicio de IA en la nube.
+IDE de escritorio para Windows con un agente de programación que **se ejecuta en tu equipo**. La interfaz es Tauri
+(React + TypeScript) con editor Monaco; el agente, **Agente Local** (carpeta `motor/`), planifica, escribe, ejecuta,
+verifica y corrige el código de un proyecto hasta que funciona. El modelo lo sirve en tu ordenador LM Studio, Bionic
+o, como opción para GPU NVIDIA RTX 40, [Basalt](#el-cerebro-lm-studio-bionic-o-basalt): tu código no se envía a
+ningún servicio de IA en la nube.
 
 Creado por **Ramón Antonio Burgos Jerez** ([@yemsy26](https://github.com/yemsy26)), Licenciado en Informática.
+
+## Qué necesitas
+
+El rendimiento depende del modelo que uses y del equipo que lo ejecute.
+
+| | Equipo | Qué esperar |
+|---|---|---|
+| **Recomendado** | GPU NVIDIA con 8 GB de VRAM y 32 GB de RAM | El modelo por defecto (Qwen3.6-35B-A3B) con visión. Es la configuración en la que se mide y se prueba el agente (RTX 4060 de 8 GB, 32 GB de RAM) |
+| **Equipo más modesto** | 16 GB de RAM o sin GPU NVIDIA | Funciona con un modelo más pequeño con soporte de herramientas: sirve como asistente y para tareas sencillas, pero se equivoca más en proyectos largos y es más lento ([cómo](#equipos-con-menos-memoria)) |
+
+Aura no ofrece resultados iguales con cualquier modelo: la pestaña **Cerebro** y el botón **Probar** del selector dicen
+si el modelo elegido sirve en tu equipo y por qué.
 
 ## Novedades
 
 | Versión | Qué hay de nuevo |
 |---|---|
-| 4.13.47 | Pestaña **Cerebro**: ver tu equipo, elegir LM Studio / Bionic o Basalt, encender y apagar Basalt desde Aura; la barra dice qué cerebro responde |
-| 4.13.46 | Basalt como servidor opcional; el agente pide permiso para abrir Docker Desktop; se rechazan los `git merge` que descartan un lado sin revisarlo |
-| 4.13.44 – 45 | `git reset` a otra confirmación pide permiso; mejores fusiones de JSON y búsquedas web |
-| 4.13.42 | Varias conversaciones por proyecto (**Anteriores**) |
-| 4.13.41 | Escribir al agente mientras trabaja |
-| 4.13.40 | Actualización automática desde GitHub |
+| 4.13.62 | **Análisis de seguridad** como complemento opcional (nuclei, httpx, subfinder, katana, ffuf, sqlmap y nmap en modo detección) |
+| 4.13.61 | Casilla **Encender Basalt al abrir Aura** |
+| 4.13.60 | **Instalar Basalt** desde la pestaña Cerebro, con cada pieza, su tamaño y su origen a la vista |
+| 4.13.59 | Aviso sonoro y notificación de Windows al terminar una misión o cuando el agente pregunta |
+| 4.13.57 – 58 | El perfil del usuario ya no se escribe en el proyecto ni se envía al modelo con tu nombre |
+| 4.13.53 – 56 | Modos **Asistido** y **Autónomo**; protección reforzada de los archivos que ya existían antes de la tarea |
+| 4.13.49 – 52 | Panel de servidores MCP y skills, Ghidra opcional, todos los modelos de Basalt en el selector y arreglos de estabilidad y seguridad |
+| 4.13.46 – 48 | Basalt como cerebro opcional, pestaña **Cerebro**, Docker con permiso y rechazo de `git merge` que descartan un lado sin revisarlo |
+| 4.13.40 – 45 | Actualización automática desde GitHub, escribir al agente mientras trabaja y varias conversaciones por proyecto |
 
 El detalle de cada versión, incluido lo que **no se ha probado**, está en el [registro de cambios](CHANGELOG.md).
 
 ## Instalación en un equipo nuevo
 
 Hay dos formas: el **instalador ya compilado** (lo más sencillo) o **desde el código** con `setup.ps1` (para
-desarrollar o compilar tu propia versión). Los requisitos de la tabla valen para las dos; Node.js, Rust y las Build
-Tools solo hacen falta para compilar.
+desarrollar o compilar tu propia versión). Los requisitos de la [tabla](#requisitos) valen para las dos; Node.js,
+Rust y las Build Tools solo hacen falta para compilar.
 
 ### Con el instalador (sin compilar)
 
 1. Descarga `AuraSentinel_<versión>_x64-setup.exe` de la
    [última versión publicada](https://github.com/yemsy26/aura-sentinel/releases/latest).
-2. Ejecútalo. El instalador no está firmado digitalmente, así que Windows SmartScreen puede mostrar «Windows
-   protegió su PC»: pulsa **Más información → Ejecutar de todas formas**. Para comprobar que el archivo es el
-   original, compara su huella con la SHA-256 de las notas de la versión:
+2. Ejecútalo. El instalador no está firmado digitalmente con un certificado de Windows, así que SmartScreen puede
+   mostrar «Windows protegió su PC»: pulsa **Más información → Ejecutar de todas formas**. Para comprobar que el
+   archivo es el original, compara su huella con la SHA-256 de las notas de la versión:
    `(Get-FileHash .\AuraSentinel_<versión>_x64-setup.exe).Hash`.
 3. Se instala en `%LOCALAPPDATA%\AuraSentinel`, sin permisos de administrador.
-4. Instala Bionic o LM Studio y, si no los tienes, Edge o Chrome (tabla de abajo). Python no hace falta: si no
-   encuentra `uv` ni Python 3.12, el motor descarga `uv` (verificado con su SHA-256) y este trae Python 3.12.
-5. Abre Aura → **Configuración → Motor → Instalar motor**: crea el entorno de Python del motor y pasa sus
-   pruebas. No cambia la configuración MCP de Bionic ni de LM Studio. Al terminar, pulsa **Comprobar de nuevo**.
+4. Instala Bionic o LM Studio y, si no los tienes, Edge o Chrome. Python no hace falta: si no encuentra `uv` ni
+   Python 3.12, el motor descarga `uv` (verificado con su SHA-256) y este trae Python 3.12.
+5. Abre Aura → **Configuración → Motor → Instalar motor**: crea el entorno de Python del motor y pasa sus pruebas.
+   No cambia la configuración MCP de Bionic ni de LM Studio. Al terminar, pulsa **Comprobar de nuevo**.
 6. Descarga el modelo con `descargar_modelo.bat` (en `%LOCALAPPDATA%\AuraSentinel\motor`) y, con Bionic abierto,
    ejecuta `cargar_modelo.bat` en esa misma carpeta para ajustarlo a tu VRAM.
 
 ### Desde el código
 
-Sigue los pasos 1 a 4. La tabla de requisitos también vale para el instalador.
+Sigue los pasos de [Requisitos](#requisitos), [Instalar](#instalar), [Ajustes de Bionic](#ajustes-de-bionic-recomendados)
+y [Arrancar](#arrancar).
 
-### 1. Requisitos
+#### Requisitos
 
 | Qué | Para qué | Dónde |
 |---|---|---|
@@ -63,10 +80,10 @@ Sigue los pasos 1 a 4. La tabla de requisitos también vale para el instalador.
 | `uv` o Python 3.12 (opcional: si faltan, `instalar.bat` descarga `uv` y Python 3.12) | entorno del motor | https://docs.astral.sh/uv/ |
 | Bionic o LM Studio (o Basalt, opcional) | sirve el modelo (puertos 1235 / 1234; Basalt, 8088) | https://lmstudio.ai/ |
 | Edge o Chrome | el agente prueba ahí las páginas web | ya instalado en Windows |
-| GPU NVIDIA (recomendado) y ~32 GB de RAM | velocidad del modelo (con menos, ver abajo) | |
+| GPU NVIDIA (recomendado) y ~32 GB de RAM | velocidad del modelo (con menos, ver [Equipos con menos memoria](#equipos-con-menos-memoria)) | |
 | ~30 GB libres en disco | modelo y visión 17,7 GB, compilación de Rust ~8 GB, dependencias ~0,5 GB | |
 
-### 2. Instalar
+#### Instalar
 
 ```powershell
 git clone https://github.com/yemsy26/aura-sentinel.git
@@ -86,34 +103,15 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
    cabe y cuántas capas de expertos del modelo van a la RAM/CPU, y aplica los ajustes de chat en Bionic.
 
 Opciones: `-Si` (sin preguntas), `-SinModelo` (deja la descarga para después), `-SinVision`.
-Qué cambia exactamente en Bionic/LM Studio y cómo deshacerlo: `motor\LEEME.md`.
+Qué cambia exactamente en Bionic/LM Studio y cómo deshacerlo: [`motor\LEEME.md`](motor/LEEME.md).
 
-### 3. Ajustes de Bionic recomendados
+#### Ajustes de Bionic recomendados
 
 - Activa su servidor local (puerto 1235; LM Studio usa 1234). Aura usa el que responda.
 - Desactiva la voz (Voxtral) si no la usas: ocupa 2-5 GB de VRAM que el modelo aprovecha para el contexto.
 - Si acabas de descargar el modelo y Bionic no lo ve, reinícialo y ejecuta `motor\cargar_modelo.bat`.
 
-### Equipos con menos memoria
-
-El modelo por defecto (Qwen3.6-35B-A3B) necesita ~32 GB de RAM: parte del modelo se queda en la RAM y el resto
-en la GPU. Con 16 GB de RAM o sin GPU NVIDIA, usa un modelo más pequeño con soporte de herramientas (por
-ejemplo Qwen3.5 9B, ~6 GB de VRAM con 64K de contexto):
-
-1. Instala sin el modelo grande: `powershell -ExecutionPolicy Bypass -File setup.ps1 -SinModelo`.
-2. Descarga el modelo pequeño desde la búsqueda de Bionic / LM Studio.
-3. En Aura, elígelo en el selector de la barra superior: se carga ajustado a tu VRAM. Pulsa **Probar** al lado
-   para saber si sirve en tu equipo: carga el modelo, le pide crear un archivo con una herramienta y dice si es
-   apto, apto con límites (lento, poco contexto, muy comprimido, razona siempre…) o no apto, y por qué.
-
-El agente usa cualquier modelo: con `"modelo": "auto"` en `motor\agente.json` (lo que trae), el que esté cargado o
-el que elijas en Aura. Si está cargado con menos de 16K de contexto, lo recarga con el que quepa en tu VRAM. Para
-fijar siempre uno, pon su clave (la que muestra el selector) en `"modelo"`.
-
-Los modelos pequeños resuelven tareas sencillas, pero se equivocan más en proyectos largos; las medidas de
-VRAM y velocidad de cada modelo están en `motor\LEEME.md`.
-
-### 4. Arrancar
+#### Arrancar
 
 `start.bat`: comprueba Bionic, pone al día las dependencias, libera el puerto 1420 si quedó ocupado por una
 ejecución anterior, compila (la primera vez unos minutos) y abre Aura. En **Configuración → Motor** debe salir
@@ -139,12 +137,17 @@ la memoria y el disco libre del equipo y se elige cuál usar.
 **LM Studio o Bionic (recomendado para casi todos).** Instálalo, descarga un modelo con soporte de herramientas y
 activa su servidor local; Aura lo detecta.
 
-**Basalt (opcional, solo NVIDIA RTX 40).** Aura **no lo instala ni descarga modelos**: la pestaña abre las páginas
-de descarga. Pasos:
+**Basalt (opcional, solo NVIDIA RTX 40).** Si tu equipo sirve, la pestaña muestra **Instalar Basalt**. Enseña cada
+pieza con su tamaño y su origen y pide confirmación antes de descargar: Basalt 0.7.2-ada.6, sus dependencias de
+Python, cuBLAS 13 y el modelo Qwen4 35B NVFP4 (32 GB). Las versiones y las huellas SHA-256 están fijas, se puede
+cancelar, las descargas continúan donde quedaron y lo que ya estaba instalado no se toca. Si falta Visual C++
+Redistributable, ofrece la página de descarga de Microsoft.
+
+Si prefieres instalarlo a mano:
 
 1. Instala lo que Basalt necesita: Python 3.12, Visual C++ Redistributable y cuBLAS 13 (`cublas64_13.dll` y
    `cublasLt64_13.dll`, incluidas en CUDA Toolkit 13; también vale copiarlas en `bin\` de Basalt).
-2. Pulsa **Descargar Basalt (versión probada)** (v0.7.2-ada.6) y descomprímelo en una carpeta fija, por ejemplo
+2. Descarga Basalt (versión probada, v0.7.2-ada.6) y descomprímelo en una carpeta fija, por ejemplo
    `%USERPROFILE%\Basalt`.
 3. Dentro de la carpeta de Basalt crea su entorno de Python:
 
@@ -157,50 +160,29 @@ de descarga. Pasos:
    con Aura.
 5. Elige **Carpeta de Basalt** y **Archivo del modelo**, pulsa **Guardar** y después **Encender Basalt**.
 
-Aura no enciende Basalt si hay una misión en curso, si el puerto 8088 está ocupado o si LM Studio tiene un modelo
-cargado, y **Apagar Basalt** solo apaga el que ella encendió. Con 8 GB de VRAM no cargues un modelo en los dos a la
-vez. Probado únicamente en una RTX 4060 de 8 GB con 32 GB de RAM.
+Con la casilla **Encender Basalt al abrir Aura** (apagada de fábrica), Aura lo enciende al abrirse si Basalt es el
+cerebro elegido. Aura no enciende Basalt si hay una misión en curso, si el puerto 8088 está ocupado o si LM Studio
+tiene un modelo cargado, y **Apagar Basalt** solo apaga el que ella encendió. Con 8 GB de VRAM no cargues un modelo
+en los dos a la vez. Probado únicamente en una RTX 4060 de 8 GB con 32 GB de RAM.
 
-### Generar el instalador (.exe)
+### Equipos con menos memoria
 
-```sh
-npm run tauri build
-```
+El modelo por defecto (Qwen3.6-35B-A3B) necesita ~32 GB de RAM: parte del modelo se queda en la RAM y el resto
+en la GPU. Con 16 GB de RAM o sin GPU NVIDIA, usa un modelo más pequeño con soporte de herramientas (por
+ejemplo Qwen3.5 9B, ~6 GB de VRAM con 64K de contexto):
 
-Deja `AuraSentinel_<versión>_x64-setup.exe` (NSIS, por usuario, sin administrador) y un `.msi` en
-`src-tauri\target\release\bundle\` (o en `%CARGO_TARGET_DIR%\release\bundle\`). El instalador incluye el motor:
-la primera vez, **Configuración → Motor → Instalar motor** crea su entorno de Python (si falta, descarga `uv` y Python 3.12).
-El modelo se instala aparte (`descargar_modelo.bat` dentro de la carpeta `motor` de la app, o desde LM Studio).
-Usa el **`setup.exe`**: instala en `%LOCALAPPDATA%\AuraSentinel`, donde el motor puede crear su `.venv`. El `.msi`
-instala en `Program Files` y ahí «Instalar motor» solo funciona ejecutándolo como administrador.
-Desinstalar no borra tu perfil ni tus proyectos (tampoco el `.venv` del motor: bórralo a mano si quieres). Identificador de la app: `com.yemsy.aurasentinel`.
+1. Instala sin el modelo grande: `powershell -ExecutionPolicy Bypass -File setup.ps1 -SinModelo`.
+2. Descarga el modelo pequeño desde la búsqueda de Bionic / LM Studio.
+3. En Aura, elígelo en el selector de la barra superior: se carga ajustado a tu VRAM. Pulsa **Probar** al lado
+   para saber si sirve en tu equipo: carga el modelo, le pide crear un archivo con una herramienta y dice si es
+   apto, apto con límites (lento, poco contexto, muy comprimido, razona siempre…) o no apto, y por qué.
 
-### Si algo falla
+El agente usa cualquier modelo: con `"modelo": "auto"` en `motor\agente.json` (lo que trae), el que esté cargado o
+el que elijas en Aura. Si está cargado con menos de 16K de contexto, lo recarga con el que quepa en tu VRAM. Para
+fijar siempre uno, pon su clave (la que muestra el selector) en `"modelo"`.
 
-| Síntoma | Solución |
-|---|---|
-| «Port 1420 is already in use» | `start.bat` ya cierra el servidor viejo de Aura; si es otro programa, te dice cuál cerrar |
-| «Aura ya está abierta» al compilar | cierra la ventana de Aura y vuelve a ejecutar `start.bat` |
-| «falta instalarlo (su entorno de Python)» | Configuración → Motor → Instalar motor, o `setup.ps1` |
-| «Sin cerebro ✗» o «No responde Bionic (:1235) ni LM Studio (:1234)» | abre Bionic o LM Studio y activa su servidor local, o enciende Basalt en Configuración → Cerebro |
-| Basalt no enciende | pulsa **Ver por qué**; revisa Python 3.12, Visual C++ Redistributable, cuBLAS 13 y las dos rutas guardadas en Configuración → Cerebro |
-| Moviste la carpeta de Basalt o el modelo | elige las rutas nuevas y pulsa **Guardar**; en la carpeta de Basalt, `py -3.12 -m venv .venv` rehace las rutas del entorno |
-| El modelo no aparece en la barra superior | reinicia Bionic tras la descarga y ejecuta `motor\cargar_modelo.bat` |
-| «Docker está instalado pero NO en marcha» | permite que el agente abra Docker Desktop cuando lo pida, o ábrelo tú y pide que vuelva a verificar |
-| El agente pide permiso para `ssh`, `scp`, `docker push`, `kubectl`… | es lo que sale de tu equipo: permítelo solo si es el servidor que le indicaste |
-| El agente pide permiso para `solana transfer`, `forge script --broadcast`, `anchor deploy`… | es una transacción en blockchain: si la ventana dice RED PRINCIPAL mueve fondos reales; para probar, pide que use un nodo local (anvil, solana-test-validator) |
-| «El resolvedor SAT es un motor complementario y no está activado» | Configuración → Motor → Motores complementarios → Activar |
-| «Faltan licencias del SDK» al compilar para Android | acéptalas en Android Studio (SDK Manager) y pide al agente que vuelva a verificar |
-| Va muy lento o se queda sin memoria | desactiva la voz de Bionic; `motor\vision.bat off` libera ~0,9 GB; `motor\cargar_modelo.bat --remedir` |
-
-Registro del motor: `%TEMP%\aura_agente_local.log`.
-
-Para depurar la interfaz de la versión instalada, arráncala con
-`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` y abre `edge://inspect`: Aura añade sus
-opciones (WebView2 sin GPU, para dejar la VRAM al modelo) a las que pongas.
-
-Vite empaqueta Monaco con sus workers: el editor funciona sin conexión. Monaco (~4 MB) se carga aparte, así que
-la ventana pinta en ~0,1 s con un paquete inicial de 358 KB.
+Los modelos pequeños resuelven tareas sencillas, pero se equivocan más en proyectos largos; las medidas de
+VRAM y velocidad de cada modelo están en [`motor\LEEME.md`](motor/LEEME.md).
 
 ## La interfaz
 
@@ -216,28 +198,41 @@ la ventana pinta en ~0,1 s con un paquete inicial de 358 KB.
   `http://localhost:PUERTO`.
 - **Agente**: estado, paso y tiempo, contexto usado, plan con su avance, una tarjeta por paso (con la salida
   y la captura de `ver_pantalla`), confirmación de comandos en línea, misión pendiente, acciones rápidas
-  (Verificar, Revisar código, Continuar, Nueva conversación, Anteriores) y `@archivo` en el mensaje. Con **Revisar el plan**
-  marcado, el agente enseña el plan y espera tu aprobación (o tus cambios) antes de tocar nada; al terminar, la
-  tarjeta **Resultado** resume la verificación, la revisión, la última captura y los archivos cambiados.
+  (Verificar, Revisar código, Continuar, Nueva conversación, Anteriores) y `@archivo` en el mensaje. Al terminar,
+  la tarjeta **Resultado** resume la verificación, la revisión, la última captura y los archivos cambiados.
 
 ## Cómo funcionan las misiones
 
 Cada mensaje del chat lo ejecuta Agente Local (`src-tauri/src/agent.rs`). Aura lanza
-`python -m agente <carpeta> --json` y muestra sus pasos, archivos y preguntas en la interfaz:
+`python -m agente <carpeta> --json` y muestra sus pasos, archivos y preguntas en la interfaz.
+
+### Modos de trabajo
+
+- **Asistido** (por defecto): el agente enseña el plan y espera tu aprobación (o tus cambios) antes de tocar nada,
+  te pide permiso para lo que lo requiere y puede hacerte preguntas.
+- **Autónomo**: trabaja solo, rechaza lo que necesitaría tu permiso y lo lista al final. Pasa de 200 pasos mientras
+  haya avance (hasta 600).
+
+Lo que el agente crea durante una tarea puede borrarlo sin pedirte permiso; los archivos que ya existían antes
+quedan protegidos. Esa protección reduce el riesgo pero no es un aislamiento completo: conviene tener copia de lo
+importante.
+
+### Protocolo y permisos
 
 - Cada evento llega a la interfaz tal cual (`agent-event`): `paso` → tarjeta y plan; `archivos` → el editor
   recarga las pestañas abiertas; `confirmar` → ventana para permitir o bloquear comandos destructivos y lo que
   sale del equipo (ssh, scp, docker push, kubectl, nube, transacciones en blockchain fuera de un nodo local), además
-  de `git reset` hacia otra confirmación y abrir Docker Desktop, con
-  el motivo que da el motor; `pregunta` → tarjeta
-  «El agente pregunta» con sus opciones y una respuesta libre.
+  de `git reset` hacia otra confirmación y abrir Docker Desktop, con el motivo que da el motor; `pregunta` →
+  tarjeta «El agente pregunta» con sus opciones y una respuesta libre.
 - Las acciones rápidas usan órdenes del protocolo en la misma sesión (`agent_order`): verificar, revisar,
   procesos, detener, restaurar, regla y nuevo.
-- El agente planifica, escribe, ejecuta, verifica (Python, web en Edge sin ventana, Java, Rust, Go, .NET,
-  Node/TypeScript, Solidity con Foundry o Hardhat, Anchor, Android con Gradle, Flutter, Dockerfile y Compose, .bat),
-  revisa el código y no termina con errores. El selector de modelos lista los de Bionic; elegir otro lo carga ajustado
-  a la VRAM.
-- Las matemáticas no las hace de memoria: `calcular` (SymPy) para cálculo exacto y, si activas el motor
+
+### Qué sabe hacer
+
+- Planifica, escribe, ejecuta y verifica (Python, web en Edge sin ventana, Java, Rust, Go, .NET, Node/TypeScript,
+  Solidity con Foundry o Hardhat, Anchor, Android con Gradle, Flutter, Dockerfile y Compose, .bat), revisa el código
+  y no termina con errores. El selector de modelos lista los de Bionic; elegir otro lo carga ajustado a la VRAM.
+- **Matemáticas**: no las hace de memoria. `calcular` (SymPy) para cálculo exacto y, si activas el motor
   complementario Sat-hibrido-rust, `resolver_sat` para restricciones y combinatoria, con el resultado comprobado.
 - **Blockchain**: contratos EVM (Ethereum, Arbitrum, Base, Optimism, Polygon, BSC, Avalanche) con Foundry o Hardhat,
   programas de Solana con Anchor, clientes y bots, y sistemas MEV (arbitraje entre DEX, liquidaciones, backrun) con
@@ -263,7 +258,9 @@ Cada mensaje del chat lo ejecuta Agente Local (`src-tauri/src/agent.rs`). Aura l
   proyecto, la lista no aparece. Cancelar detiene el agente y todo lo que lanzó.
 - Si una misión queda a medias (plan con pasos sin marcar en `.agente/plan.md`), al abrir la app aparece
   **Reanudar**; descartarla aparta ese plan.
-- El perfil del usuario (nombre, país, idioma) se envía al agente en el primer mensaje de cada sesión.
+- Al terminar una misión o cuando el agente pregunta, suena un aviso y, si la ventana no está al frente, sale una
+  notificación de Windows.
+- El perfil del usuario (país e idioma) se guarda fuera del proyecto. El nombre no se envía al modelo.
 
 Aura busca el motor en este orden: `AGENTE_LOCAL_DIR`, la carpeta guardada en Configuración → Motor
 (`motor.json`), `motor\` del repositorio, `motor\` dentro de la app instalada y, por compatibilidad, `%USERPROFILE%\AgenteLocal`.
@@ -271,34 +268,36 @@ Usa la primera que esté instalada; si ninguna lo está, ofrece instalar la prim
 
 ## Motores complementarios
 
-Cerebros opcionales del autor que amplían al agente. Cada uno se desarrolla y versiona en su propio repositorio de
-GitHub; Aura no los incluye, sino que los descarga de allí. Los que vienen marcados como predeterminados se activan
-solos al pulsar **Instalar motor** (si no hay conexión, la instalación sigue y se activan después). Se gestionan en
-**Configuración → Motor → Motores complementarios** (o con `motor\.venv\Scripts\python.exe -m agente.complementos`
-`listar`, `activar ID`, `desactivar ID`); si desactivas uno, reinstalar no lo vuelve a activar.
+Capacidades opcionales que amplían al agente. Se gestionan en **Configuración → Motor → Motores complementarios**
+(o con `motor\.venv\Scripts\python.exe -m agente.complementos` `listar`, `activar ID`, `desactivar ID`). Aura no los
+incluye: al activarlos descarga cada herramienta de su origen y comprueba su SHA-256; si desactivas uno, reinstalar
+no lo vuelve a activar.
 
-| Motor | Qué aporta | Repositorio |
+| Complemento | Qué aporta | Origen |
 | --- | --- | --- |
-| `sat-hibrido` (Sat-hibrido-rust), predeterminado | Resolvedor SAT y de restricciones lineales (CDCL con paridad GF(2), congruencia y ruptura de simetrías). Añade la herramienta `resolver_sat`: sudokus, horarios, coloreado, asignaciones y optimización con coste (`.opb`), con la solución comprobada contra el archivo. | [yemsy26/Sat-hibrido-rust](https://github.com/yemsy26/Sat-hibrido-rust) |
+| `sat-hibrido` (Sat-hibrido-rust), predeterminado | Resolvedor SAT y de restricciones lineales (CDCL con paridad GF(2), congruencia y ruptura de simetrías). Añade la herramienta `resolver_sat`: sudokus, horarios, coloreado, asignaciones y optimización con coste (`.opb`), con la solución comprobada contra el archivo | [yemsy26/Sat-hibrido-rust](https://github.com/yemsy26/Sat-hibrido-rust) |
+| `ghidra` (opcional) | Descompila y analiza binarios mediante [pyghidra-mcp](https://github.com/clearbluejar/pyghidra-mcp). Descarga unos 710 MB (Ghidra y JDK 25) | Terceros |
+| `seguridad` (opcional) | Análisis de seguridad con nuclei, httpx, subfinder, katana, ffuf, sqlmap y nmap (este solo en modo detección), expuestos como servidor MCP propio. Descarga unos 103 MB | Terceros |
 
 Sat-hibrido-rust usa [Chronos-VFS](https://github.com/yemsy26/Chronos-VFS) (anillo en memoria y compresión zstd para
-las trazas de prueba del resolvedor); no se activa por separado porque no añade ninguna herramienta al agente.
+las trazas de prueba del resolvedor); no se activa por separado porque no añade ninguna herramienta al agente. Se
+descarga la versión fijada en el catálogo (v0.2.5: 2 MB, solo CPU, no usa VRAM) y, antes de activarla, Aura comprueba
+que resuelve tres problemas conocidos. Queda en `motor\complementos\` (fuera de git); `AGENTE_SAT` permite usar otro
+`motor.exe`.
 
-Al activar un motor, Aura descarga de su repositorio el ejecutable de la versión fijada en el catálogo con su
-`.sha256` y comprueba la suma (Sat-hibrido-rust v0.2.5: 2 MB, solo CPU, no usa VRAM). Antes de activarlo comprueba que resuelve tres problemas conocidos. Queda en
-`motor\complementos\` (fuera de git); `AGENTE_SAT` permite usar otro `motor.exe`.
-
-También se puede activar **Ghidra** (`ghidra`, opcional, de terceros): descompila y analiza binarios mediante
-[pyghidra-mcp](https://github.com/clearbluejar/pyghidra-mcp). Descarga unos 710 MB (Ghidra y JDK 25). Úsalo solo
-con programas que tengas permiso para analizar.
+> **Úsalos solo con equipos, redes y programas que sean tuyos o para los que tengas permiso expreso.** Ghidra y el
+> análisis de seguridad pueden causar daño o ser ilegales si se dirigen a sistemas ajenos. En programas de
+> recompensas, lee y respeta el alcance y las reglas publicados de cada uno antes de lanzar nada.
 
 **Servidores MCP y skills:** en **Configuración → Motor** se listan, añaden, activan y quitan. Un servidor en modo
 automático solo se ofrece cuando la orden lo pide.
 
 Para añadir otro motor: una entrada en `CATALOGO` de `motor/agente/complementos.py` con su repositorio, el nombre del
-versión y el binario publicados, cómo comprobarlo y la herramienta del agente que lo usa.
+archivo y el binario publicados, cómo comprobarlo y la herramienta del agente que lo usa.
 
-## Verificación
+## Desarrollo
+
+### Verificación
 
 ```sh
 npm test
@@ -324,23 +323,63 @@ No copies carpetas `target` entre ubicaciones del proyecto: conservan rutas abso
 `.aura/diagnostic-events.jsonl` y el resultado en `.aura/diagnostic-result.json`; termina con código 0 solo
 si la misión acaba en `FINISH`.
 
-## Estructura
+### Generar el instalador (.exe)
+
+```sh
+npm run tauri build
+```
+
+Deja `AuraSentinel_<versión>_x64-setup.exe` (NSIS, por usuario, sin administrador) y un `.msi` en
+`src-tauri\target\release\bundle\` (o en `%CARGO_TARGET_DIR%\release\bundle\`). El instalador incluye el motor:
+la primera vez, **Configuración → Motor → Instalar motor** crea su entorno de Python (si falta, descarga `uv` y
+Python 3.12). El modelo se instala aparte (`descargar_modelo.bat` dentro de la carpeta `motor` de la app, o desde
+LM Studio).
+
+Usa el **`setup.exe`**: instala en `%LOCALAPPDATA%\AuraSentinel`, donde el motor puede crear su `.venv`. El `.msi`
+instala en `Program Files` y ahí «Instalar motor» solo funciona ejecutándolo como administrador. Desinstalar no
+borra tu perfil ni tus proyectos (tampoco el `.venv` del motor: bórralo a mano si quieres). Identificador de la app:
+`com.yemsy.aurasentinel`.
+
+### Estructura
 
 - `setup.ps1`: instalación completa en un equipo nuevo; `start.bat`: arranque diario (con
   `scripts\preparar-inicio.ps1`).
 - `motor/`: Agente Local (Python): el agente, sus pruebas, el instalador, la descarga del modelo y el ajuste a la
-  VRAM. Su guía: `motor/LEEME.md`; cómo está organizado por dentro: `motor/ARQUITECTURA.md`. Los motores
-  complementarios activados quedan en `motor/complementos/`.
+  VRAM. Su guía: [`motor/LEEME.md`](motor/LEEME.md); cómo está organizado por dentro:
+  [`motor/ARQUITECTURA.md`](motor/ARQUITECTURA.md). Los complementos activados quedan en `motor/complementos/`.
+- `bench/`: banco de misiones con jueces para medir el agente y radar mensual de modelos y motores
+  ([`bench/README.md`](bench/README.md)).
 - `src/`: interfaz React. `App.tsx` (estado y conexiones), `components/` (barras, lateral, editor, panel
   inferior, agente, diálogos) y `lib/` (comandos de Tauri tipados, estado del agente, Monaco y utilidades).
-- `src-tauri/src/lib.rs`: inicialización de Tauri y comandos.
-- `src-tauri/src/agent.rs`: motor (proceso de Agente Local, eventos, modelos, misiones pendientes).
-- `src-tauri/src/brain.rs`: pestaña Cerebro (datos del equipo, estado y arranque de Basalt).
-- `src-tauri/src/workspace.rs`: árbol de archivos, editor e historial del chat.
-- `src-tauri/src/ide.rs`: CPU/RAM/VRAM, git, puntos de restauración, capturas, búsqueda, terminal y la copia
-  del proyecto al empezar cada misión (base de "Ver cambios").
-- `src-tauri/src/ask_user.rs` y `user_profile.rs`: preguntas al usuario y perfil local.
-- `src-tauri/src/diagnostics.rs`: misión real sin ventana (`aura-diagnostics`).
+- `src-tauri/src/`: `lib.rs` (inicialización y comandos), `agent.rs` (proceso de Agente Local, eventos, modelos,
+  misiones pendientes), `brain.rs` (pestaña Cerebro: equipo, instalación y arranque de Basalt), `workspace.rs`
+  (árbol de archivos, editor e historial del chat), `ide.rs` (CPU/RAM/VRAM, git, puntos de restauración, capturas,
+  búsqueda, terminal y la copia del proyecto al empezar cada misión, base de «Ver cambios»), `conversations.rs`,
+  `ask_user.rs`, `user_profile.rs`, `updater.rs` y `diagnostics.rs` (misión real sin ventana, `aura-diagnostics`).
+
+## Si algo falla
+
+| Síntoma | Solución |
+|---|---|
+| «Port 1420 is already in use» | `start.bat` ya cierra el servidor viejo de Aura; si es otro programa, te dice cuál cerrar |
+| «Aura ya está abierta» al compilar | cierra la ventana de Aura y vuelve a ejecutar `start.bat` |
+| «falta instalarlo (su entorno de Python)» | Configuración → Motor → Instalar motor, o `setup.ps1` |
+| «Sin cerebro ✗» o «No responde Bionic (:1235) ni LM Studio (:1234)» | abre Bionic o LM Studio y activa su servidor local, o enciende Basalt en Configuración → Cerebro |
+| Basalt no enciende | pulsa **Ver por qué**; revisa Python 3.12, Visual C++ Redistributable, cuBLAS 13 y las dos rutas guardadas en Configuración → Cerebro |
+| Moviste la carpeta de Basalt o el modelo | elige las rutas nuevas y pulsa **Guardar**; en la carpeta de Basalt, `py -3.12 -m venv .venv` rehace las rutas del entorno |
+| El modelo no aparece en la barra superior | reinicia Bionic tras la descarga y ejecuta `motor\cargar_modelo.bat` |
+| «Docker está instalado pero NO en marcha» | permite que el agente abra Docker Desktop cuando lo pida, o ábrelo tú y pide que vuelva a verificar |
+| El agente pide permiso para `ssh`, `scp`, `docker push`, `kubectl`… | es lo que sale de tu equipo: permítelo solo si es el servidor que le indicaste |
+| El agente pide permiso para `solana transfer`, `forge script --broadcast`, `anchor deploy`… | es una transacción en blockchain: si la ventana dice RED PRINCIPAL mueve fondos reales; para probar, pide que use un nodo local (anvil, solana-test-validator) |
+| «El resolvedor SAT es un motor complementario y no está activado» | Configuración → Motor → Motores complementarios → Activar |
+| «Faltan licencias del SDK» al compilar para Android | acéptalas en Android Studio (SDK Manager) y pide al agente que vuelva a verificar |
+| Va muy lento o se queda sin memoria | desactiva la voz de Bionic; `motor\vision.bat off` libera ~0,9 GB; `motor\cargar_modelo.bat --remedir` |
+
+Registro del motor: `%TEMP%\aura_agente_local.log`.
+
+Para depurar la interfaz de la versión instalada, arráncala con
+`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` y abre `edge://inspect`: Aura añade sus
+opciones (WebView2 sin GPU, para dejar la VRAM al modelo) a las que pongas.
 
 ## Contribuir
 

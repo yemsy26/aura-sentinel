@@ -54,16 +54,16 @@ Veredicto, por orden de precedencia (hacen falta las 12 misiones en las dos tand
 El veredicto no ejecuta nada: decide el usuario con la evidencia delante. Ejemplo real: m4192 frente a m4185 da REPETIR
 (`tienda_roles` cayó de FUNCIONA a FALLA con 200 pasos de tope) aunque FUNCIONA sube de 6 a 10.
 
-## Tarea programada (opcional, pide OK)
+## Ejecución mensual (opcional)
 
-Programarlo es configuración persistente: solo con OK del usuario. Se creó el 2026-11-25 como tarea programada de Claude
-(`aura-radar-mensual`, el día 1 de cada mes a las 9:00; solo corre con la app abierta y, si estaba cerrada, al abrirla). Un cron de
-cinco campos no puede decir «primer lunes»: «días 1 a 7» y «lunes» se combinan con O y dispararía unas 11 veces al mes. Resumen de
-lo que hace (el texto completo está en `~\.claude\scheduled-tasks\aura-radar-mensual\SKILL.md`):
+Programarlo es configuración persistente: solo con permiso del usuario. Se puede lanzar a mano o con una tarea
+programada (`aura-radar-mensual`, el día 1 de cada mes a las 9:00; solo corre con el equipo encendido y, si estaba apagado,
+al volver a abrirse). Un cron de cinco campos no puede decir «primer lunes»: «días 1 a 7» y «lunes» se combinan con O y
+dispararía unas 11 veces al mes. Pasos de cada ejecución:
 
 > En el repo aura-sentinel ejecuta `python bench\radar.py`. Lee el informe que escribe en `..\aura-radar`, abre las fuentes de la
 > sección 3 y completa las secciones 4 y 5 (máximo 5 puntos, con fuente primaria; sin cifras de blogs). No cambies código ni
-> mediciones, no uses la GPU y no hagas commit. Avisa con un resumen de tres líneas y la ruta del informe.
+> mediciones, no uses la GPU y no hagas commit. Resume en tres líneas y da la ruta del informe.
 
 ## Límites
 
