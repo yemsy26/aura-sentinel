@@ -78,6 +78,12 @@ def propios(raiz: Path, git) -> list[str] | None:
     return hallado + [f"hooks/{n}" for n in HOOKS_COMMIT if (carpeta / n).exists() or (carpeta / f"{n}.exe").exists()]
 
 
+def repo_encima(raiz: Path) -> Path | None:
+    """La carpeta superior que tiene un .git. No se le pregunta a git: si no puede leer ese repositorio (configuración rota,
+    extensión que no conoce, otro dueño) responde como si no hubiera ninguno, y el init crearía uno dentro."""
+    return next((p for p in raiz.resolve().parents if (p / ".git").exists()), None)
+
+
 def con_config(env: dict, pares) -> dict:
     """Añade configuración de git por el entorno (vale también para los git que lance git), detrás de la que ya haya."""
     try:

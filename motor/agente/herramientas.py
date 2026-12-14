@@ -1413,12 +1413,12 @@ class Herramientas:
         """Sin repositorio, el commit lo crea (el modelo se ahorra el fallo, el init y repetir). Nunca dentro de otro."""
         if self._git("rev-parse", "--git-dir")[0] == 0:
             return False
-        try:
-            dentro = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=self.raiz, capture_output=True,
-                                    timeout=30, creationflags=subprocess.CREATE_NO_WINDOW, check=False).returncode == 0
-        except (OSError, subprocess.SubprocessError):
+        try:  # con un .git que git no lee, aquí o encima, no se inicia otro
+            if (self.raiz / ".git").exists() or git_seguro.repo_encima(self.raiz):
+                return False
+        except OSError:
             return False
-        return not dentro and self._git("init")[0] == 0
+        return self._git("init")[0] == 0
 
     def _anotar_git(self, accion: str, comando: str, mensaje: str, nombre: str, codigo: int, salida: str, en: str = "") -> None:
         """Lo que se hizo con la herramienta git entra en los comandos que ve el revisor: en m4189 revisar pedía «pruebas» de un
@@ -1595,6 +1595,9 @@ class Herramientas:
             if hay := self._repos_dentro():
                 return (f"exit=128 La carpeta del proyecto no es un repositorio git; dentro hay: {', '.join(hay[:12])}. "
                         f"Usa comando='-C {hay[0]} ...'.")
+            if encima := git_seguro.repo_encima(self.raiz):
+                return (f"exit=128 La carpeta del proyecto no es un repositorio git propio: está dentro de otro ({encima.as_posix()}), "
+                        "que Aura no toca. No crees otro dentro; dilo al terminar.")
             return "exit=128 La carpeta del proyecto no es un repositorio git. Créalo con git(accion='otro', comando='init')."
         return f"exit={codigo} git {accion}\n{recortar(salida, self.max_chars)}" if codigo else recortar(salida or "OK", self.max_chars)
 

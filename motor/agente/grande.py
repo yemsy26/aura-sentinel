@@ -166,10 +166,8 @@ def preparar_git(h) -> str:
     try:
         if h._git("rev-parse", "--show-toplevel")[0] == 0:
             return _impedimento(h) or "repo"
-        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=h.raiz, capture_output=True, text=True,
-                           timeout=30, creationflags=subprocess.CREATE_NO_WINDOW, check=False)
-        if r.returncode == 0:
-            return f"sin git: la carpeta está dentro de otro repositorio ({r.stdout.strip()}); no hago commits"
+        if encima := git_seguro.repo_encima(h.raiz):
+            return f"sin git: la carpeta está dentro de otro repositorio ({encima.as_posix()}); no hago commits"
         if (h.raiz / ".git").exists():  # git init encima conservaría su configuración y sus hooks
             return "sin git: hay un .git que git no reconoce; no lo toco ni hago commits"
         codigo, salida = h._git("init")

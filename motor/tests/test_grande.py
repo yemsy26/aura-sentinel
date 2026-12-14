@@ -649,6 +649,18 @@ class TestCommitSoloLoDeLaParte(Temporal):
             self.assertTrue(grande.preparar_git(hija).startswith("sin git: la carpeta está dentro de otro repositorio"))
             self.assertFalse((self.dir / "sub" / ".git").exists())
 
+    def test_tampoco_si_git_no_puede_leer_el_de_encima(self):
+        with mock.patch.dict(os.environ, GIT):
+            Herramientas(self.dir)._git("init")
+            (self.dir / ".git" / "config").write_text("[core\n", encoding="utf-8")
+            escribir(self.dir, "sub/a.py", "x = 1\n")
+            hija = Herramientas(self.dir / "sub")
+            self.assertTrue(grande.preparar_git(hija).startswith("sin git: la carpeta está dentro de otro repositorio"))
+            respuesta = hija.git("commit", mensaje="base")
+            self.assertIn("está dentro de otro", respuesta)
+            self.assertNotIn("comando='init'", respuesta)
+            self.assertFalse((self.dir / "sub" / ".git").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
