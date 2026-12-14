@@ -1522,10 +1522,65 @@ def ids_dom(raiz: Path, base: Path, inf: Informe) -> None:
                            + (f" También en {', '.join(sitios[1:4])}." if len(sitios) > 1 else ""))
 
 
-def _globales(codigo: str, modulo: bool) -> set[str]:
+# Lo justo para contar llaves en JavaScript sin confundirse con las de comentarios, textos, plantillas y expresiones
+# regulares.
+JS_FICHA = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|[A-Za-z_$][\w$]*|\d[\w.]*|=>|\S""",
+                      re.DOTALL)
+JS_REGEX = re.compile(r"/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/[a-z]*")
+JS_PLANTILLA = re.compile(r"(?:\\.|\$(?!\{)|[^`\\$])*(?:`|\$\{)", re.DOTALL)  # el resto de un `texto`, o hasta su ${
+ANTES_DE_REGEX = {"return", "typeof", "case", "delete", "void", "throw", "new", "in", "of", "else", "do", "yield", "await",
+                  "instanceof"}
+ABRE_BLOQUE = {"if", "for", "while", "switch", "catch", "with", "await"}  # «if (x) {» no es el cuerpo de una función
+
+
+def _cuerpos_de_funcion(codigo: str) -> list[tuple[int, int]]:
+    """(inicio, fin) de cada cuerpo de función de un script. Si las llaves no cuadran (no se supo leer, o Jinja abre
+    dos veces la misma), ninguno: es preferible callar que acusar código correcto."""
+    cuerpos, llaves, parentesis = [], [], []  # llaves: (inicio, ¿cuerpo de función?), o None si es un ${
+    pos, antes, ante_parentesis = 0, "", ""
+    while m := JS_FICHA.search(codigo, pos):
+        t, pos = m[0], m.end()
+        if t.startswith(("//", "/*")):
+            continue
+        divide = antes not in ANTES_DE_REGEX and (antes[-1:].isalnum() or antes[-1:] in ("_", "$", ")", "]", "}", "'", '"'))
+        if t == "/" and not divide and (regex := JS_REGEX.match(codigo, m.start())):
+            pos, antes = regex.end(), "]"
+            continue
+        if t == "`" or (t == "}" and llaves and llaves[-1] is None):
+            if t == "}":
+                llaves.pop()
+            if not (resto := JS_PLANTILLA.match(codigo, pos)):
+                return []
+            pos, antes = resto.end(), "]"
+            if resto[0].endswith("${"):
+                llaves.append(None)
+                antes = "{"
+            continue
+        if t == "(":
+            parentesis.append(antes)
+        elif t == ")":
+            if not parentesis:
+                return []
+            ante_parentesis = parentesis.pop()
+        elif t == "{":
+            llaves.append((m.start(), antes == "=>" or (antes == ")" and ante_parentesis not in ABRE_BLOQUE)))
+        elif t == "}":
+            if not llaves:
+                return []
+            inicio, es_funcion = llaves.pop()
+            if es_funcion:
+                cuerpos.append((inicio, pos))
+        antes = t
+    return [] if llaves or parentesis else cuerpos
+
+
+def _globales(codigo: str, modulo: bool, cuerpos: list[tuple[int, int]] | tuple = ()) -> set[str]:
     """Las funciones que un script deja a la vista de onclick: en un módulo (type="module") solo las de window, también
-    las de Object.assign(window, {abrir, cerrar: cerrarModal})."""
-    nombres = {next(g for g in m.groups() if g) for m in DEFINE_FUNCION.finditer(codigo) if not modulo or m[3] or m[4]}
+    las de Object.assign(window, {abrir, cerrar: cerrarModal}). Una function, const, let o var escrita dentro de uno de
+    esos cuerpos de función es local y onclick no la ve."""
+    nombres = {next(g for g in m.groups() if g) for m in DEFINE_FUNCION.finditer(codigo)
+               if (not modulo or m[3] or m[4])
+               and not ((m[1] or m[2]) and any(a < m.start() < b for a, b in cuerpos))}
     for m in A_WINDOW.finditer(codigo):
         nombres |= {re.split(r"\s*:", n.strip())[0] for n in m[1].split(",") if n.strip()}
     return nombres
@@ -1549,7 +1604,8 @@ def funciones_de_botones(raiz: Path, base: Path, inf: Informe) -> None:
                 destino = next((c for c in (p.parent / src, raiz / src.lstrip("/")) if c.is_file()), p.parent / src)
                 es_modulo = re.search(r"""type\s*=\s*["']?module""", m[1] + m[4], re.IGNORECASE)
                 (modulos if es_modulo else clasicos).add(destino.resolve())
-    definidas, en_modulo, usos = set(GLOBALES_JS), {}, {}  # usos: función -> ["archivo:línea", ...]
+    definidas, en_modulo, encerradas = set(GLOBALES_JS), {}, {}
+    usos = {}  # función -> ["archivo:línea", ...]
     for p in todos:
         texto = p.read_text(encoding="utf-8", errors="replace")
         if p.suffix.lower() in FUENTES_DOM:
@@ -1558,9 +1614,13 @@ def funciones_de_botones(raiz: Path, base: Path, inf: Informe) -> None:
             trozos = [(bool(re.search(r"""type\s*=\s*["']?module""", m[1], re.IGNORECASE)), m[2])
                       for m in SCRIPT_CON_ATRIBUTOS.finditer(texto)]
         for modulo, codigo in trozos:
-            definidas |= _globales(codigo, modulo)
+            cuerpos = [] if modulo else _cuerpos_de_funcion(codigo)
+            definidas |= _globales(codigo, modulo, cuerpos)
             if modulo:
                 en_modulo.update(dict.fromkeys(_globales(codigo, False) - _globales(codigo, True), relativa(p, raiz)))
+            elif cuerpos:
+                locales = _globales(codigo, False) - _globales(codigo, False, cuerpos)
+                encerradas.update(dict.fromkeys(locales, relativa(p, raiz)))
         if p.name.endswith(".min.js") or base not in (p, *p.parents):
             continue
         for m in MANEJADOR.finditer(texto):
@@ -1573,6 +1633,9 @@ def funciones_de_botones(raiz: Path, base: Path, inf: Informe) -> None:
         if nombre in en_modulo:
             motivo = (f"está en {en_modulo[nombre]}, que se carga como módulo (type=\"module\"), y las funciones de un "
                       f"módulo no se ven desde onclick. Quita type=\"module\" o añade window.{nombre} = {nombre};")
+        elif nombre in encerradas:
+            motivo = (f"en {encerradas[nombre]} está declarada dentro de otra función (p. ej. la de DOMContentLoaded) y "
+                      f"onclick no la ve. Declárala fuera de ella o añade dentro window.{nombre} = {nombre};")
         else:
             parecida = difflib.get_close_matches(nombre, sorted(definidas - GLOBALES_JS), 1, 0.7)
             motivo = "no está en ningún script del proyecto." + (f" ¿Querías {parecida[0]}()?" if parecida else "")

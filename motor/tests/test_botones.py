@@ -63,6 +63,41 @@ class Botones(unittest.TestCase):
         self.assertIn("agregarItem()", error)
         self.assertIn('type="module"', error)
 
+    def test_funcion_encerrada_en_domcontentloaded(self):
+        # La ferretería del usuario (4.13.63): la «X» de la venta quitaba la fila pero el producto se cobraba igual.
+        pagina = ("<div id='carrito'></div><script>\n"
+                  "document.addEventListener('DOMContentLoaded', function() {\n"
+                  "  const productos = [{% for p in productos %}{id: {{ p.id }}, nombre: \"{{ p.nombre }}\"},{% endfor %}];\n"
+                  "  function actualizar() {}\n"
+                  "  fila.innerHTML = '<button onclick=\"this.parentElement.remove(); actualizar()\">X</button>';\n"
+                  "});\n</script>")
+        [error] = self.errores(pagina, ruta="templates/venta_form.html")
+        self.assertIn("actualizar()", error)
+        self.assertIn("dentro de otra función", error)
+        self.assertIn("window.actualizar = actualizar", error)
+
+    def test_encerrada_en_otras_formas(self):
+        pagina = '<button onclick="abrir()">+</button><script src="js/app.js"></script>'
+        for script in ("(function() { function abrir() {} })();\n",
+                       "(() => { const abrir = () => {}; })();\n",
+                       "$(function() { var abrir = function() {}; });\n",
+                       "function iniciar(a) { if (a) { function abrir() {} } }\n"):
+            with self.subTest(script=script):
+                [error] = self.errores(pagina, script)
+                self.assertIn("dentro de otra función", error)
+
+    def test_a_la_vista_aunque_haya_llaves(self):
+        pagina = '<button onclick="abrir()">+</button><script src="js/app.js"></script>'
+        for script in ("if (x) { function abrir() {} }\n",
+                       "document.addEventListener('load', () => { window.abrir = function() {}; });\n",
+                       "(function() { function abrir() {} window.abrir = abrir; })();\n",
+                       "(function() {\n  abrir = function() {};\n})();\n",
+                       "const t = `a ${ {b: '}'}.b } {`; // {\nconst r = /[{(]/g, m = 1 / 2; /* { */\nfunction abrir() {}\n",
+                       "function f() { return /}/.test('{'); }\nfunction abrir() {}\n",
+                       "(function() { function abrir() {}\n"):  # llaves sin cerrar: no se sabe, no se acusa
+            with self.subTest(script=script):
+                self.assertEqual(self.errores(pagina, script), [])
+
 
 if __name__ == "__main__":
     unittest.main()
