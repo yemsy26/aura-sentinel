@@ -4,6 +4,7 @@ Estrategia (de barata a cara):
 1. Los resultados de herramientas ya llegan recortados (max_chars).
 2. Al pasar el 60 % del contexto: se acortan resultados y archivos escritos antiguos (sin llamar al modelo).
 3. Si sigue por encima del 45 %: el modelo resume lo antiguo y se reinicia con TAREA + RESUMEN + PLAN + últimos mensajes.
+   Un resumen nunca se vuelve a resumir: se guarda tal cual y el modelo solo resume lo que vino después.
 El historial es de solo-añadir entre compactaciones para aprovechar la caché de prompt del servidor.
 """
 import json
@@ -32,6 +33,8 @@ def json_valido(crudo: str | None) -> str:
 
 COLA = 6  # mensajes recientes que nunca se tocan
 MARCA_RECORTE = "[...resultado antiguo recortado]"  # escribir y editar no la dejan llegar a un archivo
+PARTE_AVANCE = 0.1  # de la ventana: lo que pueden ocupar los resúmenes guardados (se sueltan los más antiguos)
+OTRA_ORDEN = "(Lo anterior es de órdenes anteriores del usuario.)"
 
 
 def _largo(m: dict) -> int:
@@ -52,6 +55,8 @@ class Contexto:
         self.lecciones = ""  # las de la tarea (lecciones.para_tarea): van en su mensaje y sobreviven al resumen
         self.perfil = ""  # el del usuario: lo lee el modelo, pero no es parte de la tarea ni se guarda en .agente
         self.tras_compactar = 0
+        self.avance: list[str] = []  # un resumen por compactación, tal como salió
+        self._resumido = None  # el mensaje que dejó la última: su contenido ya está en `avance`
 
     # ---- medición ----
     def tokens(self, mensajes=None) -> int:
@@ -76,6 +81,8 @@ class Contexto:
         """Con nueva=False («continúa») la tarea sigue siendo la que era."""
         if nueva:
             self.tarea, self.anadidos = texto, []
+            if self.avance and self.avance[-1] != OTRA_ORDEN:
+                self.avance.append(OTRA_ORDEN)
         self.mensajes.append({"role": "user", "content": texto})
 
     def peticion(self, tope: int = 3000) -> str:
@@ -86,6 +93,7 @@ class Contexto:
         """Nueva conversación: se olvidan el historial y la tarea (el prompt de sistema se queda)."""
         self.mensajes, self.tarea, self.anadidos, self.lecciones = self.mensajes[:1], "", [], ""
         self.tras_compactar = 0
+        self.avance, self._resumido = [], None
 
     def asistente(self, contenido: str, llamadas: list) -> None:
         m = {"role": "assistant", "content": contenido or ""}
@@ -152,7 +160,7 @@ class Contexto:
 
     def _resumir(self, llm, plan: str) -> None:
         corte = self._corte()
-        viejos = self.mensajes[1:corte]
+        viejos = [m for m in self.mensajes[1:corte] if m is not self._resumido]
         if not viejos:
             return
         lineas = []
@@ -167,13 +175,23 @@ class Contexto:
             else:
                 lineas.append(f"RESULTADO: {m['content'][:300]}")
         transcripcion = "\n".join(lineas)[-int(self.ventana * 0.4 * self.chars_por_token):]
+        # Sin el mensaje del resumen anterior, quien resume ya no ve la tarea: se le repite.
+        encargo = f"TAREA: {self.peticion(1500)}\n\n" if self.avance else ""
         try:
             r = llm.chat([{"role": "system", "content": "Eres un asistente que resume registros de trabajo."},
-                          {"role": "user", "content": f"{transcripcion}\n\n{RESUMIR}"}], None, 700, False)
+                          {"role": "user", "content": f"{encargo}{transcripcion}\n\n{RESUMIR}"}], None, 700, False)
             resumen = r["content"].strip() or transcripcion[-1500:]
         except Exception:  # sin modelo: conservar el final de la transcripción
             resumen = transcripcion[-1500:]
+        self.avance.append(resumen)
+        tope = int(self.ventana * PARTE_AVANCE * self.chars_por_token)
+        while len(self.avance) > 1 and sum(map(len, self.avance)) > tope:
+            del self.avance[0]
+        titulo = ("resumen" if len(self.avance) == 1 else
+                  "resúmenes por tramos, del más antiguo al más reciente; lo pendiente lo marca el último")
+        progreso = "\n\n".join(self.avance)
         nuevo = {"role": "user", "content": (f"TAREA: {self.peticion()}{self.perfil}{self.lecciones}"
-                                             f"\n\nPROGRESO HASTA AHORA (resumen):\n{resumen}"
+                                             f"\n\nPROGRESO HASTA AHORA ({titulo}):\n{progreso}"
                                              f"\n\nPLAN Y ESTADO:\n{plan or '(sin plan)'}\n\nContinúa desde donde quedaste.")}
         self.mensajes = [self.mensajes[0], nuevo] + self.mensajes[corte:]
+        self._resumido = nuevo

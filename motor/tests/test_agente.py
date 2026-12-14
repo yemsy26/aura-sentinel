@@ -196,6 +196,60 @@ class TestContexto(unittest.TestCase):
         ids = {tc["id"] for m in c.mensajes for tc in m.get("tool_calls") or []}
         self.assertTrue(all(m["tool_call_id"] in ids for m in c.mensajes if m["role"] == "tool"))
 
+    def _tramo(self, c, llm, resumen):
+        """Trabaja un rato y compacta a la fuerza; el modelo falso contesta `resumen`."""
+        for i in range(8):
+            n = f"{resumen[:8]}-{i}"
+            c.asistente("sigo", [{"id": n, "name": "leer", "arguments": "{}"}])
+            c.herramienta(n, "linea\n" * 100)
+        llm.respuesta = resumen
+        c.compactar(llm, "PLAN ACTUAL", forzar=True)
+        return c.mensajes[1]["content"]
+
+    class LLMAnota:
+        def __init__(self):
+            self.visto = []
+
+        def chat(self, mensajes, *a, **k):
+            self.visto.append(mensajes[1]["content"])
+            return {"content": self.respuesta}
+
+    def test_un_resumen_no_se_vuelve_a_resumir(self):
+        c, llm = Contexto(65536, "sistema", 4000), self.LLMAnota()
+        c.usuario("arregla el inventario " + "con detalle " * 300)  # tarea más larga que lo que se resume de cada mensaje
+        primero = "- avance anotado\n" * 120 + "- el fallo está en inventario.py línea 88"
+        self._tramo(c, llm, primero)
+        self._tramo(c, llm, "- segundo tramo: corregido")
+        texto = self._tramo(c, llm, "- tercer tramo: faltan pruebas")
+        for esperado in (primero, "- segundo tramo: corregido", "- tercer tramo: faltan pruebas"):
+            self.assertEqual(texto.count(esperado), 1)
+        self.assertLess(texto.index(primero), texto.index("- tercer tramo"))
+        self.assertNotIn("inventario.py línea 88", llm.visto[-1])
+        self.assertTrue(llm.visto[-1].startswith("TAREA: arregla el inventario"))
+        self.assertEqual(sum(m["role"] == "user" for m in c.mensajes), 1)  # un solo mensaje de resumen
+
+    def test_los_resumenes_guardados_tienen_tope(self):
+        c, llm = Contexto(8000, "sistema", 100), self.LLMAnota()  # tope: 10 % de 8000 tokens, unos 2400 caracteres
+        c.usuario("arregla el inventario")
+        for nombre in ("UNO", "DOS", "TRES"):
+            texto = self._tramo(c, llm, f"{nombre} " + "x" * 1000)
+        self.assertNotIn("UNO", texto)
+        self.assertIn("DOS", texto)
+        self.assertIn("TRES", texto)
+
+    def test_resumenes_al_cambiar_de_orden_y_al_vaciar(self):
+        c, llm = Contexto(65536, "sistema", 4000), self.LLMAnota()
+        c.usuario("primera orden")
+        self._tramo(c, llm, "- hecho en la primera")
+        c.usuario("segunda orden")
+        texto = self._tramo(c, llm, "- hecho en la segunda")
+        antes, despues = texto.split("órdenes anteriores del usuario")
+        self.assertIn("- hecho en la primera", antes)
+        self.assertIn("- hecho en la segunda", despues)
+        c.vaciar()
+        c.usuario("otra conversación")
+        self.assertNotIn("- hecho en la", self._tramo(c, llm, "- nuevo"))
+
 
 def gguf_falso(ruta: Path, tensores: list[tuple[str, int]], capas: int) -> None:
     def s(t):
