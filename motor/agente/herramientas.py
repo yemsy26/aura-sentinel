@@ -174,6 +174,17 @@ def archivos_pedidos(texto: str) -> set[str]:
     return {f for f in re.findall(ARCHIVO_PEDIDO, texto, re.IGNORECASE) if not NO_ARCHIVO.match(f)}
 
 
+_RUTA = r"(?:[\w\-.]+[/\\])*" + ARCHIVO_PEDIDO
+QUITADOS = re.compile(rf"\b(?:elimin|borr|quit|renombr|muev)\w*\s+(?:(?:el|la|los|las|archivos?|ficheros?)\s+)*"
+                      rf"{_RUTA}(?:\s*(?:,|\by\b)\s*{_RUTA})*", re.IGNORECASE)  # «borra a.py y b.py»: no se piden
+
+
+def archivos_por_crear(texto: str) -> set[str]:
+    """Los nombrados en una línea que manda crear algo («explícame ventas.py» no lo manda)."""
+    return {f for l in texto.splitlines() if CREAR.search(l) or re.search(r"\bhaz", l, re.IGNORECASE)
+            for f in archivos_pedidos(QUITADOS.sub(" ", l))}
+
+
 PLACEHOLDERS = re.compile(r"(\.\.\.\s*(resto|rest of|existing|código anterior|mismo)|# *(TODO|implementar aquí)|"
                           r"<\s*(tu|your)[ _]\w+\s*>)", re.IGNORECASE)
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"

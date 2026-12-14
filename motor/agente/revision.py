@@ -155,6 +155,9 @@ def sin_borrados(texto: str, borra, estaba) -> str:
     return f"{nuevo}\n{QUITADO}"
 
 
+SIN_RESPUESTA = "REVISIÓN: el revisor no respondió."
+
+
 def revisar(llm, raiz: Path, tarea: str, informe: str, enfoque: str = "", evidencia: str = "",
             veto=None) -> tuple[str, bool]:
     """Devuelve (texto de la revisión, aprobado)."""
@@ -185,10 +188,12 @@ def revisar(llm, raiz: Path, tarea: str, informe: str, enfoque: str = "", eviden
                + (f"{PERMISOS}\n\n" if veto else "")
                + (f"FÍJATE ESPECIALMENTE EN: {enfoque}\n\n" if enfoque else "")
                + "CÓDIGO:\n" + "\n\n".join(partes))
-    r = llm.chat([{"role": "system", "content": SISTEMA}, {"role": "user", "content": usuario}], None, 1800, False)
-    texto = r["content"].strip()
-    if not texto:
-        return "REVISIÓN: el revisor no respondió.", True
+    mensajes = [{"role": "system", "content": SISTEMA}, {"role": "user", "content": usuario}]
+    for _ in range(2):  # una respuesta vacía suelta: se pide otra vez
+        if texto := llm.chat(mensajes, None, 1800, False)["content"].strip():
+            break
+    if not texto:  # no frena el cierre, pero quien llama tiene que decir que no hubo revisión
+        return SIN_RESPUESTA, True
     if veto:
         texto = sin_borrados(texto, *veto)
     return "REVISIÓN:\n" + texto, aprobada(texto)

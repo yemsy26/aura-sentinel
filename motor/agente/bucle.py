@@ -11,7 +11,7 @@ from . import llm as cliente
 from . import mapa as mapa_repo
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
-from .herramientas import Herramientas, archivos_pedidos, despachar
+from .herramientas import Herramientas, archivos_pedidos, archivos_por_crear, despachar
 from .llamadas import (
     SOLO_TOOL_CALL,
     acaba_en_llamada,
@@ -26,7 +26,7 @@ from .llamadas import (
 )
 from .prompts import REGLAS_USUARIO, entorno, sistema
 from .proyecto import es_codigo, ignorado
-from .revision import aprobada, mtime_fuentes, revisar
+from .revision import SIN_RESPUESTA, aprobada, mtime_fuentes, revisar
 from .verificacion import borrados_fuera, claves_inventadas
 
 ICONOS = {"plan": "PLAN", "paso_hecho": "HECHO", "listar": "ls", "leer": "leer", "buscar": "grep", "escribir": "+",
@@ -79,6 +79,7 @@ class _Marcha:
     actuo: bool = False  # el modelo llamó a alguna herramienta en esta tarea
     orden: bool = False  # lo que escribió el usuario no es una pregunta
     ilegibles: int = 0  # llamadas seguidas que no se pudieron leer
+    pedido_sin_crear: bool = False  # ya se le recordó que falta un archivo pedido
     perdidas: int = 0  # respuestas seguidas con una llamada rota junto a una buena
 
 
@@ -91,6 +92,7 @@ class Agente:
         self.cfg, self.interactivo = cfg, interactivo
         self.indicaciones = None  # cola con lo que el usuario escribe mientras trabaja (--json)
         self.indicadas: list[str] = []  # las leídas en este mandato: las partes del modo grande las repiten
+        self.al_indicar = None  # modo grande: guarda en su estado las que llegan durante una parte
         base, modelo, ventana = cliente.detectar(cfg)
         if not modelo:
             raise cliente.ErrorLLM("No hay ningún LLM cargado. Ejecuta cargar_modelo.bat (o carga uno en Bionic/LM Studio).")
@@ -116,6 +118,7 @@ class Agente:
         self.requeridos: set[str] = set()
         self.inicio_tarea = 0
         self.revisiones = 0
+        self.sin_revisor = False  # el revisor no contestó en esta tarea: el cierre lo dice
         self._nativas = False  # el modelo ya ha hecho alguna llamada nativa
         self._revision_real: dict | None = None  # la última que escribió el motor: revision.json no se falsifica (m4185)
         self._sin_revision = False  # revision.json no se puede escribir: la revisión está solo en memoria
@@ -148,17 +151,21 @@ class Agente:
         respuesta = input("  (número u otra respuesta) > ").strip()
         return opciones[int(respuesta) - 1] if respuesta.isdigit() and 0 < int(respuesta) <= len(opciones) else respuesta
 
+    def _preguntar_plan(self, plan: str) -> str | None:
+        """None si el usuario aprueba el plan; si no, los cambios que pide ("" si no contestó, que no es un «sí»)."""
+        respuesta = self._preguntar("Revisa el plan antes de que empiece:\n" + plan, [APROBAR_PLAN]).strip()
+        self._log("PLAN aprobado por el usuario" if respuesta == APROBAR_PLAN else
+                  f"PLAN: el usuario pide cambios: {respuesta}" if respuesta else "PLAN sin respuesta: no se aprueba")
+        return None if respuesta == APROBAR_PLAN else respuesta
+
     def _aprobar_plan(self, resultado: str) -> tuple[bool, str]:
         """El usuario revisa el plan antes de empezar: lo aprueba o pide cambios. Devuelve (sigue por aprobar, resultado)."""
-        respuesta = self._preguntar("Revisa el plan antes de que empiece:\n" + self.h.plan_texto(), [APROBAR_PLAN]).strip()
-        if not respuesta:  # la pregunta se cortó (cancelar, interfaz sin respuesta): no es un «sí»
-            self._log("PLAN sin respuesta: no se aprueba")
-            return True, resultado + "\n[El usuario NO ha aprobado el plan: no cambies archivos.]"
-        if respuesta == APROBAR_PLAN:
-            self._log("PLAN aprobado por el usuario")
+        cambios = self._preguntar_plan(self.h.plan_texto())
+        if cambios is None:
             return False, resultado + "\n[El usuario APROBÓ el plan: empieza por el paso 1.]"
-        self._log(f"PLAN: el usuario pide cambios: {respuesta}")
-        return True, resultado + (f"\n[El usuario pide cambios en el plan: {respuesta}\nRehaz el plan con plan(...) "
+        if not cambios:  # la pregunta se cortó (cancelar, interfaz sin respuesta)
+            return True, resultado + "\n[El usuario NO ha aprobado el plan: no cambies archivos.]"
+        return True, resultado + (f"\n[El usuario pide cambios en el plan: {cambios}\nRehaz el plan con plan(...) "
                                   "con esos cambios y espera a que lo apruebe; no cambies archivos todavía.]")
 
     def _progreso(self, razon: int, texto: int) -> None:
@@ -381,6 +388,8 @@ class Agente:
                                  self.ctx.lecciones)
             self._salida("nota", f"· Leí lo que escribiste: {texto[:200]}", "gris")
             self._log(f"USUARIO (durante la tarea): {texto}")
+            if self.al_indicar:
+                self.al_indicar()
 
     def _preparar(self, texto: str, max_pasos: int | None, requeridos: set[str] | None, etiqueta: str) -> _Marcha:
         """Deja el contexto y las herramientas listos para una tarea nueva o para seguir la anterior."""
@@ -432,7 +441,7 @@ class Agente:
                 tarea=retoma, plan=self.h.plan_texto() or "(sin plan)")
             inicio = " ".join(previa["tarea"].split())
             self._salida("aviso", f"Retomo la tarea que pediste antes: {inicio[:150]}{'…' if len(inicio) > 150 else ''}")
-        self.inicio_tarea, self.revisiones = self.pasos_totales + 1, 0
+        self.inicio_tarea, self.revisiones, self.sin_revisor = self.pasos_totales + 1, 0, False
         metricas.anotar(self.h.dir_agente, tipo="tarea", paso=self.pasos_totales + 1,  # sin esto no se sabía el modelo
                         modelo=getattr(self.llm, "modelo", None), ventana=getattr(self.llm, "contexto", None))
         modo = self.cfg["razonamiento"]
@@ -513,6 +522,11 @@ class Agente:
         # Acabar con texto se saltaba la puerta de terminar: con otro modelo, una misión dijo «He completado todas las
         # fases» con un paso del plan sin hacer, sin verificar ni revisar. Con el plan a medias y archivos cambiados en
         # la tarea, pasa la misma puerta (un arreglo pequeño que acaba con texto y sin plan pendiente, no).
+        if not pregunta and not m.pedido_sin_crear and (falta := self._sin_crear()):
+            m.pedido_sin_crear = True
+            self.ctx.mensajes.append({"role": "user", "content": (
+                f"{falta}Créalo con escribir antes de acabar; si no se puede, di por qué.")})
+            return None
         if pendiente and not pregunta and self.h.paso_escritura >= self.inicio_tarea and \
                 (motivo := self._puede_terminar(m.rechazos_fin, self.pasos_totales, contenido)):
             m.rechazos_fin += 1
@@ -521,8 +535,11 @@ class Agente:
         if m.encargo and not m.actuo and caps.get("trained_for_tool_use") is False:
             contenido = (f"[AVISO: el modelo {self.llm.modelo} no está entrenado para usar herramientas y no ha hecho "
                          "nada en el proyecto. Elige uno con «tool use», como qwen3.6-35b-a3b.]\n" + contenido)
+        if not pregunta:
+            contenido = self._sin_crear() + contenido
         if m.actuo:  # m4222: sin pasar por terminar, el usuario tampoco sabía que el código aún borraba fuera
             contenido = self._peligro_borrados() + contenido
+        contenido += self._nota_sin_revisor()
         self._decir(contenido)
         self._log(f"AGENTE: {contenido}")
         return contenido
@@ -617,7 +634,8 @@ class Agente:
         if self.h.verificacion["errores"] > 0:  # salió por la válvula anti-bucle con errores
             resumen = ("[AVISO: la tarea termina SIN resolver todos los errores de verificación."
                        f"{self._rescatar()}]\n" + resumen)
-        resumen = self._peligro_borrados() + resumen
+        # La puerta deja pasar al cuarto rechazo: el cierre no puede callar que falta lo pedido
+        resumen = self._peligro_borrados() + self._sin_crear() + resumen + self._nota_sin_revisor()
         self.ctx.herramienta(c["id"], "Tarea terminada.")
         self._mostrar(paso, "terminar", {}, "Tarea terminada")
         self._medir(c, args, t_llamada, "Tarea terminada.")
@@ -625,6 +643,16 @@ class Agente:
         self._decir(resumen)
         self._log(f"FIN: {resumen}")
         return resumen
+
+    def _sin_crear(self) -> str:
+        """Aviso si la tarea se cierra sin un archivo que se mandó crear (en una parte lo mira el modo grande)."""
+        if self.requisitos_parte or not self.requeridos:
+            return ""
+        faltan = sorted(f for f in self.requeridos & archivos_por_crear(self.ctx.peticion(100_000)) if not self._existe(f))
+        return f"[AVISO: la tarea termina SIN crear {', '.join(faltan)}, que pediste.]\n" if faltan else ""
+
+    def _nota_sin_revisor(self) -> str:
+        return "\n(Sin revisión independiente: el revisor no respondió.)" if self.sin_revisor else ""
 
     def _avisos_de_conducta(self, nombre: str, args: dict, clave: str, m: _Marcha) -> str:
         """Avisos al modelo cuando repite lo mismo sin avanzar."""
@@ -667,13 +695,17 @@ class Agente:
     def _revisar(self, requisitos: str = "", enfoque: str = "") -> tuple[str, bool]:
         self.revisiones += 1
         self._salida("nota", "(revisión independiente del código en curso...)", "gris")
-        texto, ok = revisar(self.llm, self.h.raiz, requisitos or self.requisitos_parte or self.ctx.peticion(),
+        parte = self.requisitos_parte and self.requisitos_parte + "".join(  # ctx.peticion ya trae lo añadido
+            f"\n\nDESPUÉS EL USUARIO AÑADIÓ: {t[:700]}" for t in self.indicadas[-3:])
+        texto, ok = revisar(self.llm, self.h.raiz, requisitos or parte or self.ctx.peticion(),
                             self.h.verificacion["informe"], enfoque, self.h.evidencia_texto(),
                             self.h.veto_borrado(self.autonomo))
-        self.h.dir_agente.mkdir(exist_ok=True)
-        self._revision_real = {"aprobado": ok, "fecha": time.time(), "texto": texto[:5000],
-                               "sello": en_curso.sello(self.h.dir_agente)}
-        self._guardar_revision()
+        self.sin_revisor = texto == SIN_RESPUESTA
+        if not self.sin_revisor:  # una respuesta vacía no queda anotada como revisión aprobada
+            self.h.dir_agente.mkdir(exist_ok=True)
+            self._revision_real = {"aprobado": ok, "fecha": time.time(), "texto": texto[:5000],
+                                   "sello": en_curso.sello(self.h.dir_agente)}
+            self._guardar_revision()
         self._log(f"REVISIÓN ({'aprobada' if ok else 'cambios'}): {texto[:1500]}")
         return texto, ok
 

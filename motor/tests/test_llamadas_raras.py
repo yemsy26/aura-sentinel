@@ -245,8 +245,9 @@ class Bucle(unittest.TestCase):
 
     def test_la_rota_junto_a_una_buena_se_le_dice_al_modelo(self):
         for t in (self.BUENA + self.ROTA, self.ROTA + "\n" + self.BUENA):
-            self.guion = [texto(t), texto("Hecho.")]
-            self.assertEqual(self.a.tarea("crea a.txt y b.txt"), "Hecho.")
+            self.guion = [texto(t), texto("Hecho."), texto("Hecho.")]  # b.txt no llega a existir: se recuerda una vez
+            self.assertEqual(self.a.tarea("crea a.txt y b.txt"),
+                             "[AVISO: la tarea termina SIN crear b.txt, que pediste.]\nHecho.")
             self.assertTrue((self.dir / "a.txt").is_file())
             self.assertIn("NO se ejecutó", self.resultados()[-1])
             self.assertEqual(self.sin_resultado(), [])
@@ -294,8 +295,8 @@ class Bucle(unittest.TestCase):
         self.assertTrue((self.dir / "x.txt").is_file())
 
     def test_el_aviso_se_da_una_sola_vez(self):
-        self.guion = [texto(f"{EN_JSON}\nEspero.") for _ in range(3)]
-        self.a.tarea("crea x.txt")
+        self.guion = [texto(f"{EN_JSON}\nEspero.") for _ in range(4)]
+        self.a.tarea("crea x.txt")  # el bloque, el recordatorio de que falta x.txt y el cierre
         self.assertEqual(self.avisos_de_ejemplo(), 1)
         self.assertEqual(len(self.guion), 1)
 

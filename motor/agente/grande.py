@@ -21,7 +21,7 @@ from . import en_curso, git_seguro, mapa
 from .autoria import es_ejecutable
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, ESQUEMAS
-from .herramientas import NO_VERSIONAR, archivos_pedidos, despachar, mover_plan, recortar
+from .herramientas import NO_VERSIONAR, archivos_pedidos, archivos_por_crear, despachar, mover_plan, recortar
 from .llamadas import (
     SOLO_TOOL_CALL,
     acaba_en_llamada,
@@ -49,7 +49,7 @@ TRANSVERSAL = re.compile(
     r"el\s+repo(sitorio)?|la\s+web)\b|\ben\s+todo\s+el\s+(proyecto|c[oó]digo|sistema|repo)|"
     r"\b(a[ñn]ad|agreg|pon|traduc|incorpor|soporta)\w*\b.{0,40}\b(idiomas?|ingl[eé]s|franc[eé]s|alem[aá]n|portugu[eé]s|"
     r"italiano|catal[aá]n|chino|japon[eé]s)\b|internacionaliz|\bi18n\b|multi-?idioma", re.IGNORECASE)
-REANUDAR = re.compile(r"\s*(/grande\s+)?(contin|sigue|segu|retoma|reanuda|resume)", re.IGNORECASE)
+MENCION = re.compile(r"^\s*/grande\b|(?:\b(?:el|en)\s+)?\bmodo grande\b", re.IGNORECASE)
 LECTURA = ("mapa", "listar", "leer", "buscar")
 MAX_ARCHIVOS, PASOS_PLAN, PASOS_PARTE, INTENTOS = 15, 15, 50, 2
 DOCS = ("ARQUITECTURA.md", "CONVENCIONES.md", "ARCHITECTURE.md", "CONVENTIONS.md")
@@ -131,10 +131,18 @@ def _archivar(dir_agente: Path, avisar=None) -> None:
             _sin_guardar[dir_agente] = None
 
 
+def pide_seguir(texto: str) -> str | None:
+    """Lo que añade un «continúa», nombre o no el modo grande ("" si nada); None si es una orden nueva.
+
+    Se mira la palabra entera, como en una tarea normal: por prefijo, «Seguridad: …» o «Resumen de ventas» reanudaban."""
+    resto = MENCION.sub(" ", texto).strip(" \t\r\n:;,.-")
+    return en_curso.seguimiento(resto) if resto else None
+
+
 def modo(texto: str, repo_grande: bool, dir_agente: Path, archivar_partes=None, avisar=None) -> str:
     """'reanudar', 'nuevo' o '' (camino normal). Un mandato normal aparca el modo grande en curso."""
     estado = cargar(dir_agente)
-    if estado and REANUDAR.match(texto):
+    if estado and pide_seguir(texto) is not None:
         if estado.get("estado") in ("en_curso", "detenido") or (estado.get("estado") == "aparcado"
                                                                 and EXPLICITO.search(texto)):
             return "reanudar"
@@ -214,6 +222,11 @@ def _sucios(h) -> dict[str, str]:
         p = h.raiz / ruta
         out[ruta] = hashlib.sha1(p.read_bytes()).hexdigest() if p.is_file() else "borrado"
     return out
+
+
+def _huellas(h, archivos: list[str]) -> dict[str, str | None]:
+    return {a: hashlib.sha1((h.raiz / a).read_bytes()).hexdigest() if (h.raiz / a).is_file() else None
+            for a in archivos}
 
 
 def _commit(h, estado: dict, mensaje: str, antes: dict[str, str]) -> str:
@@ -434,17 +447,26 @@ def _una_parte(agente, estado: dict, k: int) -> tuple[bool, str]:
     if "sucios_antes" not in parte:
         parte["sucios_antes"] = _sucios(h) if estado.get("git") in ("repo", "init") else {}
         _guardar(agente, estado)
+    if "huellas_antes" not in parte:  # antes del primer intento: para avisar de la parte que no toca nada
+        parte["huellas_antes"] = _huellas(h, parte["archivos"])
+        _guardar(agente, estado)
     nuevos = {a for a in parte["archivos"] if not (h.raiz / a).exists()}
     agente.nuevo_contexto()
     agente.requisitos_parte = _requisitos_revision(estado, k)
     agente._salida("aviso", f"Modo grande — parte {k}/{n}: {parte['titulo']} ({len(parte['archivos'])} archivos, "
                             "contexto limpio)")
     t0, pasos0 = time.time(), agente.pasos_totales
+
+    def anotar():  # lo que el usuario escribe a mitad de una parte tiene que sobrevivir a cerrar Aura
+        estado["indicaciones"] = list(agente.indicadas)
+        _guardar(agente, estado)
+
+    agente.al_indicar = anotar
     try:
         respuesta = agente.tarea(prompt_parte(h, estado, k), max_pasos=min(PASOS_PARTE, agente.cfg["max_pasos"]),
                                  requeridos=nuevos, etiqueta=f"PARTE {k}/{n}: {parte['titulo']}")
     finally:
-        agente.requisitos_parte = ""
+        agente.requisitos_parte, agente.al_indicar = "", None
         parte["pasos"] += agente.pasos_totales - pasos0
         parte["segundos"] += round(time.time() - t0)
     if INCOMPLETA.match(respuesta):
@@ -459,8 +481,13 @@ def _una_parte(agente, estado: dict, k: int) -> tuple[bool, str]:
         return False, "la verificación tiene errores nuevos:\n" + h.verificacion["informe"][:1500]
     # El bloque [PELIGRO…] no es lo que hizo la parte y se comía el recorte: el informe final lo pone una vez (m4226).
     parte["resumen"] = " ".join(re.sub(rf"\A{AVISO_PELIGRO}", "", respuesta).split())[:280]
+    parte["sin_revision"] = agente.sin_revisor
     previo = estado.get("git")
     parte["commit"] = _commit(h, estado, f"Parte {k}/{n}: {parte['titulo']}", parte["sucios_antes"])
+    # Con git manda lo que cambió desde el primer intento; sin git, si este escribió algo. No es un fallo (hay partes
+    # que ya estaban hechas), pero el informe no puede darla por hecha sin decirlo.
+    sin_escribir = parte["commit"] == "sin cambios" if parte["commit"] else h.paso_escritura < h.inicio_tarea
+    parte["sin_cambios"] = sin_escribir and _huellas(h, parte["archivos"]) == parte["huellas_antes"]
     if estado.get("git") != previo:
         _avisar_sin_commits(agente, estado)
     return True, ""
@@ -469,6 +496,42 @@ def _una_parte(agente, estado: dict, k: int) -> tuple[bool, str]:
 def _rutas_en(informe: str, h) -> list[str]:
     rutas = re.findall(r"(?:^|[\s(])([\w./\\-]+\.\w{1,6})(?=[:\s)\[]|$)", informe, re.MULTILINE)
     return list(dict.fromkeys(_norma(r) for r in rutas if (h.raiz / _norma(r)).is_file()))[:MAX_ARCHIVOS]
+
+
+def _aprobar(agente, estado: dict) -> tuple[dict, str]:
+    """Con «Revisar plan», las partes no empiezan sin un sí. Devuelve (estado a ejecutar, "" o por qué se para)."""
+    h = agente.h
+    while estado.get("por_aprobar") and agente.revisar_plan and agente.responder:
+        plan = "\n".join(f"- [ ] {k}. {p['titulo']}: {', '.join(p['archivos']) or '(sin archivos)'}"
+                         for k, p in enumerate(estado["partes"], 1))
+        cambios = agente._preguntar_plan(plan)
+        if cambios is None:
+            break
+        fallo = ""
+        if cambios:  # van como indicación: llegan enteras a todas las partes y a la revisión
+            agente.indicadas.append(cambios)
+            t0, pasos0 = time.time(), agente.pasos_totales
+            nuevo = planificar(agente, f"{estado['tarea']}\n\nPLAN ANTERIOR:\n{plan}\n\nCAMBIOS QUE PIDE EL USUARIO "
+                                       f"(rehaz el plan con ellos): {cambios}")
+            if not isinstance(nuevo, str):
+                nuevo.update(tarea=estado["tarea"], por_aprobar=True, indicaciones=list(agente.indicadas),
+                             pasos_plan=estado.get("pasos_plan", 0) + agente.pasos_totales - pasos0,
+                             segundos_plan=estado.get("segundos_plan", 0) + round(time.time() - t0))
+                estado = nuevo
+                _guardar(agente, estado)
+                continue
+            fallo = f"{nuevo}\n"
+        estado["estado"], estado["indicaciones"] = "detenido", list(agente.indicadas)
+        _guardar(agente, estado)
+        _plan_global(h, estado)
+        texto = (f"Detenido: el plan no está aprobado y no he cambiado ningún archivo.\n{fallo}"
+                 "Escribe 'continúa' para volver a verlo.")
+        _seguir_conversacion(agente, estado, texto)
+        agente._salida("aviso", texto, "rojo")
+        return estado, texto
+    if estado.pop("por_aprobar", False):
+        _guardar(agente, estado)
+    return estado, ""
 
 
 def ejecutar(agente, texto: str, como: str) -> str:
@@ -487,6 +550,7 @@ def ejecutar(agente, texto: str, como: str) -> str:
             agente._salida("aviso", estado, "rojo")
             return estado
         estado["pasos_plan"], estado["segundos_plan"] = agente.pasos_totales - pasos0, round(time.time() - t0)
+        estado["por_aprobar"] = bool(agente.revisar_plan and agente.responder)
         _guardar(agente, estado)
         agente._salida("aviso", f"Plan por partes:\n{listado(estado)}")
     else:
@@ -496,8 +560,15 @@ def ejecutar(agente, texto: str, como: str) -> str:
                 if p["estado"] != "hecha":
                     p["intentos"] = 0
         estado["estado"] = "en_curso"
+        agente.indicadas = list(estado.get("indicaciones", []))  # lo que el usuario añadió antes de cerrar o detener
+        if anadido := pide_seguir(texto):
+            agente.indicadas.append(anadido)
+        estado["indicaciones"] = list(agente.indicadas)
         _guardar(agente, estado)
         agente._salida("aviso", f"Modo grande: reanudo.\n{listado(estado)}")
+    estado, parado = _aprobar(agente, estado)
+    if parado:
+        return parado
     try:
         return _partes(agente, estado)
     finally:
@@ -585,9 +656,17 @@ def _final(agente, estado: dict) -> str:
                f"{'sin errores nuevos' if errores == 0 else f'con {errores} errores nuevos'}.")]
     if errores:
         lineas.insert(0, "[AVISO: la tarea termina SIN resolver todos los errores de verificación.]")
+    if nada := [str(k) for k, p in enumerate(estado["partes"], 1) if p.get("sin_cambios")]:
+        lineas.append(f"OJO: la parte {', '.join(nada)} terminó sin modificar ningún archivo. Si ahí pediste un cambio, "
+                      "NO está hecho.")
     for k, p in enumerate(estado["partes"], 1):
-        lineas.append(f"- Parte {k}/{n} {p['titulo']}: {p['resumen'][:200]}"
-                      + (f" (commit {p['commit']})" if p["commit"] else ""))
+        marca = (" (SIN CAMBIOS)" if p.get("sin_cambios")
+                 else f" (commit {p['commit']})" if p["commit"] else "")
+        lineas.append(f"- Parte {k}/{n} {p['titulo']}: {p['resumen'][:200]}{marca}")
+    if sin := [str(k) for k, p in enumerate(estado["partes"], 1) if p.get("sin_revision")]:
+        lineas.append(f"Sin revisión independiente (el revisor no respondió) en la parte {', '.join(sin)}.")
+    if faltan := sorted(f for f in archivos_por_crear(estado["tarea"]) if not agente._existe(f)):
+        lineas.insert(0, f"[AVISO: la tarea termina SIN crear {', '.join(faltan)}, que pediste.]")
     if estado["git"] not in ("repo", "init"):
         lineas.append(f"Sin commits ({estado['git'].removeprefix('sin git: ')}).")
     estado["estado"] = "terminado"
