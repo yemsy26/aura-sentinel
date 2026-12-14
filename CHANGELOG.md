@@ -5,6 +5,17 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.63] — 2026-12-14 (proyectos grandes y cierre de tareas)
+
+- **Arreglado:** un resumen de la conversación ya no se vuelve a resumir; en tareas largas se perdía el avance.
+- **Arreglado:** un archivo pedido que no existe se recuerda al modelo y se avisa al cerrar.
+- **Arreglado (proyectos grandes):** una parte que no modifica nada sale como SIN CAMBIOS; con «Revisar plan» las partes no empiezan sin aprobación; lo que se escribe durante una parte se guarda para las siguientes; solo reanuda una orden de continuar.
+- **Arreglado:** un revisor que no responde se reintenta una vez y ya no queda como revisión aprobada.
+- **Arreglado:** Aura ya no crea un repositorio dentro de otro que git no puede leer.
+- **Dependencias:** dompurify 3.5.1.
+- **Probado:** con pruebas automáticas.
+- **No probado:** con un modelo real ni desde la aplicación instalada.
+
 ## [4.13.62] — 2026-12-13 (análisis de seguridad)
 
 - **Nuevo:** complemento de análisis de seguridad (nuclei, httpx, subfinder, katana, ffuf, sqlmap, nmap en modo detección), con el mismo patrón que el de Ghidra: se activa a pedido, descarga y verifica por SHA-256 cada herramienta y se expone como servidor MCP propio.

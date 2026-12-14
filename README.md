@@ -34,6 +34,7 @@ si el modelo elegido sirve en tu equipo y por qué.
 
 | Versión | Qué hay de nuevo |
 |---|---|
+| 4.13.63 | Arreglos para **proyectos grandes** y para que el cierre de una tarea diga lo que quedó sin hacer |
 | 4.13.62 | **Análisis de seguridad** como complemento opcional (nuclei, httpx, subfinder, katana, ffuf, sqlmap y nmap en modo detección) |
 | 4.13.61 | Casilla **Encender Basalt al abrir Aura** |
 | 4.13.60 | **Instalar Basalt** desde la pestaña Cerebro, con cada pieza, su tamaño y su origen a la vista |
