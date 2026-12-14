@@ -338,7 +338,7 @@ def modelo_vision(cfg: dict | None = None) -> tuple[str | None, str | None, str]
     return base, modelo, ""
 
 
-def evaluar(png: bytes, que: str, pregunta: str = "", cfg: dict | None = None) -> tuple[str | None, str]:
+def evaluar(png: bytes, que: str, pregunta: str = "", cfg: dict | None = None, mime: str = "image/png") -> tuple[str | None, str]:
     """(respuesta del modelo o None, de dónde sale el juicio). Nunca lanza: sin visión lo dice."""
     base, modelo, motivo = modelo_vision(cfg)
     if not base:
@@ -347,7 +347,7 @@ def evaluar(png: bytes, que: str, pregunta: str = "", cfg: dict | None = None) -
     cuerpo = {"model": modelo, "max_tokens": 700, "temperature": 0.2, "reasoning_effort": "none", "messages": [
         {"role": "user", "content": [
             {"type": "text", "text": PROMPT.format(que=que, extra=extra)},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}}]}]}
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + base64.b64encode(png).decode()}}]}]}
     try:
         r = llm.http_json(f"{base}/v1/chat/completions", cuerpo, timeout=300)
     except llm.ErrorLLM as e:
@@ -406,6 +406,23 @@ def ver_app(h, d: Path, png: Path, pregunta: str, espera: float) -> tuple[str, s
     return "\n".join(p for p in partes if p), ""
 
 
+IMAGENES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+MAX_IMAGEN = 8_000_000  # bytes: más no cabe en una petición al modelo
+
+
+def _ver_imagen(h, p: Path, pregunta: str) -> str:
+    if p.stat().st_size > MAX_IMAGEN:
+        return f"ERROR: {h.rel(p)} pesa {p.stat().st_size // 1_000_000} MB: demasiado grande para mostrársela al modelo (máximo 8 MB)."
+    juicio, fuente = evaluar(p.read_bytes(), f"la imagen {h.rel(p)}", pregunta, getattr(h, "cfg_llm", None), IMAGENES[p.suffix.lower()])
+    mal = bool(juicio and re.search(r"VISUAL:\s*PROBLEMAS", juicio, re.IGNORECASE))
+    partes = [f"VISUAL: {'PROBLEMAS' if mal else 'OK'} en {h.rel(p)} ({fuente})"]
+    if juicio:
+        partes.append(re.sub(r"^\s*VISUAL:\s*\w+\s*|\s*VISUAL:\s*\w+\s*$", "", juicio).strip() or juicio)
+    else:
+        partes.append("No puedo juzgarla sin un modelo con visión cargado (o su mmproj): " + fuente)
+    return "\n".join(partes)
+
+
 def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
     espera = max(0.5, min(float(segundos or 2), 20))
     objetivo = (ruta or "").strip().strip('"')
@@ -430,9 +447,11 @@ def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
         p = h.ruta(objetivo)
         if not p.is_file():
             return f"No existe el archivo: {objetivo}. Usa listar para ver los nombres reales."
+        if p.suffix.lower() in IMAGENES:  # una imagen que ya existe (captura, diseño, icono): se mira tal cual, sin abrir nada
+            return _ver_imagen(h, p, pregunta)
         tipo = {".py": "pygame", ".html": "web", ".htm": "web"}.get(p.suffix.lower())
         if not tipo:
-            return "ver_pantalla acepta un .html, el .py de un juego pygame o una URL http://localhost:PUERTO."
+            return "ver_pantalla acepta un .html, el .py de un juego pygame, una imagen (.png, .jpg) o una URL http://localhost:PUERTO."
         que, nombre = h.rel(p), p.stem
     carpeta = h.dir_agente / "capturas"
     carpeta.mkdir(parents=True, exist_ok=True)

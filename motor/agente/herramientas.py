@@ -14,18 +14,37 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import android, conocimiento, docker_app, ecosistemas, git_seguro, inversa, lecciones, matematicas, mcp_cliente, pantalla, procesos
+from . import (
+    android,
+    conocimiento,
+    docker_app,
+    ecosistemas,
+    git_seguro,
+    inversa,
+    lecciones,
+    matematicas,
+    mcp_cliente,
+    pantalla,
+    procesos,
+)
 from . import mapa as mapa_repo
 from .autoria import Autoria, es_ejecutable
 from .borrados import aviso, peligrosos
-from .propio import Previos, negado, pisa
 from .contexto import MARCA_RECORTE
 from .en_curso import sello
 from .estado_motor import MENSAJE as BLOQUEO_ESTADO
 from .estado_motor import bloqueo as bloqueo_estado
 from .estado_motor import bloqueo_argumentos, es_estado
-from .fusion import (AVISO_LADO, RECHAZO_LADO, cierra_fusion, descarta_un_lado, marcas_sin_quitar, nota_de_conflictos,
-                     perdidas, rechazo)
+from .fusion import (
+    AVISO_LADO,
+    RECHAZO_LADO,
+    cierra_fusion,
+    descarta_un_lado,
+    marcas_sin_quitar,
+    nota_de_conflictos,
+    perdidas,
+    rechazo,
+)
 from .idiomas import resumen_idiomas
 from .mapa import PATRONES_MAPA
 from .permisos import (
@@ -49,6 +68,7 @@ from .permisos import (
     pids_a_cerrar,
     transaccion,
 )
+from .propio import Previos, negado, pisa
 from .proyecto import IGNORAR, VIEJOS, archivos, carpeta_vacia, correr, es_codigo, ignorado, normalizar, relativa
 from .verificacion import (
     LANZADOR,
@@ -106,6 +126,26 @@ ORDENES_TRAS_MENSAJE = (INTERNAS_CMD - {"ver"}) | {"python", "python3", "py", "p
 def texto_bat(texto: str) -> str:
     """Texto puro tras echo o title: se escapa todo & | < > que cmd leería como operador (entre comillas o tras ^ no lo es)."""
     return re.sub(r'(\^.|"[^"]*"?)|[&|<>]', lambda m: m[1] or "^" + m[0], texto)
+
+
+def agrupar_bloques(ordenes: list[str]) -> list[str]:
+    """Une en un solo paso las líneas de un bloque entre paréntesis («if exist x (» ... «) else (» ... «)», «for ... do (»):
+    partido en pasos, el .bat salía con error de sintaxis o ejecutaba el interior sin su condición. Las órdenes sueltas no cambian."""
+    sueltas = [l.rstrip() for o in ordenes for l in str(o).splitlines() if l.strip()]
+    salida, bloque, nivel = [], [], 0
+    for l in sueltas:
+        t = l.strip()
+        if t.startswith(")"):
+            nivel -= 1
+        if t.endswith("(") and not re.match(r"(?i)(echo|rem)\b", t):
+            nivel += 1
+        bloque.append(l)
+        if nivel <= 0:
+            salida.append("\n".join(bloque))
+            bloque, nivel = [], 0
+    if bloque:  # paréntesis sin cerrar: tal cual, que lo vea quien lo lea
+        salida.append("\n".join(bloque))
+    return salida
 
 
 def sin_repetir_plantilla(ordenes: list[str]) -> list[str]:
@@ -1099,8 +1139,11 @@ class Herramientas:
         abierto = self._registrar_abiertos(comando, quedan)
         if codigo is None:
             self._anotar(comando, f"TIMEOUT {limite}s", decodificar(salida))
-            return (f"TIMEOUT tras {limite}s (proceso detenido). Si es un servidor o programa que no termina, usa "
-                    f"fondo=true. Salida parcial:\n{recortar(decodificar(salida), self.max_chars)}{de_docker}")
+            consejo = ("Es una orden larga (instala o compila), no un servidor: repetirla igual la corta en el mismo punto. "
+                       "Lánzala con fondo=true, sigue su avance con procesos(accion='ver') y mientras tanto haz otra cosa. "
+                       if INSTALACIONES.search(comando) else
+                       "Si es un servidor o programa que no termina, usa fondo=true. ")
+            return (f"TIMEOUT tras {limite}s (proceso detenido). {consejo}Salida parcial:\n{recortar(decodificar(salida), self.max_chars)}{de_docker}")
         self._anotar(comando, f"exit={codigo}", decodificar(salida))
         if codigo == 0:
             self.paso_prueba = self.paso
@@ -1331,7 +1374,7 @@ class Herramientas:
         nombre = nombre if nombre.lower().endswith((".bat", ".cmd")) else nombre + ".bat"
         if isinstance(comandos, str):
             comandos = [c for c in comandos.splitlines() if c.strip()]
-        originales = [str(c) for c in comandos]
+        originales = agrupar_bloques(comandos)
         # Los mensajes van escapados desde aquí, para que las comprobaciones y la búsqueda de programas vean lo que cmd
         # ejecutará: «echo Compilar & ejecutar» se rechazaba como si lanzara la herramienta «ejecutar».
         comandos = [mensaje_bat(c.strip(), self.raiz) if re.match(r"\s*(echo|title)\b", c, re.IGNORECASE) else c for c in originales]
@@ -1379,8 +1422,10 @@ class Herramientas:
                 lineas.append(c)
                 continue
             i += 1
-            lineas += [f"echo [{i}/{total}] {c.replace('%', '%%').replace('&', '^&').replace('>', '^>').replace('<', '^<').replace('|', '^|')}",
-                       con_call(self._con_py(c), self.raiz),  # npm, npx, otro .bat...: sin call el .bat terminaría ahí
+            primera, *resto = c.split("\n")  # un bloque entre paréntesis: se anuncia una vez y va entero, sin cortar
+            lineas += [f"echo [{i}/{total}] {primera.replace('%', '%%').replace('&', '^&').replace('>', '^>').replace('<', '^<').replace('|', '^|')}",
+                       con_call(self._con_py(primera), self.raiz),  # npm, npx, otro .bat...: sin call el .bat terminaría ahí
+                       *[self._con_py(r) for r in resto],
                        'if errorlevel 1 (set "RC=%errorlevel%" & goto :error)']
         lineas += ["echo.", "echo [OK] Terminado correctamente.", "goto :fin", ":error", "echo.",
                    "echo [ERROR] Falló el paso anterior (código %RC%).", ":fin",

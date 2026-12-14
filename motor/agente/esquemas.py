@@ -65,7 +65,7 @@ ESQUEMAS = [
                     "tests y ejecución real (Python y pygame sin ventana, web en navegador, Java, Rust, Go, .NET, "
                     "Node/TypeScript, Dockerfile y Compose). Úsalo tras construir y tras cada corrección.",
        {"ruta": S, "segundos": I}, []),
-    _f("ver_pantalla", "Captura la interfaz (un .html, una URL http://localhost:PUERTO o el .py de un juego pygame) y "
+    _f("ver_pantalla", "Captura la interfaz (un .html, una URL http://localhost:PUERTO, el .py de un juego pygame o una imagen .png/.jpg) y "
                        "comprueba si se ve bien: texto cortado o sobre fondo cargado, elementos fuera de pantalla, "
                        "pantalla en negro. En una app Tauri, sin ruta abre la app de verdad y enseña su ventana. "
                        "Si el modelo cargado ve imágenes, la revisa él. 'pregunta' = qué mirar además.",

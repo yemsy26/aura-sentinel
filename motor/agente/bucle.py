@@ -27,7 +27,7 @@ from .llamadas import (
 from .prompts import REGLAS_USUARIO, entorno, sistema
 from .proyecto import es_codigo, ignorado
 from .revision import SIN_RESPUESTA, aprobada, mtime_fuentes, revisar
-from .verificacion import borrados_fuera, claves_inventadas
+from .verificacion import borrados_fuera, claves_inventadas, rutas_inventadas
 
 ICONOS = {"plan": "PLAN", "paso_hecho": "HECHO", "listar": "ls", "leer": "leer", "buscar": "grep", "escribir": "+",
           "editar": "~", "ejecutar": ">", "procesos": "ps", "crear_bat": "bat", "web_buscar": "web", "web_leer": "web",
@@ -92,6 +92,7 @@ class _Marcha:
     ilegibles: int = 0  # llamadas seguidas que no se pudieron leer
     pedido_sin_crear: bool = False  # ya se le recordó que falta un archivo pedido
     perdidas: int = 0  # respuestas seguidas con una llamada rota junto a una buena
+    escritos: list[str] = field(default_factory=list)  # archivos que esta tarea escribió, para decir qué quedó hecho si se corta
 
 
 INDICACION = ("EL USUARIO TE ESCRIBE MIENTRAS TRABAJAS (es parte del encargo y manda sobre lo anterior; "
@@ -128,6 +129,7 @@ class Agente:
         self.pasos_totales = 0
         self.requeridos: set[str] = set()
         self.inicio_tarea = 0
+        self._rutas_avisadas: set[str] = set()
         self.revisiones = 0
         self.sin_revisor = False  # el revisor no contestó en esta tarea: el cierre lo dice
         self._nativas = False  # el modelo ya ha hecho alguna llamada nativa
@@ -326,7 +328,7 @@ class Agente:
                 if "context" in str(e).lower() and len(self.ctx.mensajes) > 3:
                     self._compactar(forzar=True)
                     continue
-                msg = (self._peligro_borrados() if m.actuo else "") + f"Error del modelo: {e}"
+                msg = (self._peligro_borrados() if m.actuo else "") + f"Error del modelo: {e}" + self._que_quedo(m, paso)
                 self._salida("aviso", msg, "rojo")
                 return msg
 
@@ -603,12 +605,13 @@ class Agente:
             self.esperar_mapa()
             resultado = despachar(self.h, c["name"], args)
             resultado += aviso_herramienta(resultado)
+            self._anotar_escrito(c["name"], args, resultado, m)
             resultado += self._avisos_de_conducta(c["name"], args, clave, m)
             if m.repeticiones[clave] >= 5:
                 self.ctx.herramienta(c["id"], resultado)
                 rescate = self._rescatar()
                 msg = (self._peligro_borrados() + f"Detenido: el modelo repitió '{c['name']}' 5 veces sin avanzar."
-                       + rescate)
+                       + self._que_quedo(m, paso) + rescate)
                 self._salida("aviso", msg, "rojo")
                 return msg, False
             resultado += self._avisos_de_ejecucion(c["name"], args, resultado, m)
@@ -654,6 +657,27 @@ class Agente:
         self._decir(resumen)
         self._log(f"FIN: {resumen}")
         return resumen
+
+    def _anotar_escrito(self, nombre: str, args: dict, resultado: str, m: _Marcha) -> None:
+        ruta = str(args.get("ruta") or args.get("nombre") or "")
+        if nombre in ("escribir", "editar", "crear_bat") and ruta and not re.match(ES_ERROR, resultado) and ruta not in m.escritos:
+            m.escritos.append(ruta)
+
+    def _que_quedo(self, m: _Marcha, paso: int) -> str:
+        """Si la tarea se corta a medias (el modelo cae, se repite), lo que ya está hecho: sin esto el usuario solo lee el error
+        y no sabe si hay algo que aprovechar ni cómo seguir."""
+        if not m.actuo:
+            return ""
+        plan = [l for l in self.h.plan_texto().splitlines() if l.startswith("- [")]
+        hechos = sum(1 for l in plan if l.startswith("- [x]"))
+        partes = [f"{paso - 1} pasos"]
+        if m.escritos:
+            partes.append("archivos escritos: " + ", ".join(m.escritos[:8]) + (f" y {len(m.escritos) - 8} más" if len(m.escritos) > 8 else ""))
+        else:
+            partes.append("sin archivos escritos")
+        if plan:
+            partes.append(f"plan {hechos}/{len(plan)}")
+        return f"\nAntes de parar quedó hecho: {'; '.join(partes)}. Escribe «continúa» para seguir desde ahí."
 
     def _sin_crear(self) -> str:
         """Aviso si la tarea se cierra sin un archivo que se mandó crear (en una parte lo mira el modo grande)."""
@@ -790,6 +814,12 @@ class Agente:
             # registro.log corta cada llamada a 300 caracteres: sin el resumen entero no se podía saber si fue justo.
             self._log("RESUMEN RECHAZADO (contraseña):\n" + resumen)
             return "RECHAZADO: " + malas
+        if not escribio and self._es_revision() and (rutas := [r for r in rutas_inventadas(self.h.raiz, resumen)
+                                                              if r not in self._rutas_avisadas]):
+            self._rutas_avisadas.update(rutas)  # una sola vez: si de verdad las propones como nuevas, la segunda pasa
+            return ("RECHAZADO: tu informe cita rutas que NO existen en el proyecto: " + ", ".join(rutas[:8]) +
+                    ". Comprueba con listar o buscar dónde está realmente cada cosa y corrige el informe; si era una "
+                    "propuesta de algo nuevo, di claramente que es propuesta. Vuelve a llamar a terminar.")
         return self._respuesta_corta(resumen, escribio)
 
     def _respuesta_corta(self, resumen: str, escribio: bool) -> str:

@@ -2686,6 +2686,29 @@ def usuarios_del_proyecto(raiz: Path, claves: list[str]) -> list[str]:
     return usuarios if "admin" in usuarios else [*usuarios[:11], "admin"]
 
 
+RUTA_DICHA = re.compile(r"(?<![\w./:@~-])((?:\.{1,2}/)?(?:[\w.-]+/)+[\w.-]+\.(?:py|js|mjs|ts|tsx|jsx|rs|go|java|kt|c|h|cpp|cs|rb|php|html|css|json|toml|yaml|yml|sol|bat|ps1|sh|md|sql))(?::\d+)?(?![\w/])")
+
+
+def rutas_inventadas(raiz: Path, texto: str) -> list[str]:
+    """Rutas con carpeta (a/b/c.ext) que el texto cita y no existen en el proyecto: una revisión las inventó (m4298: engine/,
+    backend/, cmd/…). Solo cuenta si ni la ruta ni su final existen bajo la raíz (el usuario puede haber abierto una subcarpeta)."""
+    dichas = {m.group(1).removeprefix("./") for m in RUTA_DICHA.finditer(texto)}
+    dichas = {d for d in dichas if not d.startswith("..") and not d.split("/")[0].endswith((".com", ".org", ".io", ".net", ".dev"))}
+    if not dichas:
+        return []
+    existentes = {d for d in dichas if (raiz / d).exists()}
+    pendientes = dichas - existentes
+    if not pendientes:
+        return []
+    todas = []
+    for base, dirs, files in os.walk(raiz):
+        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", ".venv", "venv", "__pycache__", "target", "dist", "build"}]
+        todas += [(Path(base) / f).relative_to(raiz).as_posix() for f in files]
+        if len(todas) > 200_000:
+            return []  # repositorio gigante: no se afirma nada
+    return sorted(d for d in pendientes if not any(t == d or t.endswith("/" + d) for t in todas))
+
+
 def claves_inventadas(raiz: Path, resumen: str) -> str:
     """Contraseñas que el resumen da al usuario y no aparecen en el proyecto; '' si están o si no se sabe cuáles son."""
     dichas = {next(g for g in m.groups() if g) for m in CLAVE_RESUMEN.finditer(resumen)}

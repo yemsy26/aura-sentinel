@@ -171,9 +171,13 @@ class IncompletaConPeligro(base.Temporal):
         self._proyecto()
         a = self.agente()
         base.LLMGrabador.respuestas = repetidas()
-        self.assertEqual(a.tarea("revisa las ventas"), "Detenido: el modelo repitió 'leer' 5 veces sin avanzar.")
+        r = a.tarea("revisa las ventas")  # sin borrado no hay bloque [PELIGRO]; solo el «qué quedó» de m4298+
+        self.assertTrue(r.startswith("Detenido: el modelo repitió 'leer' 5 veces sin avanzar."), r)
+        self.assertNotIn("[PELIGRO", r)
         with mock.patch.object(a.llm, "chat", side_effect=[sin_fin()[0], cliente.ErrorLLM("sin respuesta")]):
-            self.assertEqual(a.tarea("revisa los clientes"), "Error del modelo: sin respuesta")
+            r = a.tarea("revisa los clientes")
+            self.assertTrue(r.startswith("Error del modelo: sin respuesta"), r)
+            self.assertNotIn("[PELIGRO", r)
 
     def test_el_aviso_se_mira_despues_del_rescate(self):
         """El rescate puede devolver otra versión del código: el aviso habla de la que queda."""
