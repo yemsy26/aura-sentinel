@@ -46,6 +46,17 @@ RETOMA = ("\n\nTAREA EN CURSO (la pidió el usuario antes y esta conversación e
           "PLAN Y ESTADO:\n{plan}\n\nMira primero lo que ya hay en la carpeta y sigue desde ahí; no rehagas lo hecho.")
 # Importar una herramienta desde un script: sin este aviso, el modelo acaba programando su propio resolvedor.
 MODULO_ES_HERRAMIENTA = re.compile(r"No module named '(resolver_sat|calcular)'")
+PUNTO_NUMERADO = re.compile(r"(?:^|[\s(,;:.])(\d{1,2})\)")  # «1) qué hace, 2) cómo se arranca…»
+MIN_CAR_POR_PUNTO = 120  # menos que esto por punto pedido no es una respuesta
+
+
+def puntos_pedidos(orden: str) -> int:
+    """Cuántos puntos numerados seguidos (1), 2), 3)…) enumera la orden del usuario."""
+    n = 0
+    for m in PUNTO_NUMERADO.finditer(orden):
+        if int(m[1]) == n + 1:
+            n += 1
+    return n
 
 
 def aviso_herramienta(resultado: str) -> str:
@@ -666,9 +677,18 @@ class Agente:
         if nombre in CAMBIAN_ARCHIVOS and m.repeticiones[clave] == 1:
             m.cambios += 1
         if m.repeticiones[clave] >= 3:
-            aviso += (f"\n[AVISO: es la {m.repeticiones[clave]}ª vez que haces exactamente esta llamada. "
-                      "Cambia de estrategia: lee el error, investiga con web_buscar o pregunta al usuario.]")
+            if self._es_revision():  # m4299: una inspección repetía la misma búsqueda tras compactar y se paraba sin respuesta
+                aviso += (f"\n[AVISO: es la {m.repeticiones[clave]}ª vez que haces exactamente esta llamada y el resultado "
+                          "no cambia. Ya tienes esos datos: con lo que has leído, llama a terminar con la respuesta "
+                          "completa (cada punto por su número, con archivo y línea).]")
+            else:
+                aviso += (f"\n[AVISO: es la {m.repeticiones[clave]}ª vez que haces exactamente esta llamada. "
+                          "Cambia de estrategia: lee el error, investiga con web_buscar o pregunta al usuario.]")
         return aviso
+
+    def _es_revision(self) -> bool:
+        """La orden enumera puntos y no se ha escrito ningún archivo: la tarea es contestar, no construir."""
+        return self.h.paso_escritura < self.inicio_tarea and puntos_pedidos(self.ctx.peticion(100_000)) >= 2
 
     def _avisos_de_ejecucion(self, nombre: str, args: dict, resultado: str, m: _Marcha) -> str:
         """Avisos al modelo cuando un comando falla seguido o el plan olvida lo que pidió el usuario."""
@@ -770,7 +790,17 @@ class Agente:
             # registro.log corta cada llamada a 300 caracteres: sin el resumen entero no se podía saber si fue justo.
             self._log("RESUMEN RECHAZADO (contraseña):\n" + resumen)
             return "RECHAZADO: " + malas
-        return ""
+        return self._respuesta_corta(resumen, escribio)
+
+    def _respuesta_corta(self, resumen: str, escribio: bool) -> str:
+        """Una revisión o una explicación (la orden enumera puntos y no se tocó ningún archivo) se entrega en el resumen de
+        terminar: m4298 cerró una inspección de 4 puntos con una línea y el usuario se quedó sin respuesta."""
+        puntos = puntos_pedidos(self.ctx.peticion(100_000))
+        if escribio or puntos < 2 or len(resumen.strip()) >= MIN_CAR_POR_PUNTO * puntos:
+            return ""
+        return (f"RECHAZADO: el usuario pidió {puntos} puntos numerados y tu resumen es demasiado corto para contestarlos. "
+                "En esta tarea el resumen de terminar ES la respuesta: contesta cada punto por su número, con los datos "
+                "concretos que encontraste (archivo y línea, cifras, comandos). Vuelve a llamar a terminar con la respuesta completa.")
 
     def _repo_grande(self) -> bool:
         """En repos grandes se ofrece mapa (y su caché se pone al día en segundo plano). Una vez ofrecido no se quita:
