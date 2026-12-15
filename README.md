@@ -35,6 +35,7 @@ si el modelo elegido sirve en tu equipo y por qué.
 
 | Versión | Qué hay de nuevo |
 |---|---|
+| 4.13.64 | **Basalt es el cerebro por defecto** (LM Studio y Bionic quedan como alternativa), con primer arranque guiado y mejoras del verificador |
 | 4.13.63 | Arreglos para **proyectos grandes** y para que el cierre de una tarea diga lo que quedó sin hacer |
 | 4.13.62 | **Análisis de seguridad** como complemento opcional (nuclei, httpx, subfinder, katana, ffuf, sqlmap y nmap en modo detección) |
 | 4.13.61 | Casilla **Encender Basalt al abrir Aura** |
