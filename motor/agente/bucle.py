@@ -27,7 +27,7 @@ from .llamadas import (
 from .prompts import REGLAS_USUARIO, entorno, sistema
 from .proyecto import es_codigo, ignorado
 from .revision import SIN_RESPUESTA, aprobada, mtime_fuentes, revisar
-from .verificacion import borrados_fuera, claves_inventadas, rutas_inventadas
+from .verificacion import borrados_fuera, claves_inventadas, interfaz_dicha_sin_ver, rutas_inventadas
 
 ICONOS = {"plan": "PLAN", "paso_hecho": "HECHO", "listar": "ls", "leer": "leer", "buscar": "grep", "escribir": "+",
           "editar": "~", "ejecutar": ">", "procesos": "ps", "crear_bat": "bat", "web_buscar": "web", "web_leer": "web",
@@ -130,6 +130,7 @@ class Agente:
         self.requeridos: set[str] = set()
         self.inicio_tarea = 0
         self._rutas_avisadas: set[str] = set()
+        self._interfaz_avisada = False
         self.revisiones = 0
         self.sin_revisor = False  # el revisor no contestó en esta tarea: el cierre lo dice
         self._nativas = False  # el modelo ya ha hecho alguna llamada nativa
@@ -814,6 +815,10 @@ class Agente:
             # registro.log corta cada llamada a 300 caracteres: sin el resumen entero no se podía saber si fue justo.
             self._log("RESUMEN RECHAZADO (contraseña):\n" + resumen)
             return "RECHAZADO: " + malas
+        if (escribio and not self._interfaz_avisada
+                and (falta := interfaz_dicha_sin_ver(self.h.raiz, resumen, getattr(self.h, "vistas", [])))):
+            self._interfaz_avisada = True  # una sola vez: si de verdad no se puede ver, la segunda pasa
+            return "RECHAZADO: " + falta + " Vuelve a llamar a terminar."
         if not escribio and self._es_revision() and (rutas := [r for r in rutas_inventadas(self.h.raiz, resumen)
                                                               if r not in self._rutas_avisadas]):
             self._rutas_avisadas.update(rutas)  # una sola vez: si de verdad las propones como nuevas, la segunda pasa

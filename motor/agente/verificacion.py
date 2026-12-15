@@ -334,12 +334,41 @@ def _cifras_validadas(arboles: list[ast.Module]) -> set[str]:
     return {c for c in CIFRAS if any(re.search(f"{c}|{CORTOS.get(c, c)}", t) for t in textos)}
 
 
+FORMULARIO = re.compile(r"request\.(form|args|values)\b")  # el cuerpo JSON ya trae números tipados: no se marca (test_numeros_sin_atrapar)
+PEDIDO = re.compile(r"request\.(form|args|values|json|data|files|get_json|get_data)\b")
+
+
+def _del_pedido(f: ast.AST) -> dict[str, str]:
+    """{variable: expresión} de lo que sale de `request`, también tras json.loads(...), `data["items"]` o `for item in items`."""
+    sucio: dict[str, str] = {}
+    for _ in range(4):
+        antes = len(sucio)
+        for n in ast.walk(f):
+            if isinstance(n, ast.Assign):
+                destino, valor = n.targets, n.value
+            elif isinstance(n, (ast.For, ast.AsyncFor)):
+                destino, valor = [n.target], n.iter
+            else:
+                continue
+            texto = ast.unparse(valor)
+            origen = texto if PEDIDO.search(texto) else next((f"{x.id} {sucio[x.id]}" for x in ast.walk(valor)
+                                                              if isinstance(x, ast.Name) and x.id in sucio), "")
+            if not origen:
+                continue
+            for t in destino:
+                for x in ast.walk(t):
+                    if isinstance(x, ast.Name):
+                        sucio.setdefault(x.id, origen)
+        if len(sucio) == antes:
+            break
+    return sucio
+
+
 def _cifras_del_pedido(f: ast.AST) -> dict[str, int]:
     """{dato: línea} de los campos de `request` con nombre de precio o cantidad, en una función que convierte a número."""
     if not any(isinstance(n, ast.Call) and re.search(r"int\b|float|Decimal", _nombre_llamado(n)) for n in ast.walk(f)):
         return {}
-    del_pedido = {t.id for n in ast.walk(f) if isinstance(n, ast.Assign) and ast.unparse(n.value).startswith("request.")
-                  for t in n.targets if isinstance(t, ast.Name)}
+    del_pedido = set(_del_pedido(f))
     ajustes = {id(x) for n in ast.walk(f) if isinstance(n, ast.Assign)
                and all(re.search(r"cambio|ajuste|delta|diferencia", ast.unparse(t)) for t in n.targets) for x in ast.walk(n.value)}
     leidas = {}
@@ -392,15 +421,18 @@ def _es_cifra(texto: str) -> bool:
     return any(re.search(f"{c}|{CORTOS.get(c, c)}", texto) for c in CIFRAS)
 
 
-def _de_la_terminal(f: ast.AST) -> list[tuple[int, str]]:
-    """[(línea, conversión)] de float()/Decimal() sobre un precio o cantidad escrito en la terminal."""
+def _de_la_terminal(f: ast.AST, web: bool = False) -> list[tuple[int, str]]:
+    """[(línea, conversión)] de float()/Decimal() sobre un precio o cantidad escrito en la terminal (o en el formulario, con web)."""
+    fuente = PEDIDO if web else re.compile(r"\bsys\.argv\b|\binput\(")
     del_usuario = {}  # variable -> texto de sys.argv o input() del que sale
     for n in (n for n in ast.walk(f) if isinstance(n, ast.Assign)):
         for t in n.targets:
             pares = zip(t.elts, n.value.elts) if isinstance(t, ast.Tuple) and isinstance(n.value, ast.Tuple) else [(t, n.value)]
             for nombre, valor in pares:
-                if isinstance(nombre, ast.Name) and re.search(r"\bsys\.argv\b|\binput\(", ast.unparse(valor)):
+                if isinstance(nombre, ast.Name) and fuente.search(ast.unparse(valor)):
                     del_usuario[nombre.id] = ast.unparse(valor)
+    if web:
+        del_usuario.update(_del_pedido(f))
     destino = {id(x): n.targets[0].id for n in ast.walk(f) if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                for x in ast.walk(n.value)}
     halladas = []
@@ -410,21 +442,20 @@ def _de_la_terminal(f: ast.AST) -> list[tuple[int, str]]:
         origen = ast.unparse(n.args[0])
         for nombre in (x.id for x in ast.walk(n.args[0]) if isinstance(x, ast.Name)):
             if nombre in del_usuario:
-                origen = f"{nombre} {del_usuario[nombre]}"
-        if re.search(r"\bsys\.argv\b|\binput\(", origen) and _es_cifra(f"{destino.get(id(n), '')} {origen}".lower()):
+                origen += f" {nombre} {del_usuario[nombre]}"
+        if fuente.search(origen) and _es_cifra(f"{destino.get(id(n), '')} {origen}".lower()):
             halladas.append((n.lineno, ast.unparse(n)))
     return halladas
 
 
 def no_finitos_en_terminal(raiz: Path, rutas: list[Path], inf: Informe) -> None:
-    """«nan» o «inf» escritos como monto: float() los acepta y `monto <= 0` no los para (m4248, gastos). Solo terminal."""
+    """«nan» o «inf» escritos como monto: float() los acepta y `monto <= 0` no los para (m4248, gastos; ferretería, precio inf)."""
     textos = {}
     for p in rutas:
         if p.name.startswith("test") or p.name.endswith("_test.py") or "tests" in p.relative_to(raiz).parts:
             continue
         textos[p] = p.read_text(encoding="utf-8", errors="replace")
-    if any(re.search(r"(?m)^\s*(from|import)\s+(flask|django|fastapi)\b", t) for t in textos.values()):
-        return
+    web = any(re.search(r"(?m)^\s*(from|import)\s+(flask|django|fastapi)\b", t) for t in textos.values())
     # un proyecto que ya filtra con isfinite/isinf o con un rango de dos lados no se marca
     if any(re.search(r"\b(isfinite|isinf|is_finite|is_infinite)\b|<=?\s*(monto|precio|cantidad|valor|amount|price)\w*\s*<", t)
            for t in textos.values()):
@@ -437,12 +468,33 @@ def no_finitos_en_terminal(raiz: Path, rutas: list[Path], inf: Informe) -> None:
         ambitos = [n for n in ast.walk(arbol) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
         ambitos.append(ast.Module(body=[s for s in arbol.body if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))],
                                   type_ignores=[]))
-        halladas = sorted({h for f in ambitos for h in _de_la_terminal(f)})
+        halladas = sorted({h for f in ambitos for h in _de_la_terminal(f, web)})
         if halladas:
             lineas = ", ".join(str(n) for n, _ in halladas[:6])
             inf.errores.append(f"{relativa(p, raiz)}:{halladas[0][0]}: `{halladas[0][1][:60]}` acepta «nan» e «inf» como número, y "
-                               f"`<= 0` no los rechaza: se guardan y estropean los totales (líneas {lineas}). Después de convertir, "
-                               "rechaza con `if not math.isfinite(valor):` y un mensaje de error.")
+                               f"`<= 0` no los rechaza: se guardan y estropean los totales o dan error 500 (líneas {lineas}). Después de "
+                               "convertir, rechaza con `if not math.isfinite(valor):` y un mensaje de error.")
+
+
+GUARDA_UTC = re.compile(r"\bdatetime\.utcnow\b|\butcnow\(|\bnow\(\s*(?:tz\s*=\s*)?(?:datetime\.|dt\.)?(?:timezone|tz)\.utc\s*\)|\bCURRENT_TIMESTAMP\b|\bnow\(\s*UTC\s*\)")
+CONVIERTE_HORA = re.compile(r"astimezone|localtime|ZoneInfo|zoneinfo|pytz|tzlocal|dateutil|toLocale|Intl\.DateTimeFormat|babel|arrow|pendulum")
+
+
+def hora_utc_sin_convertir(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """Fecha guardada en UTC y mostrada con strftime en la plantilla sin convertirla: el usuario ve la hora de Greenwich (ferretería)."""
+    py = {p: p.read_text(encoding="utf-8", errors="replace") for p in rutas
+          if not (p.name.startswith("test") or p.name.endswith("_test.py") or "tests" in p.relative_to(raiz).parts)}
+    guarda = next((p for p, x in py.items() if GUARDA_UTC.search(x)), None)
+    if guarda is None:
+        return
+    plantillas = {h: h.read_text(encoding="utf-8", errors="replace") for h in archivos(raiz, ".html", ".htm", ".jinja", ".j2")}
+    muestra = next((h for h, x in plantillas.items() if "strftime(" in x), None)
+    if muestra is None or any(CONVIERTE_HORA.search(x) for x in [*py.values(), *plantillas.values()]):
+        return
+    inf.errores.append(f"{relativa(muestra, raiz)}: muestra con strftime una fecha que {relativa(guarda, raiz)} guarda en UTC y nada la "
+                       "convierte a la hora local: quien la lee ve la hora de Greenwich (varias horas de diferencia). Convierte al "
+                       "mostrar (con SQLite la fecha vuelve sin zona: `f.replace(tzinfo=timezone.utc).astimezone().strftime(...)`, "
+                       "mejor en un filtro de Jinja) o guarda con `datetime.now()`.")
 
 
 def _lanza_sin_argumentos(bat: Path, destino: Path) -> bool:
@@ -485,9 +537,7 @@ def _convierte_sin_red(f: ast.AST) -> list[tuple[int, str]]:
     """[(línea, conversión)] de int()/float() sobre un precio o cantidad del formulario que nada protege."""
     if any(_nombre_llamado(n) in ("isdigit", "isdecimal", "isnumeric") for n in ast.walk(f) if isinstance(n, ast.Call)):
         return []
-    del_pedido = {t.id: ast.unparse(n.value) for n in ast.walk(f) if isinstance(n, ast.Assign)
-                  and re.match(r"request\.(form|args|values)\b", ast.unparse(n.value))
-                  for t in n.targets if isinstance(t, ast.Name)}
+    del_pedido = _del_pedido(f)
     protegidas = set()
     for t in (n for n in ast.walk(f) if isinstance(n, ast.Try)):
         for h in t.handlers:
@@ -501,8 +551,8 @@ def _convierte_sin_red(f: ast.AST) -> list[tuple[int, str]]:
         origen = ast.unparse(n.args[0])
         for nombre in (x.id for x in ast.walk(n.args[0]) if isinstance(x, ast.Name)):
             if nombre in del_pedido:
-                origen = f"{nombre} {del_pedido[nombre]}"
-        if re.search(r"request\.(form|args|values)\b", origen) and "type=" not in origen and _es_cifra(origen.lower()):
+                origen += f" {nombre} {del_pedido[nombre]}"
+        if FORMULARIO.search(origen) and "type=" not in origen and _es_cifra(origen.lower()):
             halladas.append((n.lineno, ast.unparse(n)))
     return halladas
 
@@ -2733,6 +2783,32 @@ def claves_inventadas(raiz: Path, resumen: str) -> str:
     return " Además, ".join(mensajes) if len(mensajes) > 1 else "".join(mensajes)
 
 
+DICE_INTERFAZ_VERIFICADA = re.compile(
+    r"(?i)\b(interfaz|pantallas?|visual(?:mente)?|aspecto|diseño|UI)\b[^.\n]{0,40}\b(verificad|comprobad|probad|revisad|OK\b|funciona)"
+    r"|\b(verificad|comprobad|probad|revisad)[oa]s?\b[^.\n]{0,40}\b(interfaz|pantallas?|visualmente)")
+PIDE_ENTRAR = re.compile(r"\blogin_required\b|\bLoginManager\b|session\[[\"'](?:user|usuario|rol|role)|@(?:requiere|require)_\w+|/login\b")
+PAGINA_DE_ENTRADA = re.compile(r"(?i)/(login|logout|acceso|entrar|signin|sign-in|ingresar|auth)\b")
+
+
+def interfaz_dicha_sin_ver(raiz: Path, resumen: str, vistas: list[str]) -> str:
+    """Un resumen que da la interfaz por verificada en una web con inicio de sesión de la que solo se capturó la pantalla de
+    entrada (prueba 1, ferretería: «interfaz verificada» tras ver solo el login). '' si no aplica."""
+    if not DICE_INTERFAZ_VERIFICADA.search(resumen):
+        return ""
+    if not any(PIDE_ENTRAR.search(t) for p, t in _archivos_texto(raiz) if p.suffix in (".py", ".js", ".html")
+               and not ES_DE_TEST.search(relativa(p, raiz))):
+        return ""
+    internas = [u for u in vistas if not PAGINA_DE_ENTRADA.search(urllib.parse.urlparse(u).path)
+                and urllib.parse.urlparse(u).path not in ("", "/")]
+    if internas:
+        return ""
+    visto = f"solo capturaste {', '.join(dict.fromkeys(vistas))}" if vistas else "no capturaste ninguna pantalla"
+    return ("tu resumen da la interfaz por verificada, pero el programa pide iniciar sesión y " + visto + ": no viste ninguna "
+            "pantalla de dentro. Inicia sesión con un usuario de prueba y captura al menos el panel y una pantalla de trabajo "
+            "(ver_pantalla conserva las cookies si la página que inicia sesión se abre por enlace; si no, comprueba con "
+            "un test que recorra las rutas), o di en el resumen qué NO se ha visto.")
+
+
 # ---------------------------------------------------------------- entrada
 
 
@@ -2788,6 +2864,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         numeros_sin_atrapar(raiz, pys, inf)
         texto_guardado_como_cero(raiz, pys, inf)
         no_finitos_en_terminal(raiz, pys, inf)
+        hora_utc_sin_convertir(raiz, pys, inf)
         bat_solo_ayuda(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         modo_depuracion(raiz, pys, inf)

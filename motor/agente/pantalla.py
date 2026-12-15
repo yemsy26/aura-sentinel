@@ -467,6 +467,7 @@ def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
         return f"ERROR: no se pudo capturar {que}: {e}"
     juicio, fuente = evaluar(png.read_bytes(), f"{'la página web' if tipo == 'web' else 'el juego pygame'} {que}",
                              pregunta, getattr(h, "cfg_llm", None))
+    getattr(h, "vistas", []).append(que)
     mal = bool(problemas) or bool(juicio and re.search(r"VISUAL:\s*PROBLEMAS", juicio, re.IGNORECASE))
     partes = [f"VISUAL: {'PROBLEMAS' if mal else 'OK'} en {que} ({fuente})", f"Captura: {h.rel(png)}"]
     if problemas:
