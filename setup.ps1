@@ -45,7 +45,7 @@ if ($git) { Ok $git } else { Aviso "Sin Git: el panel Git de Aura y la herramien
 $cargo = Version cargo '-V'
 if ($cargo) { Ok $cargo } else { Falta "Rust: https://rustup.rs/ (elige la opción por defecto, x86_64-pc-windows-msvc)"; $bloquea = $true }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$msvc = (Test-Path $vswhere) -and (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+$msvc = (Test-Path $vswhere) -and (& $vswhere -all -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
 if ($msvc) { Ok "Herramientas de compilación de C++ (MSVC)" }
 else { Falta "Build Tools de Visual Studio con 'Desarrollo para el escritorio con C++': https://visualstudio.microsoft.com/visual-cpp-build-tools/"; $bloquea = $true }
 $webview = @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
