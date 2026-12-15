@@ -60,6 +60,8 @@ export default function App() {
   const [settings, setSettings] = useState<'engine' | 'brain' | 'profile' | 'keys' | null>(null);
   const [brain, setBrain] = useState<BrainStatus | null>(null);
   const [brainDismissed, setBrainDismissed] = useState(false);
+  // Basalt no pudo encenderse: el aviso ofrece pasarse a LM Studio.
+  const [basaltFailed, setBasaltFailed] = useState(false);
   const [probing, setProbing] = useState<string | null>(null);
   const [update, setUpdate] = useState<string | null>(null);
   const [staleEngine, setStaleEngine] = useState(false);
@@ -127,11 +129,22 @@ export default function App() {
   useEffect(() => {
     if (!brain || autoTried.current) return;
     autoTried.current = true;
-    if (brain.auto && brain.usa === 'basalt' && brain.basalt === 'off') {
+    if (brain.auto && brain.usa === 'basalt' && brain.basalt === 'off' && brain.carpeta && brain.modelo) {
       const quiet = !brain.elegido && !!brain.lm;
-      void api.startBasalt().catch((e) => { if (!quiet) notify(errorText(e), true); }).then(refreshBrain);
+      void api.startBasalt().catch((e) => { setBasaltFailed(true); if (!quiet) notify(errorText(e), true); }).then(refreshBrain);
     }
   }, [brain, notify, refreshBrain]);
+  // Primer arranque: quien aún no ha elegido y no tiene ningún cerebro abre una sola vez la pestaña Cerebro, que le
+  // enseña el instalador de Basalt (equipo compatible) o por qué le conviene LM Studio (equipo que no lo es).
+  const guided = useRef(false);
+  useEffect(() => {
+    if (!brain || guided.current || brain.elegido !== false || brain.lm || brain.basalt !== 'off') return;
+    guided.current = true;
+    if (brain.usa === 'basalt' && brain.carpeta && brain.modelo) return;  // ya instalado: el arranque automático se ocupa
+    if (stored('aura.cerebro.guiado', false)) return;
+    store('aura.cerebro.guiado', true);
+    setSettings('brain');
+  }, [brain]);
   // Al encenderse o apagarse un cerebro cambia la lista de modelos; mientras arranca se mira a menudo.
   const brainKey = brain ? `${brain.lm}|${brain.basalt}` : '';
   const lastBrain = useRef('');
@@ -149,6 +162,7 @@ export default function App() {
   useEffect(() => { if (basaltModel) setModel(basaltModel); }, [basaltModel]);
   const noBrain = !!brain && !brain.lm && brain.basalt === 'off';
   useEffect(() => { if (!noBrain) setBrainDismissed(false); }, [noBrain]);
+  useEffect(() => { if (brain?.basalt === 'ready') setBasaltFailed(false); }, [brain?.basalt]);
 
   // Con una misión en curso no se cambia de carpeta ni de conversación: la respuesta caería en la otra.
   const busyRef = useRef(false);
@@ -501,12 +515,17 @@ export default function App() {
       {probing && <ModelProbeDialog model={probing} onClose={() => setProbing(null)} onDone={() => void refreshModels()} />}
       {noBrain && !brainDismissed && !update && !staleEngine && !settings && (
         <div className="notice" role="status">
-          <span>{brain.error ? 'Basalt se cerró solo.' : 'No hay ningún cerebro encendido. Enciende Basalt, o abre Bionic o LM Studio.'}</span>
+          <span>{brain.error ? 'Basalt se cerró solo.' : brain.usa === 'basalt'
+            ? 'No hay ningún cerebro encendido. Enciende Basalt, o abre Bionic o LM Studio.'
+            : 'No hay ningún cerebro encendido. Abre LM Studio o Bionic y carga un modelo.'}</span>
           {brain.usa === 'basalt' && brain.carpeta && brain.modelo && !brain.error
             ? <button className="btn primary" disabled={agent.busy}
-              onClick={() => void api.startBasalt().catch((e) => notify(errorText(e), true)).then(refreshBrain)}>Encender Basalt</button>
+              onClick={() => void api.startBasalt().catch((e) => { setBasaltFailed(true); notify(errorText(e), true); }).then(refreshBrain)}>Encender Basalt</button>
             : <button className="btn primary" onClick={() => setSettings('brain')}>
               {brain.error ? 'Ver por qué' : brain.usa === 'basalt' ? 'Instalar Basalt' : 'Configurar'}</button>}
+          {brain.usa === 'basalt' && (brain.error || basaltFailed) && <button className="btn" onClick={() => void api
+            .saveBrain(brain.carpeta, brain.modelo, 'lm').then(() => { setBasaltFailed(false); return refreshBrain(); })
+            .catch((e) => notify(errorText(e), true))}>Usar LM Studio</button>}
           <button className="btn" onClick={() => setBrainDismissed(true)}>Cerrar aviso</button>
         </div>
       )}

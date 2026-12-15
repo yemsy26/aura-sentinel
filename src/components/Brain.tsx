@@ -39,7 +39,7 @@ export function brainLabel(b: BrainStatus | null): string {
 
 /** Instala Basalt y el modelo probado; antes enseña cada pieza y pide confirmación. */
 function Installer({ onToast, onInstalled, open }: {
-  onToast: Toast; onInstalled: (carpeta: string, modelo: string) => void; open: (page: string) => void;
+  onToast: Toast; onInstalled: (carpeta: string, modelo: string, faltaVcredist: boolean) => Promise<boolean> | void; open: (page: string) => void;
 }) {
   const [dest, setDest] = useState('');
   const [plan, setPlan] = useState<InstallPlan | null>(null);
@@ -66,8 +66,8 @@ function Installer({ onToast, onInstalled, open }: {
       const done = await api.installBasalt(dest);
       setNeedsRuntime(done.faltaVcredist);
       setPlan(null);
-      onInstalled(done.carpeta, done.modelo);
-      onToast('Basalt instalado. Pulsa «Encender Basalt».');
+      const started = await onInstalled(done.carpeta, done.modelo, done.faltaVcredist);
+      onToast(started ? 'Basalt instalado. Encendiéndose…' : 'Basalt instalado. Pulsa «Encender Basalt».');
     } catch (e) { onToast(errorText(e), true); }
     setInstalling(false);
     setStep(null);
@@ -151,6 +151,13 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
     </label>
   );
   const on = !!brain && brain.basalt !== 'off';
+  const basaltOk = !!hardware && !hardware.basaltProblem;
+  // En un equipo que no sirve para Basalt, LM Studio va primero: es el camino que se enseña.
+  const seg: { id: BrainStatus['usa']; label: string }[] = [
+    { id: 'basalt', label: basaltOk ? 'Basalt (recomendado)' : 'Basalt' },
+    { id: 'lm', label: 'LM Studio o Bionic' },
+  ];
+  if (hardware?.basaltProblem) seg.reverse();
   return <>
     <div className="dialog-body">
       <p className="muted" style={{ margin: 0 }}>El «cerebro» es el programa que ejecuta el modelo en tu equipo.</p>
@@ -166,9 +173,7 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
             : 'Basalt es el cerebro de Aura y aquí funciona. LM Studio (o Bionic) sirve para probar otros modelos; no cargues un modelo en los dos a la vez.'}</span>
       </div>}
       <div className="seg" role="group" aria-label="Cerebro que usarás">
-        <button aria-pressed={usa === 'basalt'} disabled={!brain} onClick={() => choose('basalt')}>
-          {hardware && !hardware.basaltProblem ? 'Basalt (recomendado)' : 'Basalt'}</button>
-        <button aria-pressed={usa === 'lm'} disabled={!brain} onClick={() => choose('lm')}>LM Studio o Bionic</button>
+        {seg.map((s) => <button key={s.id} aria-pressed={usa === s.id} disabled={!brain} onClick={() => choose(s.id)}>{s.label}</button>)}
       </div>
       {usa === 'lm' ? <>
         <p className="muted" style={{ margin: 0 }}>Instálalo, descarga en él un modelo y cárgalo. Aura lo detecta sola.</p>
@@ -176,10 +181,17 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
       </> : <>
         <p className="muted" style={{ margin: 0 }}>Basalt corre en GPU NVIDIA RTX 40 con 8 GB o más. Si ya lo tienes,
           elige abajo dónde está; si no, instálalo aquí.</p>
-        {hardware && !hardware.basaltProblem && <Installer onToast={onToast} open={open} onInstalled={(c, m) => {
+        {hardware && !hardware.basaltProblem && <Installer onToast={onToast} open={open} onInstalled={async (c, m, falta) => {
           setFolder(c);
           setModel(m);
+          // Instalado, se enciende solo; sin Visual C++ no arrancaría, así que ahí espera.
+          let started = false;
+          try {
+            await api.saveBrain(c, m, 'basalt');
+            if (!falta && !busy && !on) { await api.startBasalt(); started = true; }
+          } catch (e) { onToast(errorText(e), true); }
           onChanged();
+          return started;
         }} />}
         <div><button className="btn" onClick={() => open('basalt')}>Descargar Basalt a mano (versión probada)</button></div>
         {row('Carpeta de Basalt', carpeta, setFolder, true)}
@@ -206,6 +218,7 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
         </div>
       </>}
       {brain?.error && <pre className="err mono" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{brain.error}</pre>}
+      {brain?.error && usa === 'basalt' && <div><button className="btn" disabled={working} onClick={() => choose('lm')}>Usar LM Studio</button></div>}
       {on && !brain.mine && <div className="muted">Este Basalt no lo encendió Aura: ciérralo donde lo abriste.</div>}
     </div>
     <div className="dialog-foot">

@@ -233,6 +233,58 @@ describe('Aura Sentinel', () => {
     expect(botones.map((b) => b.textContent)).toEqual(['Basalt (recomendado)', 'LM Studio o Bionic']);
   });
 
+  const equipoBueno = () => ({ gpu: { name: 'RTX 4060', vramGib: 8 }, ramGib: 31.7, diskGib: 120, disk: 'C:', basaltProblem: null });
+
+  it('primer arranque en un equipo compatible: abre el instalador una sola vez y sin errores', async () => {
+    cerebro = { ...sinCerebro, usa: 'basalt', elegido: false, auto: true };
+    responses.get_hardware = equipoBueno;
+    responses.basalt_install_plan = () => ({ destino: 'C:\\Users\\x\\Basalt', necesarioBytes: 1, libreGib: 120, faltaVcredist: false, piezas: [] });
+    const { unmount } = render(<App />);
+    expect(await screen.findByText('Instalación automática')).toBeTruthy();
+    expect(called('start_basalt')).toEqual([]);
+    expect(screen.queryByText(/No hay carpeta|no encuentro/i)).toBeNull();
+    unmount();
+    cleanup();
+    render(<App />);
+    expect(await screen.findByText('Sin cerebro ✗')).toBeTruthy();
+    expect(screen.queryByText('Instalación automática')).toBeNull();
+  });
+
+  it('primer arranque en un equipo que no sirve: enseña LM Studio primero', async () => {
+    cerebro = { ...sinCerebro, usa: 'lm', elegido: false };
+    responses.get_hardware = () => ({ gpu: null, ramGib: 16, diskGib: 120, disk: 'C:', basaltProblem: 'No detecto una GPU NVIDIA.' });
+    render(<App />);
+    const grupo = await screen.findByRole('group', { name: 'Cerebro que usarás' });
+    expect(await screen.findByText(/Te recomiendo LM Studio/)).toBeTruthy();
+    expect(within(grupo).getAllByRole('button').map((b) => b.textContent)).toEqual(['LM Studio o Bionic', 'Basalt']);
+    expect(screen.getByRole('button', { name: 'Descargar LM Studio' })).toBeTruthy();
+  });
+
+  it('con Basalt ya instalado el primer arranque no abre la pestaña: lo enciende', async () => {
+    cerebro = { ...conRutas, elegido: false, auto: true };
+    render(<App />);
+    await waitFor(() => expect(called('start_basalt').length).toBe(1));
+    expect(screen.queryByRole('group', { name: 'Cerebro que usarás' })).toBeNull();
+  });
+
+  it('si Basalt no puede encenderse, el aviso ofrece usar LM Studio', async () => {
+    cerebro = { ...conRutas, auto: true };
+    responses.start_basalt = () => { throw 'Falta cuBLAS.'; };
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Usar LM Studio' }));
+    await waitFor(() => expect(called('save_brain_settings')).toEqual([
+      { carpeta: 'C:\\basalt', modelo: 'C:\\m.basalt', usa: 'lm', auto: undefined }]));
+  });
+
+  it('si Basalt se cerró solo, la pestaña también ofrece usar LM Studio', async () => {
+    cerebro = { ...conRutas, error: 'Basalt se cerró (1).\nfalta una DLL' };
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ver por qué' }));
+    expect(await screen.findByText(/falta una DLL/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Usar LM Studio' }));
+    await waitFor(() => expect(called('save_brain_settings').length).toBe(1));
+  });
+
   it('la casilla se guarda al marcarla y no enciende en ese momento', async () => {
     cerebro = conRutas;
     render(<App />);
