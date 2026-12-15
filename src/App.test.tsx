@@ -122,7 +122,7 @@ describe('Aura Sentinel', () => {
     expect(screen.getByText(/Te recomiendo LM Studio/)).toBeTruthy();
     expect(screen.queryByText('Modelos para Basalt')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Descargar LM Studio' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Basalt' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Basalt/ }));
     expect(screen.getAllByText('cabe').length).toBe(7);
     expect(screen.getAllByText('no cabe en memoria').length).toBe(4);
     fireEvent.click(screen.getByRole('button', { name: 'Página de Hy4 flash' }));
@@ -148,7 +148,7 @@ describe('Aura Sentinel', () => {
   it('antes de saber qué hay guardado, elegir cerebro no borra las rutas', async () => {
     render(<App />);  // `get_brain_status` todavía no ha respondido
     fireEvent.click(await screen.findByRole('button', { name: /^Cerebro/ }));
-    fireEvent.click(within(screen.getByRole('group', { name: 'Cerebro que usarás' })).getByRole('button', { name: 'Basalt' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Cerebro que usarás' })).getByRole('button', { name: /^Basalt/ }));
     expect(called('save_brain_settings')).toEqual([]);
   });
 
@@ -166,7 +166,7 @@ describe('Aura Sentinel', () => {
     expect(screen.getByText('Sin cerebro ✗')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Configurar' }));
     expect(screen.queryByLabelText('Carpeta de Basalt')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Basalt' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Basalt/ }));
     expect(screen.getByLabelText('Carpeta de Basalt')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar aviso' }));
@@ -213,6 +213,24 @@ describe('Aura Sentinel', () => {
     render(<App />);
     expect(await screen.findByText(/Bionic tiene un modelo cargado/)).toBeTruthy();
     expect(called('start_basalt').length).toBe(1);
+  });
+
+  it('quien aún no eligió y ya tiene LM Studio abierto no recibe el aviso si Basalt no arranca', async () => {
+    cerebro = { ...conRutas, auto: true, elegido: false, lm: 'LM Studio' };
+    responses.start_basalt = () => { throw 'No arranca.'; };
+    render(<App />);
+    await waitFor(() => expect(called('start_basalt').length).toBe(1));
+    expect(await screen.findByText('LM Studio ✓')).toBeTruthy();
+    expect(screen.queryByText(/No arranca/)).toBeNull();
+  });
+
+  it('en un equipo compatible Basalt va primero y se recomienda', async () => {
+    cerebro = { ...sinCerebro, usa: 'basalt' };
+    responses.get_hardware = () => ({ gpu: { name: 'RTX 4060', vramGib: 8 }, ramGib: 31.7, diskGib: 120, disk: 'C:', basaltProblem: null });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Instalar Basalt' }));
+    const botones = within(await screen.findByRole('group', { name: 'Cerebro que usarás' })).getAllByRole('button');
+    expect(botones.map((b) => b.textContent)).toEqual(['Basalt (recomendado)', 'LM Studio o Bionic']);
   });
 
   it('la casilla se guarda al marcarla y no enciende en ese momento', async () => {

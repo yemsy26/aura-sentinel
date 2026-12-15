@@ -163,18 +163,19 @@ export function BrainTab({ brain, busy, onToast, onChanged }: {
         <span className={hardware.basaltProblem ? 'warn' : 'muted'}>
           {hardware.basaltProblem
             ? `Te recomiendo LM Studio. Basalt no sirve aquí: ${hardware.basaltProblem}`
-            : 'Puedes usar LM Studio (o Bionic) o Basalt. No cargues un modelo en los dos a la vez.'}</span>
+            : 'Basalt es el cerebro de Aura y aquí funciona. LM Studio (o Bionic) sirve para probar otros modelos; no cargues un modelo en los dos a la vez.'}</span>
       </div>}
       <div className="seg" role="group" aria-label="Cerebro que usarás">
+        <button aria-pressed={usa === 'basalt'} disabled={!brain} onClick={() => choose('basalt')}>
+          {hardware && !hardware.basaltProblem ? 'Basalt (recomendado)' : 'Basalt'}</button>
         <button aria-pressed={usa === 'lm'} disabled={!brain} onClick={() => choose('lm')}>LM Studio o Bionic</button>
-        <button aria-pressed={usa === 'basalt'} disabled={!brain} onClick={() => choose('basalt')}>Basalt</button>
       </div>
       {usa === 'lm' ? <>
         <p className="muted" style={{ margin: 0 }}>Instálalo, descarga en él un modelo y cárgalo. Aura lo detecta sola.</p>
         <div><button className="btn" onClick={() => open('lmstudio')}>Descargar LM Studio</button></div>
       </> : <>
-        <p className="muted" style={{ margin: 0 }}>Basalt es opcional y solo para GPU NVIDIA RTX 40. Si ya lo tienes,
-          elige abajo dónde está.</p>
+        <p className="muted" style={{ margin: 0 }}>Basalt corre en GPU NVIDIA RTX 40 con 8 GB o más. Si ya lo tienes,
+          elige abajo dónde está; si no, instálalo aquí.</p>
         {hardware && !hardware.basaltProblem && <Installer onToast={onToast} open={open} onInstalled={(c, m) => {
           setFolder(c);
           setModel(m);

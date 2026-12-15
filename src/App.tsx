@@ -121,13 +121,15 @@ export default function App() {
   const refreshBrain = useCallback(async () => {
     try { setBrain(await api.brain()); } catch { /* se reintenta */ }
   }, []);
-  // Con la casilla marcada, Basalt se enciende una sola vez al abrir Aura; si no puede, avisa y no insiste.
+  // Con la casilla marcada (de fábrica lo está), Basalt se enciende una sola vez al abrir Aura; si no puede, avisa y no
+  // insiste. Quien aún no eligió y ya tiene LM Studio o Bionic abierto no recibe el aviso: su cerebro sigue siendo ese.
   const autoTried = useRef(false);
   useEffect(() => {
     if (!brain || autoTried.current) return;
     autoTried.current = true;
     if (brain.auto && brain.usa === 'basalt' && brain.basalt === 'off') {
-      void api.startBasalt().catch((e) => notify(errorText(e), true)).then(refreshBrain);
+      const quiet = !brain.elegido && !!brain.lm;
+      void api.startBasalt().catch((e) => { if (!quiet) notify(errorText(e), true); }).then(refreshBrain);
     }
   }, [brain, notify, refreshBrain]);
   // Al encenderse o apagarse un cerebro cambia la lista de modelos; mientras arranca se mira a menudo.
@@ -499,11 +501,12 @@ export default function App() {
       {probing && <ModelProbeDialog model={probing} onClose={() => setProbing(null)} onDone={() => void refreshModels()} />}
       {noBrain && !brainDismissed && !update && !staleEngine && !settings && (
         <div className="notice" role="status">
-          <span>{brain.error ? 'Basalt se cerró solo.' : 'No hay ningún cerebro encendido. Abre Bionic o LM Studio, o usa Basalt.'}</span>
+          <span>{brain.error ? 'Basalt se cerró solo.' : 'No hay ningún cerebro encendido. Enciende Basalt, o abre Bionic o LM Studio.'}</span>
           {brain.usa === 'basalt' && brain.carpeta && brain.modelo && !brain.error
             ? <button className="btn primary" disabled={agent.busy}
               onClick={() => void api.startBasalt().catch((e) => notify(errorText(e), true)).then(refreshBrain)}>Encender Basalt</button>
-            : <button className="btn primary" onClick={() => setSettings('brain')}>{brain.error ? 'Ver por qué' : 'Configurar'}</button>}
+            : <button className="btn primary" onClick={() => setSettings('brain')}>
+              {brain.error ? 'Ver por qué' : brain.usa === 'basalt' ? 'Instalar Basalt' : 'Configurar'}</button>}
           <button className="btn" onClick={() => setBrainDismissed(true)}>Cerrar aviso</button>
         </div>
       )}

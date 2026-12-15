@@ -30,7 +30,7 @@ struct Sources<'a> {
 }
 
 const VERSION: &str = "basalt-v0.7.2-ada.6";
-const MODEL: &str = "Qwen4-35B-A3B-NVFP4.basalt";
+pub(crate) const MODEL: &str = "Qwen4-35B-A3B-NVFP4.basalt";
 /// Mientras esté, la carpeta es una instalación de Aura a medias; sin ella, Aura no la toca.
 const MARK: &str = ".aura-instalando";
 const CUBLAS_PACKAGE: &str = "nvidia-cublas==13.0.2.14";

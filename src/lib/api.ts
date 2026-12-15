@@ -37,6 +37,8 @@ export interface InstallPlan {
 export interface InstallStep { paso: string; hecho: number; total: number }
 export interface BrainStatus {
   usa: 'lm' | 'basalt';
+  /** Falso mientras nadie ha elegido cerebro: `usa` es entonces el que Aura propone para este equipo. */
+  elegido?: boolean;
   lm: string | null; basalt: 'off' | 'starting' | 'ready'; percent: number | null; mine: boolean;
   error: string | null; carpeta: string; modelo: string; basaltModel?: string | null;
   /** Encender Basalt al abrir Aura. */

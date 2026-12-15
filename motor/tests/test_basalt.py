@@ -78,6 +78,16 @@ class Deteccion(Servidor):
         with self.assertRaises(llm.ErrorLLM):
             llm.listar_modelos(base)
 
+    def test_basalt_es_el_primero_por_defecto(self):
+        self.assertEqual(llm.SERVIDORES[0], llm.BASALT)
+        lm, ba = self.lmstudio(cargado=True), self.basalt(fila())
+        with mock.patch.object(llm, "BASALT", ba), mock.patch.object(llm, "SERVIDORES", [ba, lm]):
+            self.assertEqual(llm.detectar({"servidor": "auto", "modelo": "auto"})[:2], (ba, "qwen4-35b-a3b-nvfp4"))
+
+    def test_sin_servidor_el_mensaje_manda_a_basalt(self):
+        with mock.patch.object(llm, "SERVIDORES", ["http://127.0.0.1:9"]), self.assertRaisesRegex(llm.ErrorLLM, "Basalt"):
+            llm.detectar({"servidor": "auto", "modelo": "auto"})
+
     def test_lmstudio_primero(self):
         lm, ba = self.lmstudio(cargado=True), self.basalt(fila())
         with mock.patch.object(llm, "SERVIDORES", [lm, ba]):

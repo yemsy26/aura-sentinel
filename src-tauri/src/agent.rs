@@ -381,7 +381,7 @@ pub async fn save_agent_settings(app: AppHandle, carpeta: String) -> Result<Valu
 
 // ── Modelos ─────────────────────────────────────────────────────────────────
 
-/// Servidor Basalt, opcional: no tiene /api/v1/models y sus modelos cargan solos con el primer pedido.
+/// Servidor Basalt, el cerebro por defecto: no tiene /api/v1/models y sus modelos cargan solos con el primer pedido.
 pub(crate) const BASALT: &str = "http://127.0.0.1:8088";
 
 /// Los modelos de Basalt, con la forma de los de Bionic. Vacío si no está o lo que escucha no es Basalt.
@@ -410,17 +410,19 @@ pub async fn list_models() -> Result<Vec<String>, String> {
         found = Some(body["models"].as_array().cloned().unwrap_or_default());
         break;
     }
+    // Los de Basalt, el cerebro por defecto, van delante de los de Bionic o LM Studio.
     if let Ok(response) = client.get(format!("{BASALT}/v1/models")).timeout(Duration::from_millis(700)).send().await {
         if let Ok(body) = response.json::<Value>().await {
-            let rows = basalt_rows(&body);
+            let mut rows = basalt_rows(&body);
             if !rows.is_empty() {
-                found.get_or_insert_default().extend(rows);
+                rows.extend(found.take().unwrap_or_default());
+                found = Some(rows);
             }
         }
     }
     match found {
         Some(models) => Ok(model_keys(&json!({ "models": models }))),
-        None => Err("No responde Bionic (:1235) ni LM Studio (:1234). Abre Bionic para usar Agente Local.".into()),
+        None => Err("No responde Basalt (:8088), Bionic (:1235) ni LM Studio (:1234). Enciende Basalt en Configuración → Cerebro.".into()),
     }
 }
 

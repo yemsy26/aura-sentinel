@@ -9,9 +9,9 @@ import urllib.request
 
 from . import perfiles
 
-# Bionic, LM Studio y, opcional, Basalt (Aura ni lo arranca ni le carga modelos)
+# Basalt (el cerebro por defecto: Aura lo enciende, pero no le carga modelos), Bionic y LM Studio
 BASALT = "http://127.0.0.1:8088"
-SERVIDORES = ["http://127.0.0.1:1235", "http://127.0.0.1:1234", BASALT]
+SERVIDORES = [BASALT, "http://127.0.0.1:1235", "http://127.0.0.1:1234"]
 
 
 class ErrorLLM(Exception):
@@ -111,7 +111,8 @@ def detectar(cfg: dict, carga: bool = False) -> tuple[str, str | None, int]:
         raise ErrorLLM("Basalt carga su modelo solo, con el primer pedido: no se le carga ni descarga desde Aura. "
                        "Para otros modelos abre Bionic o LM Studio.")
     if not vivos:
-        raise ErrorLLM("No responde ningún servidor (Bionic :1235 / LM Studio :1234). Abre Bionic o LM Studio.")
+        raise ErrorLLM("No responde ningún servidor (Basalt :8088 / Bionic :1235 / LM Studio :1234). "
+                       "Enciende Basalt en Aura (Configuración → Cerebro) o abre Bionic o LM Studio.")
     return vivos[0], None, 0
 
 

@@ -42,24 +42,66 @@ fn saved_file(app: &AppHandle) -> Value {
         .unwrap_or_default()
 }
 
-/// Lo que se guarda en cerebro.json. Sin `auto` se conserva la casilla que hubiera; de fábrica, apagada.
+/// La casilla «Encender Basalt al abrir Aura»: encendida de fábrica, hasta que alguien la apague.
+fn auto_on(value: &Value) -> bool {
+    value["auto"] != false
+}
+
+/// Lo que se guarda en cerebro.json. Sin `auto` se conserva la casilla que hubiera.
 fn settings(previous: &Value, carpeta: &str, modelo: &str, usa: &str, auto: Option<bool>) -> Value {
-    let auto = auto.unwrap_or_else(|| previous["auto"] == true);
+    let auto = auto.unwrap_or_else(|| auto_on(previous));
     json!({"carpeta": carpeta.trim(), "modelo": modelo.trim(), "usa": usa, "auto": auto})
 }
 
-/// Carpeta de Basalt, modelo y cerebro elegido («lm» o «basalt»).
+/// Una instalación de Basalt hecha en la carpeta de siempre (`Basalt` en la del usuario), con su modelo: la carpeta del
+/// programa (la versión más nueva) y el archivo `.basalt`, el probado de preferencia. Vacío lo que no encuentre.
+fn detect(home: &Path) -> (String, String) {
+    let root = home.join("Basalt");
+    let has_exe = |dir: &Path| dir.join("bin").join("basalt.exe").is_file();
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("basalt-v")) && has_exe(p))
+        .collect();
+    versions.sort();
+    let carpeta = versions.pop().or_else(|| has_exe(&root).then(|| root.clone()));
+    let models_in = |dir: &Path| -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.is_file() && is_basalt(p)).collect();
+        found.sort();
+        found
+    };
+    let mut models = models_in(&root.join("modelos"));
+    models.extend(models_in(&root));
+    let preferred = models.iter().find(|p| p.file_name().is_some_and(|n| n == install::MODEL)).or(models.first());
+    let text = |p: Option<PathBuf>| p.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    (text(carpeta), text(preferred.cloned()))
+}
+
+/// Carpeta de Basalt y modelo guardados o, sin ellos, los de la instalación que ya haya; y el cerebro elegido
+/// («lm» o «basalt»; vacío si nunca eligió).
 fn saved(app: &AppHandle) -> (String, String, String) {
     let value = saved_file(app);
     let text = |key: &str| value[key].as_str().unwrap_or_default().to_string();
-    let carpeta = text("carpeta");
-    let usa = chosen(&text("usa"), &carpeta);
-    (carpeta, text("modelo"), usa)
+    let (mut carpeta, mut modelo) = (text("carpeta"), text("modelo"));
+    if carpeta.is_empty() || modelo.is_empty() {
+        let (found_carpeta, found_modelo) = app.path().home_dir().map(|home| detect(&home)).unwrap_or_default();
+        if carpeta.is_empty() {
+            carpeta = found_carpeta;
+        }
+        if modelo.is_empty() {
+            modelo = found_modelo;
+        }
+    }
+    (carpeta, modelo, text("usa"))
 }
 
-/// Sin elección guardada: Basalt si ya estaba configurado; si no, LM Studio o Bionic.
-fn chosen(usa: &str, carpeta: &str) -> String {
-    let basalt = usa == "basalt" || (usa.is_empty() && !carpeta.is_empty());
+/// El cerebro que se usa. Sin elección guardada: Basalt si el equipo lo admite o ya hay uno instalado; si no,
+/// LM Studio o Bionic.
+fn chosen(usa: &str, carpeta: &str, fits: bool) -> String {
+    let basalt = usa == "basalt" || (usa.is_empty() && (fits || !carpeta.is_empty()));
     if basalt { "basalt" } else { "lm" }.into()
 }
 
@@ -123,6 +165,7 @@ pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
     }
     let mine = slot.running.is_some();
     let (carpeta, modelo, usa) = saved(&app);
+    let fits = hardware().await.problem.is_none();
     Ok(json!({
         "lm": lm.map(|(name, _)| name),
         "basalt": seen.unwrap_or(if mine { "starting" } else { "off" }),
@@ -132,8 +175,9 @@ pub async fn get_brain_status(app: AppHandle) -> Result<Value, String> {
         "error": slot.failure,
         "carpeta": carpeta,
         "modelo": modelo,
-        "usa": usa,
-        "auto": saved_file(&app)["auto"] == true,
+        "usa": chosen(&usa, &carpeta, fits),
+        "elegido": !usa.is_empty(),
+        "auto": auto_on(&saved_file(&app)),
     }))
 }
 
@@ -311,13 +355,31 @@ fn free_gib(path: &Path) -> Option<f64> {
     Some(disk.available_space() as f64 / 1_073_741_824.0)
 }
 
+/// La GPU, la RAM y si Basalt sirve en este equipo. Se mide una vez: no cambia mientras Aura está abierta.
+struct Machine {
+    card: Option<(String, u64, String)>,
+    ram_gib: f64,
+    problem: Option<String>,
+}
+
+async fn hardware() -> &'static Machine {
+    static MACHINE: tokio::sync::OnceCell<Machine> = tokio::sync::OnceCell::const_new();
+    MACHINE
+        .get_or_init(|| async {
+            let query = ["--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits"];
+            let card = output("nvidia-smi", &query, &std::env::temp_dir(), 5).await.and_then(|(_, text)| parse_card(&text));
+            let mut system = sysinfo::System::new();
+            system.refresh_memory();
+            let ram_gib = system.total_memory() as f64 / 1_073_741_824.0;
+            let problem = basalt_problem(card.as_ref(), ram_gib);
+            Machine { card, ram_gib, problem }
+        })
+        .await
+}
+
 #[tauri::command]
 pub async fn get_hardware(app: AppHandle) -> Result<Value, String> {
-    let query = ["--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits"];
-    let card = output("nvidia-smi", &query, &std::env::temp_dir(), 5).await.and_then(|(_, text)| parse_card(&text));
-    let mut system = sysinfo::System::new();
-    system.refresh_memory();
-    let ram = system.total_memory() as f64 / 1_073_741_824.0;
+    let Machine { card, ram_gib: ram, problem } = hardware().await;
     // El disco donde está el modelo; sin modelo, el de la configuración de Aura.
     let model = PathBuf::from(saved(&app).1);
     let place = if model.is_file() { model } else { config_dir(&app)? };
@@ -326,7 +388,7 @@ pub async fn get_hardware(app: AppHandle) -> Result<Value, String> {
         "ramGib": ram,
         "diskGib": free_gib(&place),
         "disk": place.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()),
-        "basaltProblem": basalt_problem(card.as_ref(), ram),
+        "basaltProblem": problem,
     }))
 }
 
@@ -405,12 +467,35 @@ mod tests {
     }
 
     #[test]
-    fn auto_start_is_off_until_ticked_and_survives_other_saves() {
-        let off = settings(&Value::Null, "c", "m", "basalt", None);
+    fn auto_start_is_on_until_unticked_and_survives_other_saves() {
+        assert!(auto_on(&Value::Null));
+        let on = settings(&Value::Null, "c", "m", "basalt", None);
+        assert_eq!(on["auto"], true);
+        let off = settings(&on, "c", "m", "basalt", Some(false));
         assert_eq!(off["auto"], false);
-        let on = settings(&off, "c", "m", "basalt", Some(true));
-        assert_eq!(settings(&on, "c2", "m", "lm", None)["auto"], true);
-        assert_eq!(settings(&on, "c", "m", "basalt", Some(false))["auto"], false);
+        assert!(!auto_on(&off));
+        assert_eq!(settings(&off, "c2", "m", "lm", None)["auto"], false);
+        assert_eq!(settings(&off, "c", "m", "basalt", Some(true))["auto"], true);
+    }
+
+    #[test]
+    fn an_existing_installation_is_found_in_the_usual_place() {
+        let home = std::env::temp_dir().join(format!("aura-home-{}", uuid::Uuid::new_v4()));
+        let root = home.join("Basalt");
+        assert_eq!(detect(&home), (String::new(), String::new()));
+        for version in ["basalt-v0.7.1-ada.1", "basalt-v0.7.2-ada.6"] {
+            std::fs::create_dir_all(root.join(version).join("bin")).unwrap();
+            std::fs::write(root.join(version).join("bin").join("basalt.exe"), "").unwrap();
+        }
+        std::fs::create_dir_all(root.join("basalt-v0.9-sin-exe")).unwrap();
+        std::fs::create_dir_all(root.join("modelos")).unwrap();
+        for name in ["Otro.basalt", "Qwen4-35B-A3B-NVFP4.basalt", "notas.txt"] {
+            std::fs::write(root.join("modelos").join(name), "").unwrap();
+        }
+        let (carpeta, modelo) = detect(&home);
+        assert!(carpeta.ends_with("basalt-v0.7.2-ada.6"), "{carpeta}");
+        assert!(modelo.ends_with("Qwen4-35B-A3B-NVFP4.basalt"), "{modelo}");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
@@ -489,7 +574,15 @@ mod tests {
     fn only_known_pages_open_and_the_choice_has_a_default() {
         assert!(page_url("Gemma-4").unwrap().ends_with("jesdga/Gemma-4-Basalt"));
         assert_eq!(page_url("https://example.com"), None);
-        assert_eq!((chosen("", ""), chosen("", "C:\\b"), chosen("lm", "C:\\b")), ("lm".into(), "basalt".into(), "lm".into()));
+    }
+
+    #[test]
+    fn basalt_is_the_default_when_the_machine_fits_or_it_is_installed() {
+        assert_eq!(chosen("", "", true), "basalt");
+        assert_eq!(chosen("", "", false), "lm");
+        assert_eq!(chosen("", "C:\\b", false), "basalt");
+        assert_eq!(chosen("lm", "C:\\b", true), "lm");
+        assert_eq!(chosen("basalt", "", false), "basalt");
     }
 
     #[cfg(windows)]
