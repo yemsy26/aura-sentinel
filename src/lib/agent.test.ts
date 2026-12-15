@@ -30,6 +30,15 @@ describe('protocolo de Agente Local', () => {
     expect(captureOf(visual)).toBe('.agente/capturas/pantalla_index.png');
   });
 
+  it('el contexto usado se actualiza en cada paso, no solo al terminar', () => {
+    let s = agentReducer(initialAgent, { type: 'send', text: 'crea un juego', now: 1000 });
+    expect(s.used).toBeNull();
+    s = ev(s, { tipo: 'paso', paso: 1, herramienta: 'leer', detalle: '', resultado: 'OK', error: false, salida: '', uso: '12000/65536 tokens (18%)' });
+    expect(s.used).toBe(12000);
+    s = ev(s, { tipo: 'paso', paso: 2, herramienta: 'leer', detalle: '', resultado: 'OK', error: false, salida: '' });
+    expect(s.used).toBe(12000); // un paso sin dato conserva el último
+  });
+
   it('una misión agrupa sus pasos y notas y termina con la respuesta', () => {
     let s = agentReducer(initialAgent, { type: 'send', text: 'crea un juego', now: 1000 });
     expect(s.busy).toBe(true);

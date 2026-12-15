@@ -175,6 +175,8 @@ function onEvent(state: AgentState, event: AgentEvent): AgentState {
         phase: (VERIFY.has(event.herramienta) ? 'verifying' : 'acting') as Phase,
       };
       if (event.plan !== undefined) next.plan = parsePlan(event.plan);
+      const usage = event.uso ? parseUsage(event.uso) : null; // el contexto se ve crecer mientras trabaja, no solo al terminar
+      if (usage) { next.used = usage[0]; next.context = usage[1]; }
       if (event.herramienta === 'verificar' || event.herramienta === 'ver_pantalla') {
         next.problems = { ...state.problems, [event.herramienta]: parseProblems(event.salida, event.herramienta) };
       }

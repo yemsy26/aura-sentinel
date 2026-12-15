@@ -63,7 +63,7 @@ export interface AskEvent { id: string; question: string; options: string[]; con
 /** Eventos de Agente Local tal cual los emite su protocolo --json (evento `agent-event`). */
 export type AgentEvent =
   | { tipo: 'listo'; version: string; modelo: string; contexto: number; servidor: string; proyecto: string; entorno: string }
-  | { tipo: 'paso'; paso: number; herramienta: string; detalle: string; resultado: string; error: boolean; salida: string; plan?: string }
+  | { tipo: 'paso'; paso: number; herramienta: string; detalle: string; resultado: string; error: boolean; salida: string; plan?: string; uso?: string }
   | { tipo: 'archivos'; rutas: string[] }
   | { tipo: 'nota' | 'aviso' | 'error'; texto: string }
   | { tipo: 'progreso'; fase: 'pensando' | 'escribiendo'; caracteres: number }

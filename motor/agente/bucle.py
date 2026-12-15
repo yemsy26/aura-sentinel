@@ -252,7 +252,7 @@ class Agente:
                              r"VERIFICACIÓN \([^)]*\): [1-9]|VISUAL: PROBLEMAS)", primera))
         if self.emitir:
             evento = {"paso": paso, "herramienta": nombre, "detalle": visible[:300], "resultado": primera[:300],
-                      "error": malo, "salida": resultado[:2000]}
+                      "error": malo, "salida": resultado[:2000], "uso": self.ctx.uso()}
             if nombre == "ejecutar" and len(resultado) > 2000:  # el resumen de las pruebas está al final
                 evento["salida"] = f"{resultado[:500]}\n[...]\n{resultado[-1500:]}"
             if nombre in ("plan", "paso_hecho"):
