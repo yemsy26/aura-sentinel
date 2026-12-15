@@ -6,9 +6,9 @@
 
 IDE de escritorio para Windows con un agente de programación que **se ejecuta en tu equipo**. La interfaz es Tauri
 (React + TypeScript) con editor Monaco; el agente, **Agente Local** (carpeta `motor/`), planifica, escribe, ejecuta,
-verifica y corrige el código de un proyecto hasta que funciona. El modelo lo sirve en tu ordenador LM Studio, Bionic
-o, como opción para GPU NVIDIA RTX 40, [Basalt](#el-cerebro-lm-studio-bionic-o-basalt): tu código no se envía a
-ningún servicio de IA en la nube.
+verifica y corrige el código de un proyecto hasta que funciona. El modelo lo sirve en tu ordenador
+[Basalt](#el-cerebro-basalt-lm-studio-o-bionic) (el cerebro por defecto en equipos con GPU NVIDIA RTX 40), LM Studio
+o Bionic: tu código no se envía a ningún servicio de IA en la nube.
 
 Creado por **Ramón Antonio Burgos Jerez** ([@yemsy26](https://github.com/yemsy26)), Licenciado en Informática.
 
@@ -24,7 +24,8 @@ El rendimiento depende del modelo que uses y del equipo que lo ejecute.
 
 | | Equipo | Qué esperar |
 |---|---|---|
-| **Recomendado** | GPU NVIDIA con 8 GB de VRAM y 32 GB de RAM | El modelo por defecto (Qwen3.6-35B-A3B) con visión. Es la configuración en la que se mide y se prueba el agente (RTX 4060 de 8 GB, 32 GB de RAM) |
+| **Recomendado** | GPU NVIDIA RTX 40 con 8 GB de VRAM o más y 32 GB de RAM | Basalt con Qwen4 35B A3B NVFP4: Aura lo instala la primera vez que se abre (32 GB de descarga). Es la configuración en la que se mide y se prueba el agente (RTX 4060 de 8 GB, 32 GB de RAM) |
+| **Otro equipo NVIDIA** | GPU de otra serie, o menos de 8 GB de VRAM o de 32 GB de RAM | LM Studio o Bionic con Qwen3.6-35B-A3B u otro modelo con soporte de herramientas. Basalt-Ada solo está hecho para la serie RTX 40 |
 | **Equipo más modesto** | 16 GB de RAM o sin GPU NVIDIA | Funciona con un modelo más pequeño con soporte de herramientas: sirve como asistente y para tareas sencillas, pero se equivoca más en proyectos largos y es más lento ([cómo](#equipos-con-menos-memoria)) |
 
 Aura no ofrece resultados iguales con cualquier modelo: la pestaña **Cerebro** y el botón **Probar** del selector dicen
@@ -62,12 +63,17 @@ Rust y las Build Tools solo hacen falta para compilar.
    archivo es el original, compara su huella con la SHA-256 de las notas de la versión:
    `(Get-FileHash .\AuraSentinel_<versión>_x64-setup.exe).Hash`.
 3. Se instala en `%LOCALAPPDATA%\AuraSentinel`, sin permisos de administrador.
-4. Instala Bionic o LM Studio y, si no los tienes, Edge o Chrome. Python no hace falta: si no encuentra `uv` ni
-   Python 3.12, el motor descarga `uv` (verificado con su SHA-256) y este trae Python 3.12.
+4. Instala Edge o Chrome si no los tienes. Python no hace falta: si no encuentra `uv` ni Python 3.12, el motor
+   descarga `uv` (verificado con su SHA-256) y este trae Python 3.12. El cerebro no lo trae el instalador: es
+   Basalt (paso 6) o, si lo prefieres, LM Studio o Bionic.
 5. Abre Aura → **Configuración → Motor → Instalar motor**: crea el entorno de Python del motor y pasa sus pruebas.
    No cambia la configuración MCP de Bionic ni de LM Studio. Al terminar, pulsa **Comprobar de nuevo**.
-6. Descarga el modelo con `descargar_modelo.bat` (en `%LOCALAPPDATA%\AuraSentinel\motor`) y, con Bionic abierto,
-   ejecuta `cargar_modelo.bat` en esa misma carpeta para ajustarlo a tu VRAM.
+6. **Cerebro.** En un equipo con RTX 40, 8 GB de VRAM y 32 GB de RAM, la primera vez Aura te lleva sola a
+   **Configuración → Cerebro** y te propone instalar Basalt: pulsa **Instalar Basalt**, revisa las piezas y confirma.
+   Al terminar, Aura lo enciende. Si no quieres Basalt o falla, pulsa **Usar LM Studio**: entonces descarga el modelo
+   con `descargar_modelo.bat` (en `%LOCALAPPDATA%\AuraSentinel\motor`) y, con Bionic abierto, ejecuta
+   `cargar_modelo.bat` en esa misma carpeta para ajustarlo a tu VRAM. Esos dos `.bat` son solo para LM Studio o
+   Bionic.
 
 ### Desde el código
 
@@ -85,7 +91,7 @@ y [Arrancar](#arrancar).
 | Build Tools de Visual Studio con «Desarrollo para el escritorio con C++» | compilar Rust en Windows | https://visualstudio.microsoft.com/visual-cpp-build-tools/ |
 | WebView2 Runtime (viene con Windows 11) | ventana de la app | https://developer.microsoft.com/microsoft-edge/webview2/ |
 | `uv` o Python 3.12 (opcional: si faltan, `instalar.bat` descarga `uv` y Python 3.12) | entorno del motor | https://docs.astral.sh/uv/ |
-| Bionic o LM Studio (o Basalt, opcional) | sirve el modelo (puertos 1235 / 1234; Basalt, 8088) | https://lmstudio.ai/ |
+| Basalt (RTX 40; lo instala Aura) o, si no, Bionic o LM Studio | sirve el modelo (puertos Basalt 8088, Bionic 1235, LM Studio 1234) | https://lmstudio.ai/ |
 | Edge o Chrome | el agente prueba ahí las páginas web | ya instalado en Windows |
 | GPU NVIDIA (recomendado) y ~32 GB de RAM | velocidad del modelo (con menos, ver [Equipos con menos memoria](#equipos-con-menos-memoria)) | |
 | ~30 GB libres en disco | modelo y visión 17,7 GB, compilación de Rust ~8 GB, dependencias ~0,5 GB | |
@@ -104,15 +110,22 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
 2. `npm install` de la interfaz.
 3. Instala el motor (`motor\instalar.bat`): crea `motor\.venv`, instala sus dependencias y pasa sus pruebas.
    No toca el MCP de Bionic ni de LM Studio (opcional: `motor\instalar.bat --mcp`).
-4. Descarga y verifica el modelo recomendado (`motor\descargar_modelo.bat`: Qwen3.6-35B-A3B
-   UD-Q3_K_XL, 16,8 GB, y su visión, 0,9 GB, desde Hugging Face; reanuda si se corta y comprueba el SHA-256).
-5. Con Bionic abierto, lo ajusta a tu equipo (`motor\cargar_modelo.bat`): mide la VRAM, elige el contexto que
-   cabe y cuántas capas de expertos del modelo van a la RAM/CPU, y aplica los ajustes de chat en Bionic.
+4. Elige el cerebro. Si la GPU es una RTX 40 con 8 GB de VRAM y 32 GB de RAM, usa **Basalt**: no hace falta LM Studio
+   ni descargar nada ahora, porque la primera vez que abras Aura te lleva a **Configuración → Cerebro** para
+   instalarlo. En cualquier otro equipo, o con `-LMStudio`, el cerebro es LM Studio o Bionic: descarga y verifica
+   el modelo recomendado (`motor\descargar_modelo.bat`: Qwen3.6-35B-A3B UD-Q3_K_XL, 16,8 GB, y su visión, 0,9 GB,
+   desde Hugging Face; reanuda si se corta y comprueba el SHA-256).
+5. Solo con LM Studio o Bionic, y con Bionic abierto, lo ajusta a tu equipo (`motor\cargar_modelo.bat`): mide la VRAM,
+   elige el contexto que cabe y cuántas capas de expertos del modelo van a la RAM/CPU, y aplica los ajustes de chat
+   en Bionic.
 
-Opciones: `-Si` (sin preguntas), `-SinModelo` (deja la descarga para después), `-SinVision`.
+Opciones: `-Si` (sin preguntas), `-SinModelo` (deja la descarga para después), `-SinVision`, `-LMStudio` (usa LM Studio
+o Bionic aunque el equipo admita Basalt).
 Qué cambia exactamente en Bionic/LM Studio y cómo deshacerlo: [`motor\LEEME.md`](motor/LEEME.md).
 
 #### Ajustes de Bionic recomendados
+
+Solo si usas Bionic o LM Studio como cerebro; con Basalt no hacen falta.
 
 - Activa su servidor local (puerto 1235; LM Studio usa 1234). Aura usa el que responda.
 - Desactiva la voz (Voxtral) si no la usas: ocupa 2-5 GB de VRAM que el modelo aprovecha para el contexto.
@@ -120,7 +133,8 @@ Qué cambia exactamente en Bionic/LM Studio y cómo deshacerlo: [`motor\LEEME.md
 
 #### Arrancar
 
-`start.bat`: comprueba Bionic, pone al día las dependencias, libera el puerto 1420 si quedó ocupado por una
+`start.bat`: comprueba qué cerebro responde (Basalt, Bionic o LM Studio; si ninguno, avisa de que Aura enciende
+Basalt al abrirse), pone al día las dependencias, libera el puerto 1420 si quedó ocupado por una
 ejecución anterior, compila (la primera vez unos minutos) y abre Aura. En **Configuración → Motor** debe salir
 «Motor instalado y listo».
 
@@ -135,22 +149,26 @@ una vez.
 **Desde el código:** `git pull` y `start.bat` (instala solo lo que cambió). Si cambiaron las dependencias del motor,
 `motor\instalar.bat`.
 
-## El cerebro: LM Studio, Bionic o Basalt
+## El cerebro: Basalt, LM Studio o Bionic
 
 El «cerebro» es el programa que ejecuta el modelo en tu equipo. La barra de estado dice cuál responde
-(«LM Studio ✓», «Bionic ✓», «Basalt ✓») o avisa con «Sin cerebro ✗». En **Configuración → Cerebro** se ven la GPU,
-la memoria y el disco libre del equipo y se elige cuál usar.
+(«Basalt ✓», «Bionic ✓», «LM Studio ✓») o avisa con «Sin cerebro ✗». En **Configuración → Cerebro** se ven la GPU,
+la memoria y el disco libre del equipo y se elige cuál usar. Si responden varios, Aura usa el primero de esta
+lista: Basalt, Bionic, LM Studio.
 
-**LM Studio o Bionic (recomendado para casi todos).** Instálalo, descarga un modelo con soporte de herramientas y
-activa su servidor local; Aura lo detecta.
-
-**Basalt (opcional, solo NVIDIA RTX 40).** Si tu equipo sirve, la pestaña muestra **Instalar Basalt**. Enseña cada
+**Basalt (por defecto en equipos NVIDIA RTX 40 con 8 GB de VRAM y 32 GB de RAM).** Si tu equipo cumple eso y no
+elegiste otra cosa, Basalt es el cerebro propuesto: la primera vez que abres Aura te lleva a **Configuración →
+Cerebro** con **Instalar Basalt**, y al terminar lo enciende solo. Si falla, aparece **Usar LM Studio**. Enseña cada
 pieza con su tamaño y su origen y pide confirmación antes de descargar: Basalt 0.7.2-ada.6, sus dependencias de
 Python, cuBLAS 13 y el modelo Qwen4 35B NVFP4 (32 GB). Las versiones y las huellas SHA-256 están fijas, se puede
 cancelar, las descargas continúan donde quedaron y lo que ya estaba instalado no se toca. Si falta Visual C++
 Redistributable, ofrece la página de descarga de Microsoft.
 
-Si prefieres instalarlo a mano:
+**LM Studio o Bionic (el camino para cualquier otro equipo, o si prefieres otro modelo).** Instálalo, descarga un
+modelo con soporte de herramientas (el recomendado es Qwen3.6-35B-A3B, con `motor\descargar_modelo.bat`) y activa su
+servidor local; Aura lo detecta. También sirve si quieres probar un modelo distinto del que trae Basalt.
+
+Si prefieres instalar Basalt a mano:
 
 1. Instala lo que Basalt necesita: Python 3.12, Visual C++ Redistributable y cuBLAS 13 (`cublas64_13.dll` y
    `cublasLt64_13.dll`, incluidas en CUDA Toolkit 13; también vale copiarlas en `bin\` de Basalt).
@@ -167,8 +185,8 @@ Si prefieres instalarlo a mano:
    con Aura.
 5. Elige **Carpeta de Basalt** y **Archivo del modelo**, pulsa **Guardar** y después **Encender Basalt**.
 
-Con la casilla **Encender Basalt al abrir Aura** (apagada de fábrica), Aura lo enciende al abrirse si Basalt es el
-cerebro elegido. Aura no enciende Basalt si hay una misión en curso, si el puerto 8088 está ocupado o si LM Studio
+Con la casilla **Encender Basalt al abrir Aura** (encendida de fábrica; se puede apagar), Aura lo enciende al
+abrirse si Basalt es el cerebro elegido. Aura no enciende Basalt si hay una misión en curso, si el puerto 8088 está ocupado o si LM Studio
 tiene un modelo cargado, y **Apagar Basalt** solo apaga el que ella encendió. Con 8 GB de VRAM no cargues un modelo
 en los dos a la vez. Probado únicamente en una RTX 4060 de 8 GB con 32 GB de RAM.
 
@@ -379,7 +397,8 @@ borra tu perfil ni tus proyectos (tampoco el `.venv` del motor: bórralo a mano 
 | «Port 1420 is already in use» | `start.bat` ya cierra el servidor viejo de Aura; si es otro programa, te dice cuál cerrar |
 | «Aura ya está abierta» al compilar | cierra la ventana de Aura y vuelve a ejecutar `start.bat` |
 | «falta instalarlo (su entorno de Python)» | Configuración → Motor → Instalar motor, o `setup.ps1` |
-| «Sin cerebro ✗» o «No responde Bionic (:1235) ni LM Studio (:1234)» | abre Bionic o LM Studio y activa su servidor local, o enciende Basalt en Configuración → Cerebro |
+| «Sin cerebro ✗» o «No responde ningún servidor (Basalt :8088 / Bionic :1235 / LM Studio :1234)» | enciende Basalt en Configuración → Cerebro (o instálalo ahí), o abre Bionic o LM Studio y activa su servidor local |
+| Basalt no sirve en mi equipo o no quiero instalarlo | en Configuración → Cerebro pulsa **Usar LM Studio**, o ejecuta `setup.ps1 -LMStudio` |
 | Basalt no enciende | pulsa **Ver por qué**; revisa Python 3.12, Visual C++ Redistributable, cuBLAS 13 y las dos rutas guardadas en Configuración → Cerebro |
 | Moviste la carpeta de Basalt o el modelo | elige las rutas nuevas y pulsa **Guardar**; en la carpeta de Basalt, `py -3.12 -m venv .venv` rehace las rutas del entorno |
 | El modelo no aparece en la barra superior | reinicia Bionic tras la descarga y ejecuta `motor\cargar_modelo.bat` |

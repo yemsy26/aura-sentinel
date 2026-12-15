@@ -5,6 +5,14 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [Sin publicar] (Basalt como cerebro por defecto)
+
+- **Nuevo:** en un equipo con RTX 40, 8 GB de VRAM y 32 GB de RAM, Basalt es el cerebro propuesto: la primera vez Aura abre Configuración → Cerebro con la instalación, enciende Basalt al terminar y, si falla, ofrece **Usar LM Studio**.
+- **Cambiado:** **Encender Basalt al abrir Aura** viene marcada de fábrica; el motor prueba primero Basalt (:8088), luego Bionic y LM Studio.
+- **Cambiado:** `setup.ps1` detecta si el equipo admite Basalt: si sí, no pide LM Studio ni descarga el modelo de LM Studio; si no, o con `-LMStudio`, sigue el camino de antes. `start.bat` comprueba qué cerebro responde. README y LEEME presentan Basalt como camino principal y LM Studio/Bionic como alternativa.
+- **Probado:** con pruebas automáticas (incluido `setup.ps1` con una GPU simulada).
+- **No probado:** con la aplicación instalada, en un equipo sin Basalt ni en un primer arranque real de punta a punta.
+
 ## [4.13.63] — 2026-12-14 (proyectos grandes y cierre de tareas)
 
 - **Arreglado:** un resumen de la conversación ya no se vuelve a resumir; en tareas largas se perdía el avance.

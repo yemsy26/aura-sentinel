@@ -10,12 +10,16 @@ cd /d "%~dp0"
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 
 echo.
-echo Comprobando Bionic (LM Studio) en http://127.0.0.1:1235 ...
-curl -s -o nul http://127.0.0.1:1235/api/v1/models
-if errorlevel 1 (
-    echo [AVISO] Bionic no responde. Abrelo antes de enviar misiones: el modelo se carga alli.
+echo Comprobando el cerebro (Basalt :8088, Bionic :1235, LM Studio :1234) ...
+set "CEREBRO="
+curl -s -o nul http://127.0.0.1:8088/v1/models && set "CEREBRO=Basalt"
+if not defined CEREBRO curl -s -o nul http://127.0.0.1:1235/api/v1/models && set "CEREBRO=Bionic"
+if not defined CEREBRO curl -s -o nul http://127.0.0.1:1234/api/v1/models && set "CEREBRO=LM Studio"
+if defined CEREBRO (
+    echo [OK] %CEREBRO% disponible.
 ) else (
-    echo [OK] Bionic disponible.
+    echo [INFO] Ningun cerebro encendido todavia. Con Basalt, Aura lo enciende sola al abrirse y la primera vez te lleva
+    echo        a Configuracion - Cerebro para instalarlo. Con Bionic o LM Studio, abrelo y activa su servidor local.
 )
 
 echo.

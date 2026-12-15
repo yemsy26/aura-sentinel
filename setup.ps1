@@ -1,10 +1,13 @@
 ﻿# Instalación completa de Aura Sentinel en un equipo nuevo (Windows 10/11 x64), tras clonar el repositorio:
-#   powershell -ExecutionPolicy Bypass -File setup.ps1 [-Si] [-SinModelo] [-SinVision]
+#   powershell -ExecutionPolicy Bypass -File setup.ps1 [-Si] [-SinModelo] [-SinVision] [-LMStudio]
 # 1) comprueba lo necesario, 2) dependencias de la interfaz, 3) el motor (Agente Local: entorno de Python,
-# dependencias, pruebas y registro en Bionic/LM Studio), 4) descarga el modelo (16,8 GB + 0,9 GB de visión) y
-# 5) lo ajusta a tu VRAM en Bionic (capas de expertos a la RAM/CPU, contexto que cabe) con sus ajustes de chat.
+# dependencias y pruebas), 4) y 5) el cerebro:
+#   - Equipo con RTX 40, 8 GB de VRAM y 32 GB de RAM: el cerebro es Basalt. Estos dos pasos se saltan: Aura lo instala
+#     sola la primera vez que se abre (Configuración → Cerebro), con cada pieza y su tamaño a la vista.
+#   - Otro equipo, o con -LMStudio: el cerebro es LM Studio o Bionic. Se descarga el modelo (16,8 GB + 0,9 GB de
+#     visión) y se ajusta a tu VRAM (capas de expertos a la RAM/CPU, contexto que cabe) con sus ajustes de chat.
 # Se puede repetir: lo que ya está hecho se salta. No pide permisos de administrador.
-param([switch]$Si, [switch]$SinModelo, [switch]$SinVision)
+param([switch]$Si, [switch]$SinModelo, [switch]$SinVision, [switch]$LMStudio)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8   # tildes bien también si la salida va a un archivo
@@ -57,8 +60,26 @@ $edge = @(@("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$
 if ($edge) { Ok "Navegador para probar las páginas web: $(Split-Path -Leaf $edge[0])" } else { Aviso "Sin Edge ni Chrome: el agente no podrá probar páginas web." }
 $gpu = Version nvidia-smi '--query-gpu=name,memory.total', '--format=csv,noheader'
 if ($gpu) { Ok "GPU: $gpu" } else { Aviso "Sin GPU NVIDIA detectada: el modelo irá en CPU (mucho más lento)." }
-if (Test-Path "$env:USERPROFILE\.lmstudio") { Ok "LM Studio / Bionic instalado" }
-else { Falta "Bionic o LM Studio: https://lmstudio.ai/ (ábrelo una vez para que cree su carpeta)"; $bloquea = $true }
+# Basalt es el cerebro por defecto si el equipo lo admite: los mismos criterios que Configuración → Cerebro.
+$cap = Version nvidia-smi '--query-gpu=compute_cap', '--format=csv,noheader'
+$vram = if ("$gpu" -match '(\d+) MiB') { [int]$Matches[1] } else { 0 }
+$ram = try { [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) } catch { 0 }
+$porqueNo = if (-not $gpu) { 'no se detecta una GPU NVIDIA' }
+    elseif ("$cap".Trim() -ne '8.9') { 'la GPU no es una RTX 40, la única serie para la que está hecho Basalt-Ada' }
+    elseif ($vram -lt 8000) { "la GPU tiene $vram MiB de VRAM y hacen falta 8 GB" }
+    elseif ($ram -lt 31) { "el equipo tiene $ram GB de RAM y hacen falta 32" }
+    else { $null }
+$basalt = -not $porqueNo -and -not $LMStudio
+$lmstudio = Test-Path "$env:USERPROFILE\.lmstudio"
+if ($basalt) {
+    Ok "Cerebro: Basalt (el equipo lo admite). Aura lo instala la primera vez que se abre, en Configuración → Cerebro."
+    if ($lmstudio) { Ok "LM Studio / Bionic también instalado: sirve para usar cualquier otro modelo" }
+    else { Aviso "LM Studio no está instalado: con Basalt no hace falta. Solo sirve para usar otros modelos: https://lmstudio.ai/" }
+} else {
+    if ($porqueNo) { Aviso "Basalt no sirve en este equipo ($porqueNo): el cerebro será LM Studio o Bionic." }
+    if ($lmstudio) { Ok "LM Studio / Bionic instalado" }
+    else { Falta "Bionic o LM Studio: https://lmstudio.ai/ (ábrelo una vez para que cree su carpeta)"; $bloquea = $true }
+}
 if ($bloquea) { Write-Host "`nInstala lo que falta y vuelve a ejecutar setup.ps1." -ForegroundColor Red; exit 1 }
 
 Paso "2/5 Dependencias de la interfaz (npm)"
@@ -73,31 +94,40 @@ Paso "3/5 Motor: Agente Local (entorno de Python, dependencias, pruebas)"
 if ($LASTEXITCODE) { Falta "La instalación del motor falló (mira el mensaje de arriba)."; exit 1 }
 Ok "Motor instalado en $motor"
 
-Paso "4/5 Modelo del agente (Qwen3.6-35B-A3B, de agente.json)"
-$argumentos = @(); if ($SinVision) { $argumentos += '--sin-vision' }
-if ($SinModelo) { Aviso "Saltado (-SinModelo). Después: motor\descargar_modelo.bat"; $pendiente += 'motor\descargar_modelo.bat' }
-elseif (Pregunta "¿Descargar o comprobar ahora el modelo? (si falta son 17,7 GB; si ya está, solo se verifica)") {
-    & $py -m agente.descargar @argumentos
-    if ($LASTEXITCODE) { Aviso "La descarga no terminó: vuelve a ejecutar motor\descargar_modelo.bat (continúa donde se quedó)."; $pendiente += 'motor\descargar_modelo.bat' }
-} else { $pendiente += 'motor\descargar_modelo.bat' }
-
-Paso "5/5 Ajuste a tu equipo en Bionic"
-$puerto = Bionic
-if (-not $puerto) {
-    Aviso "Bionic no responde (puerto 1235; LM Studio usa 1234). Ábrelo y activa su servidor local; después ejecuta motor\cargar_modelo.bat."
-    $pendiente += 'abrir Bionic y ejecutar motor\cargar_modelo.bat'
-} elseif ($pendiente -contains 'motor\descargar_modelo.bat') {
-    Aviso "Sin el modelo descargado no se puede ajustar: después de descargarlo, ejecuta motor\cargar_modelo.bat."
-    $pendiente += 'motor\cargar_modelo.bat'
+Paso "4/5 Cerebro: modelo del agente"
+if ($basalt) {
+    Ok "Con Basalt el modelo (Qwen4 35B A3B NVFP4, 32 GB) se descarga desde Aura, no aquí: es la tarea de Instalar Basalt."
+    $pendiente += 'abrir Aura con start.bat: la primera vez te lleva a Configuración → Cerebro para instalar Basalt (32 GB de descarga)'
 } else {
-    Ok "Bionic responde en :$puerto"
-    Write-Host "  Midiendo la VRAM y cargando el modelo (la primera vez tarda unos minutos)..."
-    & $py -m agente.modelo cargar
-    if ($LASTEXITCODE) {
-        Aviso "No se pudo cargar. Si Bionic no ve el modelo recién descargado, reinícialo y ejecuta motor\cargar_modelo.bat."
+    $argumentos = @(); if ($SinVision) { $argumentos += '--sin-vision' }
+    if ($SinModelo) { Aviso "Saltado (-SinModelo). Después: motor\descargar_modelo.bat"; $pendiente += 'motor\descargar_modelo.bat' }
+    elseif (Pregunta "¿Descargar o comprobar ahora el modelo? (si falta son 17,7 GB; si ya está, solo se verifica)") {
+        & $py -m agente.descargar @argumentos
+        if ($LASTEXITCODE) { Aviso "La descarga no terminó: vuelve a ejecutar motor\descargar_modelo.bat (continúa donde se quedó)."; $pendiente += 'motor\descargar_modelo.bat' }
+    } else { $pendiente += 'motor\descargar_modelo.bat' }
+}
+
+Paso "5/5 Ajuste del cerebro a tu equipo"
+if ($basalt) {
+    Ok "Basalt no necesita ajuste: Aura lo enciende con la configuración probada para tu GPU."
+} else {
+    $puerto = Bionic
+    if (-not $puerto) {
+        Aviso "Bionic no responde (puerto 1235; LM Studio usa 1234). Ábrelo y activa su servidor local; después ejecuta motor\cargar_modelo.bat."
+        $pendiente += 'abrir Bionic y ejecutar motor\cargar_modelo.bat'
+    } elseif ($pendiente -contains 'motor\descargar_modelo.bat') {
+        Aviso "Sin el modelo descargado no se puede ajustar: después de descargarlo, ejecuta motor\cargar_modelo.bat."
         $pendiente += 'motor\cargar_modelo.bat'
     } else {
-        & $py -m agente.instalar --configurar-modelo auto
+        Ok "Bionic responde en :$puerto"
+        Write-Host "  Midiendo la VRAM y cargando el modelo (la primera vez tarda unos minutos)..."
+        & $py -m agente.modelo cargar
+        if ($LASTEXITCODE) {
+            Aviso "No se pudo cargar. Si Bionic no ve el modelo recién descargado, reinícialo y ejecuta motor\cargar_modelo.bat."
+            $pendiente += 'motor\cargar_modelo.bat'
+        } else {
+            & $py -m agente.instalar --configurar-modelo auto
+        }
     }
 }
 
@@ -106,7 +136,5 @@ if ($pendiente) {
     Write-Host "Instalado, con pasos pendientes:" -ForegroundColor Yellow
     $pendiente | Select-Object -Unique | ForEach-Object { Write-Host "  - $_" -ForegroundColor Yellow }
 } else { Write-Host "Todo listo." -ForegroundColor Green }
-Write-Host @"
-Recomendado en Bionic: desactivar la voz (Voxtral) si no la usas: ocupa 2-5 GB de VRAM que el modelo aprovecha.
-Arranca Aura con start.bat. Guía completa: README.md (sección Instalación en un equipo nuevo).
-"@
+if (-not $basalt) { Write-Host "Recomendado en Bionic: desactivar la voz (Voxtral) si no la usas: ocupa 2-5 GB de VRAM que el modelo aprovecha." }
+Write-Host "Arranca Aura con start.bat. Guía completa: README.md (sección Instalación en un equipo nuevo)."

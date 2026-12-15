@@ -28,10 +28,11 @@ echo [info] Motores complementarios predeterminados (Sat-hibrido-rust: se descar
 ".venv\Scripts\python.exe" -m agente.complementos asegurar
 echo [1/2] Pruebas internas...
 ".venv\Scripts\python.exe" -m unittest discover -s tests || goto :error
-echo [2/2] Ajustes para Bionic y LM Studio...
+echo [2/2] Ajustes para Bionic y LM Studio (solo si los usas; con Basalt no cambian nada)...
 ".venv\Scripts\python.exe" -m agente.instalar %* || goto :error
 echo.
-echo [OK] Instalado. Siguiente: cargar_modelo.bat y luego agente.bat "C:\ruta\de\tu\proyecto"
+echo [OK] Instalado. Con Basalt (RTX 40): abre Aura, que lo instala desde Configuracion - Cerebro.
+echo      Con Bionic o LM Studio: cargar_modelo.bat y luego agente.bat "C:\ruta\de\tu\proyecto"
 goto :fin
 
 rem Sin uv en el equipo: baja la version fijada de su repositorio oficial y solo la usa si cuadra su SHA-256.

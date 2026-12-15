@@ -1,18 +1,21 @@
 # Agente Local (motor de Aura Sentinel)
 
-Agente de programación 100 % local para Bionic / LM Studio: planifica, escribe, ejecuta, verifica (tests, web en
+Agente de programación 100 % local para Basalt, Bionic o LM Studio: planifica, escribe, ejecuta, verifica (tests, web en
 Edge sin ventana, juegos pygame, capturas de pantalla) y corrige hasta que funciona. Es el motor de las misiones de
 Aura Sentinel (carpeta `motor/` del repositorio) y también se usa solo, en consola o como MCP. Funciona con cualquier
-modelo con tool-calling: `agente.json` viene con `"modelo": "auto"` (el cargado o el elegido en Aura). El recomendado,
-el que se descarga, es **Qwen3.6-35B-A3B UD-Q3_K_XL** (MoE) con visión, probado en una RTX 4060 de 8 GB con 32 GB de
-RAM. `python -m agente --probar-modelo CLAVE` (el botón **Probar** de Aura) dice si otro modelo sirve y por qué.
+modelo con tool-calling: `agente.json` viene con `"modelo": "auto"` (el cargado o el elegido en Aura). En un equipo
+con RTX 40 el cerebro por defecto es [Basalt](#basalt-como-servidor) con Qwen4 35B A3B NVFP4; para cualquier otro
+equipo, el recomendado en LM Studio o Bionic es **Qwen3.6-35B-A3B UD-Q3_K_XL** (MoE) con visión. Ambos, probados en
+una RTX 4060 de 8 GB con 32 GB de RAM. `python -m agente --probar-modelo CLAVE` (el botón **Probar** de Aura) dice si otro modelo sirve y por qué.
 Con cada modelo el motor lee su ficha en Bionic/LM Studio: solo apaga el razonamiento si se puede, avisa si no está
 entrenado para herramientas o está muy comprimido, recarga con 16K de contexto como mínimo y entiende las llamadas
 que escriben como texto Qwen, Mistral, Llama, Gemma o en JSON suelto.
 
 ## Instalación (en este o en otro equipo)
 
-Lo más sencillo es `setup.ps1` en la raíz del repositorio: hace todo lo de abajo. A mano, desde esta carpeta:
+Lo más sencillo es `setup.ps1` en la raíz del repositorio: hace todo lo de abajo. A mano, desde esta carpeta
+(los pasos 2 a 5 son solo para LM Studio o Bionic; con Basalt, Aura instala su modelo en **Configuración →
+Cerebro**):
 
 1. `instalar.bat`: crea `.venv` con Python 3.12 e instala las versiones exactas de `requisitos.txt` (`mcp`, `ruff`,
    `vulture`, `playwright`...). Usa `uv` aunque no esté en el PATH; si no hay, descarga `uv` 0.13.0 de su
@@ -26,7 +29,7 @@ Lo más sencillo es `setup.ps1` en la raíz del repositorio: hace todo lo de aba
 4. `cargar_modelo.bat`: mide tu VRAM y deja el modelo cargado con el mayor contexto que cabe (ver más abajo).
 5. `.venv\Scripts\python.exe -m agente.instalar --configurar-modelo auto`: ajustes de chat del modelo en Bionic.
 
-Requisitos: Windows 10/11, Python 3.11+ o `uv`, Bionic o LM Studio, Edge o Chrome. Con GPU NVIDIA va mucho más
+Requisitos: Windows 10/11, Python 3.11+ o `uv`, Basalt (RTX 40; lo instala Aura) o Bionic o LM Studio, Edge o Chrome. Con GPU NVIDIA va mucho más
 rápido; el MoE necesita ~10 GB de RAM libre para sus expertos.
 
 ## Qué cambia en Bionic / LM Studio (y cómo deshacerlo)
@@ -330,20 +333,21 @@ El proceso conserva la conversación entre tareas, como la consola. Todo lo que 
 
 ## Configuración (`agente.json`)
 
-`servidor`/`modelo` en `auto` usan Bionic (:1235) o LM Studio (:1234) y el LLM cargado.
-Opcional: [Basalt](#basalt-como-servidor-opcional) (:8088). `muestreo` usa los valores
+`servidor`/`modelo` en `auto` usan el primero que responda: [Basalt](#basalt-como-servidor) (:8088), Bionic (:1235)
+o LM Studio (:1234), y el LLM cargado. `muestreo` usa los valores
 de Qwen para código (temperature 0.6, top_k 20) con `repeat_penalty` 1.05 contra bucles. `carga.margen_vram_mib`
 es la VRAM que se deja libre para Windows y otras apps. Si cambias de modelo, `cargar_modelo.bat --modelo CLAVE`
 lo mide la primera vez (2 cargas de prueba) y lo recuerda en `.cache_modelos.json` (`--remedir` para repetir).
 
-## Basalt como servidor opcional
+## Basalt como servidor
 
-Si hay un servidor Basalt escuchando en `127.0.0.1:8088` (otro puerto: pon su dirección en `servidor`), Aura lo usa
-sin puente: su modelo sale en el selector y, en `auto`, se usa cuando Bionic y LM Studio no tienen ninguno cargado.
+Basalt es el cerebro por defecto en equipos con GPU NVIDIA RTX 40, 8 GB de VRAM o más y 32 GB de RAM. Si hay un
+servidor Basalt escuchando en `127.0.0.1:8088` (otro puerto: pon su dirección en `servidor`), Aura lo usa sin
+puente: su modelo sale en el selector y, en `auto`, es el primero que se prueba, antes que Bionic y LM Studio.
 
-- Aura no lo instala ni descarga modelos. Desde la 4.13.47 la aplicación puede encenderlo y apagarlo
-  (**Configuración → Cerebro**); el motor por sí solo no lo hace. Basalt carga su modelo con el primer pedido.
-  Instalación paso a paso: [README](../README.md#el-cerebro-lm-studio-bionic-o-basalt).
+- La aplicación instala Basalt y su modelo (**Configuración → Cerebro**, también la primera vez que se abre) y lo
+  enciende al abrirse; el motor por sí solo no lo instala ni lo enciende. Basalt carga su modelo con el primer
+  pedido. Instalación paso a paso: [README](../README.md#el-cerebro-basalt-lm-studio-o-bionic).
 - El contexto es el `max-context` de su configuración (el agente necesita al menos `carga.contexto_min`).
 - Para ver imágenes, el modelo necesita `"vision": "dynamic"` en esa configuración.
 - Con 8 GB de VRAM no tengas a la vez un modelo cargado en Bionic y otro en Basalt.
