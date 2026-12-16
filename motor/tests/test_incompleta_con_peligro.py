@@ -56,6 +56,17 @@ class IncompletaConPeligro(base.Temporal):
             with self.subTest(marca[:20]):
                 self.assertTrue(grande.INCOMPLETA.match(bloque + marca))
 
+    def test_las_marcas_cuentan_tras_el_estado_del_motor(self):
+        from agente.cierre_honesto import bloque_de_estado
+        peligro = self.bloque()  # una vez: cada self.agente() deja parches que solo el último tearDown para
+        for estado in (bloque_de_estado(["verificar deja 2 errores", "pruebas: 1 fallan y 9 pasan"], []),
+                       bloque_de_estado([], ["verificar sin errores", "9 pruebas pasan"])):
+            for marca in MARCAS:
+                with self.subTest(estado[:30] + marca[:20]):
+                    self.assertTrue(grande.INCOMPLETA.match(peligro + estado + marca))
+                    self.assertTrue(grande.INCOMPLETA.match(estado + marca))
+            self.assertIsNone(grande.INCOMPLETA.match(estado + "Hecho."))
+
     def test_un_resumen_normal_tras_el_aviso_no_es_incompleta(self):
         bloque = self.bloque()
         for resumen in ("Programa terminado.", "Hecho.\nDetenido el servidor de pruebas.",

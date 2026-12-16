@@ -30,6 +30,7 @@ from . import (
 from . import mapa as mapa_repo
 from .autoria import Autoria, es_ejecutable
 from .borrados import aviso, peligrosos
+from .cierre_honesto import ULTIMOS_HECHOS
 from .contexto import MARCA_RECORTE
 from .en_curso import sello
 from .estado_motor import MENSAJE as BLOQUEO_ESTADO
@@ -1816,7 +1817,8 @@ class Herramientas:
                                      idiomas_parcial=self.idiomas_parcial, ejecutar=ejecutar, ya_estaba=ya_estaba,
                                      abrir_docker=self._abrir_docker)
         subcarpeta = ruta not in ("", ".") and (self.raiz / ruta).is_dir()  # un archivo verifica todo el proyecto
-        self.verificacion = {"paso": self.paso, "errores": errores, "informe": informe, "ruta": ruta if subcarpeta else "."}
+        self.verificacion = {"paso": self.paso, "errores": errores, "informe": informe, "ruta": ruta if subcarpeta else ".",
+                             "hechos": ULTIMOS_HECHOS.get(str(self.raiz), {})}
         if errores == 0 and VIEJOS in informe:  # no es un estado «sin errores»: sin checkpoint al que volver
             self.paso_prueba = self.paso
             informe += ("\nSin errores de esta tarea. No toques los que ya estaban salvo que te lo hayan pedido. "

@@ -39,7 +39,8 @@ from .verificacion import informe_proyecto, muertos_ahora
 # Respuesta de una tarea que no quedó terminada: el motor la anota como interrumpida, el modo grande da la parte por fallida
 # y el evento «fin» dice «incompleta». Delante puede ir el bloque [PELIGRO…] del motor, que acaba en «]» (m4223).
 AVISO_PELIGRO = r"\[PELIGRO:[^\n]*\n(?:- [^\n]*\n)*- [^\n]*\]\n"
-INCOMPLETA = re.compile(rf"(?:{AVISO_PELIGRO})?"
+AVISO_ESTADO = r"\[ESTADO:[^\n]*(?:\n- [^\n]*)*\]\n"  # lo que el motor midió al cerrar (cierre_honesto.py)
+INCOMPLETA = re.compile(rf"(?:{AVISO_PELIGRO})?(?:{AVISO_ESTADO})?"
                         r"(Error del modelo|Detenido|Se alcanzó el máximo|\[AVISO: la tarea termina SIN)")
 
 EXPLICITO = re.compile(r"^\s*/grande\b|\bmodo grande\b", re.IGNORECASE)
@@ -478,7 +479,7 @@ def _una_parte(agente, estado: dict, k: int) -> tuple[bool, str]:
     if h.verificacion["errores"] > 0:
         return False, "la verificación tiene errores nuevos:\n" + h.verificacion["informe"][:1500]
     # El bloque [PELIGRO…] no es lo que hizo la parte y se comía el recorte: el informe final lo pone una vez (m4226).
-    parte["resumen"] = " ".join(re.sub(rf"\A{AVISO_PELIGRO}", "", respuesta).split())[:280]
+    parte["resumen"] = " ".join(re.sub(rf"\A(?:{AVISO_PELIGRO})?(?:{AVISO_ESTADO})?", "", respuesta).split())[:280]
     parte["sin_revision"] = agente.sin_revisor
     previo = estado.get("git")
     parte["commit"] = _commit(h, estado, f"Parte {k}/{n}: {parte['titulo']}", parte["sucios_antes"])

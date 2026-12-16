@@ -29,6 +29,7 @@ from pathlib import Path
 
 from . import ecosistemas
 from .borrados import aviso, peligrosos
+from .cierre_honesto import ULTIMOS_HECHOS, contar_pruebas
 from .esquemas import ESQUEMAS
 from .idiomas import verificar_idiomas
 from .proyecto import IGNORAR, Informe, archivos, carpeta_vacia, cola, correr_texto, ignorado, normalizar, relativa
@@ -727,11 +728,30 @@ def lineas_repetidas(raiz: Path, rutas: list[Path], inf: Informe) -> None:
                     break
 
 
+def _pruebas_sin_recoger(raiz: Path, rutas: list[Path], tests: list[Path]) -> list[str]:
+    """Archivos con pruebas (TestCase o test_*) cuyo nombre ni pytest ni unittest recogen: nadie las ejecuta."""
+    if any(t.name in NOMBRES_DE_PRUEBAS_SUELTOS for t in tests):
+        return []  # pytest recibe todas las pruebas por su nombre
+    return [relativa(p, raiz) for p in rutas
+            if p.stem not in ("conftest", "setup", "__init__") and not (p.name.startswith("test_") or p.name.endswith("_test.py"))
+            and p.name not in NOMBRES_DE_PRUEBAS_SUELTOS and _con_pruebas(p) and _es_de_pruebas(p, raiz)]
+
+
+def _es_de_pruebas(p: Path, raiz: Path) -> bool:
+    """Por el nombre (check_, prueba, spec) o la carpeta; un módulo cualquiera con una clase TestCase suelta no cuenta."""
+    return bool(re.search(r"(?i)(check|prueba|spec|tests?)", p.stem)) or "test" in "/".join(p.relative_to(raiz).parts[:-1]).lower()
+
+
 def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> None:
     # test.py y tests.py también, si definen pruebas: el nombre que eligió Aura en una entrega con 17 pruebas, que así nunca se
     # corrieron. Un test.py que solo lanza test_app.py (m4133_neg3, p3_neg3) no es una prueba: pytest lo importaría y fallaría.
     tests = [p for p in rutas if p.name.startswith("test_") or p.name.endswith("_test.py") or "tests" in p.parts
              or (p.name in NOMBRES_DE_PRUEBAS_SUELTOS and _con_pruebas(p))]
+    sin_recoger = _pruebas_sin_recoger(raiz, rutas, tests)
+    hechos = inf.hechos["pruebas"] = {"archivos": len(tests), "corridas": False, "sin_recoger": sin_recoger}
+    for rel in sin_recoger:
+        inf.avisos.append(f"{rel} define pruebas pero pytest no lo recoge (el nombre debe ser test_*.py o *_test.py): "
+                          "esas pruebas no se ejecutan nunca, y un «todos pasan» no las incluye.")
     if not tests:
         if len([p for p in rutas if p.stem not in ("setup", "conftest")]) >= 1:
             inf.avisos.append("No hay tests (test_*.py). Crea tests que importen tu código y comprueben los requisitos.")
@@ -765,6 +785,9 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
     cmd = ([python, "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider", *suelto] if codigo == 0
            else [python, "-m", "unittest", "discover", "-p", "test*.py"])
     codigo, salida = correr_texto(cmd, raiz, 180, env)
+    if codigo is not None:
+        hechos["corridas"] = True
+        hechos.update(contar_pruebas(salida))
     if codigo is None:
         inf.errores.append("Los tests no terminan en 180 s (¿bucle infinito o esperan input()?).")
     elif codigo == 5 and "pytest" in cmd:
@@ -2818,6 +2841,7 @@ def verificar(raiz: Path, python: str, ruta: str = ".", segundos: int = 8, maxim
     """Devuelve (informe, número de errores). previos = errores y avisos normalizados que ya estaban: no cuentan.
     ejecutar=False: no lanza nada del proyecto, solo lo analiza (código ajeno que la tarea no ha cambiado).
     ya_estaba: en una auditoría, dice si un error lo tenía ya el código: se enseña, pero no cuenta."""
+    ULTIMOS_HECHOS.pop(str(raiz), None)
     inf = informe_proyecto(raiz, python, ruta, segundos, idiomas_parcial, previos, ejecutar, abrir_docker)
     if isinstance(inf, str):
         return inf, 1
@@ -2828,6 +2852,7 @@ def verificar(raiz: Path, python: str, ruta: str = ".", segundos: int = 8, maxim
     if ya_estaba:
         inf.viejos = [e for e in inf.errores if ya_estaba(e)]
         inf.errores = [e for e in inf.errores if e not in inf.viejos]
+    ULTIMOS_HECHOS[str(raiz)] = inf.hechos
     return inf.texto(maximo), len(inf.errores)
 
 

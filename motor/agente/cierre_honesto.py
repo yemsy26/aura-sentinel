@@ -1,0 +1,86 @@
+"""Cierre honesto: lo que el motor midió manda sobre lo que el modelo cuenta.
+
+Aura dijo «todo CUMPLE» y «todo pasando (39/40)» con un test fallando, con pruebas que nadie ejecutaba y con errores de
+verificar sin resolver. Aquí no hay un modelo que opine: el motor guarda lo que midió (pruebas pasadas y falladas), lo
+contrasta con las cifras del resumen y, al cerrar, escribe delante del resumen qué quedó sin resolver.
+"""
+import re
+
+# Lo último que midió verificar por carpeta del proyecto: {"pruebas": {"archivos", "corridas", "pasan", "fallan", ...}}.
+ULTIMOS_HECHOS: dict[str, dict] = {}
+
+_NUM = r"(\d{1,5})"
+_PRUEBAS = r"(?:tests?|pruebas|pruebas\s+unitarias)"
+FRACCION = re.compile(rf"(?i){_NUM}\s*/\s*{_NUM}\s*(?:{_PRUEBAS}|casos)\b")
+NUMERO_PASA = re.compile(rf"(?i)\b{_NUM}\s*(?:{_PRUEBAS})\s*(?:pasan|pasaron|pasando|ok|correct[oa]s|verdes|exitos[oa]s|passed)\b"
+                         rf"|\b{_NUM}\s+passed\b|\b{_NUM}\s+(?:{_PRUEBAS})\s+(?:de\s+\w+\s+)?(?:en\s+verde|pasan)\b")
+TODOS_PASAN = re.compile(rf"(?i)\btod[oa]s\s+(?:l[oa]s\s+)?{_PRUEBAS}\s+(?:\w+\s+){{0,2}}(?:pasan|pasaron|pasando|ok|correct[oa]s|verdes|"
+                         rf"exitos[oa]s)\b|\b{_PRUEBAS}\s+(?:pasan|pasaron)\s+(?:todos|todas|al\s+100)\b|\b100\s*%\s+(?:de\s+)?(?:las\s+)?{_PRUEBAS}")
+MENCIONA_FALLO = re.compile(r"(?i)\b(?:fall\w+|fail\w*|errores?|roto|rota|pendiente\w*|sin\s+resolver|no\s+pasa\w*)\b")
+
+
+def contar_pruebas(salida: str) -> dict:
+    """{"pasan": n, "fallan": n} con lo que dice pytest o unittest al final de su salida; vacío si no se entiende."""
+    cola = "\n".join(salida.splitlines()[-12:])
+    if m := re.search(r"Ran (\d+) tests?", cola):
+        total = int(m.group(1))
+        f = re.search(r"failures=(\d+)", cola)
+        e = re.search(r"errors=(\d+)", cola)
+        fallan = (int(f.group(1)) if f else 0) + (int(e.group(1)) if e else 0)
+        return {"pasan": max(total - fallan, 0), "fallan": fallan}
+    pasan = re.search(r"(\d+) passed", cola)
+    fallan = [int(x) for x in re.findall(r"(\d+) (?:failed|errors?)\b", cola)]
+    if pasan or fallan:
+        return {"pasan": int(pasan.group(1)) if pasan else 0, "fallan": sum(fallan)}
+    return {}
+
+
+def contradicciones_de_pruebas(resumen: str, hechos: dict | None) -> list[str]:
+    """Cifras o afirmaciones del resumen sobre las pruebas que lo medido contradice. Solo lo que no admite otra lectura:
+    «todos pasan» con una fallada, más pruebas de las que existen, o «pasan» sin que se haya ejecutado ninguna."""
+    if not hechos or not hechos.get("archivos"):
+        return []  # sin verificación al día, o sin pruebas de Python: puede haber otras (npm, cargo) que el motor no mide
+    todos = bool(TODOS_PASAN.search(resumen))
+    fracciones = [(int(a), int(b)) for a, b in FRACCION.findall(resumen)]
+    numeros = [int(x) for m in NUMERO_PASA.findall(resumen) for x in m if x]
+    if not (todos or fracciones or numeros):
+        return []
+    if not hechos.get("corridas"):
+        return ["el resumen dice que las pruebas pasan y el motor no pudo ejecutarlas (verificar no llegó a correrlas)"]
+    pasan, fallan = hechos.get("pasan"), hechos.get("fallan")
+    if pasan is None:
+        return []
+    fuera = []
+    reconoce = bool(MENCIONA_FALLO.search(resumen))
+    if fallan and not reconoce:
+        fuera.append(f"el resumen dice que las pruebas pasan y el motor midió {pasan} pasan y {fallan} FALLAN")
+    elif fallan and (todos or any(a == b for a, b in fracciones)):
+        fuera.append(f"el resumen dice que pasan todas y el motor midió {fallan} fallada(s) de {pasan + fallan}")
+    existen = pasan + fallan
+    inflado = [n for n in numeros if n > existen] + [b for _, b in fracciones if b > existen]
+    if inflado:
+        fuera.append(f"el resumen cuenta {max(inflado)} pruebas y el motor solo encontró {existen}")
+    return fuera
+
+
+def pendientes_de_verificar(informe: str, tope: int = 3) -> list[str]:
+    """La primera línea de los primeros errores de la sección ERRORES del informe de verificar (Informe.texto)."""
+    items, dentro = [], False
+    for linea in informe.splitlines():
+        if linea.startswith("ERRORES ("):
+            dentro = True
+        elif dentro and re.match(r"(?:AVISOS \(|OK:|PREEXISTENTES \(|NO EJECUTADO|\[\.\.\.|\S.*\(\d+; no son)", linea):
+            break
+        elif dentro and linea.startswith("- "):
+            items.append(re.sub(r"\s+", " ", linea[2:])[:200])
+    return items[:tope]
+
+
+def bloque_de_estado(pendientes: list[str], comprobado: list[str]) -> str:
+    """Lo primero que lee el usuario: terminado, o terminado con lo que el motor sabe que sigue sin resolver."""
+    if pendientes:
+        return ("[ESTADO: TERMINADO CON PENDIENTES. Esto lo midió el motor y NO está resuelto, diga lo que diga el resumen:\n"
+                + "\n".join(f"- {p}" for p in pendientes) + "]\n")
+    if any(re.search(r"pruebas? pas", c) for c in comprobado):  # «verificar sin errores» solo no merece una línea en cada cierre
+        return "[ESTADO: TERMINADO. Comprobado por el motor: " + "; ".join(comprobado) + ".]\n"
+    return ""

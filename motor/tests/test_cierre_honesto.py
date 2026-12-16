@@ -1,0 +1,188 @@
+"""Cierre honesto: cifras del resumen contra lo que midió el motor, y el estado delante del resumen."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from agente import verificacion
+from agente.cierre_honesto import bloque_de_estado, contar_pruebas, contradicciones_de_pruebas, pendientes_de_verificar
+from agente.proyecto import Informe
+
+OK40 = {"archivos": 3, "corridas": True, "pasan": 40, "fallan": 0}
+FALLA = {"archivos": 3, "corridas": True, "pasan": 39, "fallan": 1}
+
+
+class ContarPruebas(unittest.TestCase):
+    def test_pytest(self):
+        self.assertEqual(contar_pruebas("....\n39 passed, 1 failed in 2.1s"), {"pasan": 39, "fallan": 1})
+        self.assertEqual(contar_pruebas("1 failed, 20 passed in 1s"), {"pasan": 20, "fallan": 1})
+        self.assertEqual(contar_pruebas("40 passed in 2s"), {"pasan": 40, "fallan": 0})
+
+    def test_unittest(self):
+        self.assertEqual(contar_pruebas("Ran 12 tests in 0.1s\n\nOK"), {"pasan": 12, "fallan": 0})
+        self.assertEqual(contar_pruebas("Ran 12 tests in 0.1s\n\nFAILED (failures=2, errors=1)"), {"pasan": 9, "fallan": 3})
+
+    def test_no_se_entiende(self):
+        self.assertEqual(contar_pruebas("nada"), {})
+
+
+class Contradicciones(unittest.TestCase):
+    def test_todo_pasa_con_una_fallada(self):  # el caso del taller: «todo pasando (39/40)»
+        self.assertTrue(contradicciones_de_pruebas("Listo, todas las pruebas pasan (39/40).", FALLA))
+        self.assertTrue(contradicciones_de_pruebas("Los 40 tests pasan.", FALLA))
+
+    def test_resumen_que_cuenta_el_fallo_no_se_rechaza(self):
+        self.assertEqual(contradicciones_de_pruebas("39 tests pasan y 1 falla: lo dejo anotado.", FALLA), [])
+
+    def test_cifra_inflada(self):
+        self.assertTrue(contradicciones_de_pruebas("Los 60 tests pasan.", OK40))
+
+    def test_cifra_menor_es_un_subconjunto(self):
+        self.assertEqual(contradicciones_de_pruebas("Los 12 tests de ventas pasan.", OK40), [])
+
+    def test_cifra_exacta(self):
+        self.assertEqual(contradicciones_de_pruebas("40 tests pasan.", OK40), [])
+        self.assertEqual(contradicciones_de_pruebas("Todas las pruebas pasan.", OK40), [])
+
+    def test_sin_afirmar_nada_de_pruebas(self):
+        self.assertEqual(contradicciones_de_pruebas("Hice la pantalla de ventas.", FALLA), [])
+
+    def test_pruebas_no_ejecutadas(self):
+        no = {"archivos": 2, "corridas": False}
+        self.assertTrue(contradicciones_de_pruebas("Todos los tests pasan.", no))
+
+    def test_sin_medida_no_opina(self):
+        for hechos in (None, {}, {"archivos": 0}):  # puede haber pruebas de npm o cargo que el motor no mide
+            self.assertEqual(contradicciones_de_pruebas("Todos los tests pasan.", hechos), [])
+
+
+class Estado(unittest.TestCase):
+    def test_con_pendientes(self):
+        b = bloque_de_estado(["verificar deja 2 errores"], ["40 pruebas pasan"])
+        self.assertIn("TERMINADO CON PENDIENTES", b)
+        self.assertIn("verificar deja 2 errores", b)
+        self.assertNotIn("40 pruebas pasan", b)
+
+    def test_limpio(self):
+        self.assertIn("[ESTADO: TERMINADO. Comprobado por el motor: 40 pruebas pasan; verificar sin errores.]",
+                      bloque_de_estado([], ["40 pruebas pasan", "verificar sin errores"]))
+
+    def test_nada_que_decir(self):
+        self.assertEqual(bloque_de_estado([], []), "")
+        self.assertEqual(bloque_de_estado([], ["verificar sin errores"]), "")
+
+    def test_errores_del_informe(self):
+        inf = Informe()
+        inf.errores = ["a.py:3 mal", "Tests FALLAN (pytest -q):\n    1 failed", "c.py:9 peor", "d.py:1 otro"]
+        inf.avisos = ["algo"]
+        self.assertEqual(pendientes_de_verificar(inf.texto(5000)),
+                         ["a.py:3 mal", "Tests FALLAN (pytest -q):", "c.py:9 peor"])
+
+
+class MedidaEnVerificar(unittest.TestCase):
+    def _proyecto(self, ficheros: dict[str, str]):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        raiz = Path(d.name)
+        for n, t in ficheros.items():
+            (raiz / n).parent.mkdir(parents=True, exist_ok=True)
+            (raiz / n).write_text(t, encoding="utf-8")
+        return raiz
+
+    def _correr(self, raiz):
+        import sys
+        inf = Informe()
+        verificacion.tests_python(raiz, sorted(raiz.rglob("*.py")), sys.executable, inf)
+        return inf
+
+    def test_cuenta_las_que_fallan(self):
+        raiz = self._proyecto({"app.py": "def f():\n    return 1\n",
+                               "test_app.py": "import app\n\n\ndef test_a():\n    assert app.f() == 1\n\n\ndef test_b():\n    assert app.f() == 2\n"})
+        h = self._correr(raiz).hechos["pruebas"]
+        self.assertTrue(h["corridas"])
+        self.assertEqual((h["pasan"], h["fallan"]), (1, 1))
+
+    def test_pruebas_que_nadie_ejecuta(self):
+        raiz = self._proyecto({"app.py": "def f():\n    return 1\n",
+                               "test_app.py": "import app\n\n\ndef test_a():\n    assert app.f() == 1\n",
+                               "tests/check_extra.py": "import app\n\n\ndef test_x():\n    assert app.f() == 3\n"})
+        inf = self._correr(raiz)
+        self.assertEqual([r.replace("\\", "/") for r in inf.hechos["pruebas"]["sin_recoger"]], ["tests/check_extra.py"])
+        self.assertTrue(any("check_extra.py" in a and "no lo recoge" in a for a in inf.avisos))
+
+    def test_un_modulo_con_testcase_suelto_no_es_de_pruebas(self):
+        raiz = self._proyecto({"app.py": "def f():\n    return 1\n",
+                               "test_app.py": "import app\n\n\ndef test_a():\n    assert app.f() == 1\n",
+                               "util.py": "import unittest\n\n\nclass Base(unittest.TestCase):\n    pass\n"})
+        self.assertEqual(self._correr(raiz).hechos["pruebas"]["sin_recoger"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+# ---------------------------------------------------------------- en el bucle: puerta y estado del cierre
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_grande as base
+from test_agente import sin_lecciones_reales
+
+setUpModule = sin_lecciones_reales
+
+
+class EnElBucle(base.Temporal):
+    agente = base.TestFlujo.agente
+
+    def tearDown(self):
+        for p in getattr(self, "parches", []):
+            p.stop()
+        super().tearDown()
+
+    def _tras_verificar(self, errores=0, informe="", hechos=None):
+        base.escribir(self.dir, "app.py", "def f():\n    return 1\n")
+        a = self.agente()
+        a.h.paso = a.h.paso_escritura = a.inicio_tarea = 3
+        a.h.paso_prueba, a.revisiones = 4, 2  # la revisión independiente y la ejecución ya pasaron
+        a.h.verificacion = {"paso": 4, "errores": errores, "informe": informe, "ruta": "", "hechos": {"pruebas": hechos or {}}}
+        return a
+
+    def test_la_puerta_rechaza_la_cifra_inflada_y_solo_una_vez(self):
+        a = self._tras_verificar(0, "OK:", OK40)
+        r = a._puede_terminar(0, 5, "Los 60 tests pasan.")
+        self.assertTrue(r.startswith("RECHAZADO: tu resumen no coincide"), r)
+        self.assertNotIn("no coincide", a._puede_terminar(1, 6, "Los 60 tests pasan."))
+
+    def test_la_puerta_rechaza_el_todo_pasa_si_el_motor_midio_fallos(self):
+        a = self._tras_verificar(0, "OK:", FALLA)  # sin errores de verificar: solo la cifra delata
+        self.assertTrue(a._puede_terminar(0, 5, "Todas las pruebas pasan (40/40).").startswith("RECHAZADO: tu resumen no coincide"))
+
+    def test_la_puerta_deja_pasar_el_resumen_que_cuenta_el_fallo(self):
+        a = self._tras_verificar(1, "ERRORES (corrígelos todos):\n- Tests FALLAN", FALLA)
+        self.assertNotIn("no coincide", a._puede_terminar(0, 5, "39 tests pasan y 1 falla: queda pendiente."))
+
+    def test_verificacion_vieja_no_se_usa_para_contradecir(self):
+        a = self._tras_verificar(0, "", OK40)
+        a.h.paso_escritura = 9  # se escribió después de verificar
+        self.assertIsNone(a._hechos_de_pruebas())
+
+    def test_estado_con_pendientes_delante_del_resumen(self):
+        a = self._tras_verificar(1, "ERRORES (corrígelos todos):\n- app.py:3 mal\n", FALLA)
+        e = a._estado_del_cierre("Listo.")
+        self.assertIn("TERMINADO CON PENDIENTES", e)
+        self.assertIn("app.py:3 mal", e)
+        self.assertIn("1 fallan y 39 pasan", e)
+
+    def test_estado_limpio(self):
+        a = self._tras_verificar(0, "OK:", OK40)
+        e = a._estado_del_cierre("Listo.")
+        self.assertIn("ESTADO: TERMINADO.", e)
+        self.assertIn("40 pruebas pasan", e)
+
+    def test_cambio_posterior_a_la_verificacion_es_pendiente(self):
+        a = self._tras_verificar(0, "OK:", OK40)
+        a.h.paso_escritura = 9
+        self.assertIn("después de la última verificación", a._estado_del_cierre("Listo."))
+
+    def test_sin_codigo_escrito_no_dice_nada(self):
+        a = self.agente()
+        self.assertEqual(a._estado_del_cierre("Hecho."), "")

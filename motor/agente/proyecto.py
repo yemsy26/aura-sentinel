@@ -37,6 +37,7 @@ class Informe:
         self.omitido: list[str] = []  # lo que no se ejecutó por eso
         self.abrir_docker = None  # () -> (abierto, nota); lo pone Herramientas
         self.arriba: set[str] = set()  # avisos que cambian cómo se ve o funciona la web: salen antes que el ruido de ruff
+        self.hechos: dict = {}  # lo que midió el motor (cierre_honesto.py): el resumen del modelo se contrasta con esto
 
     def aviso_arriba(self, texto: str) -> None:
         """Un aviso que no debe quedar enterrado entre veinte de «variable sin usar» (el CDN de la carpeta 33 lo ignoró así)."""

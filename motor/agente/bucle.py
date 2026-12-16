@@ -9,6 +9,7 @@ from pathlib import Path
 from . import en_curso, grande, lecciones, metricas, seleccion
 from . import llm as cliente
 from . import mapa as mapa_repo
+from .cierre_honesto import bloque_de_estado, contradicciones_de_pruebas, pendientes_de_verificar
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
 from .herramientas import Herramientas, archivos_pedidos, archivos_por_crear, despachar
@@ -131,6 +132,7 @@ class Agente:
         self.inicio_tarea = 0
         self._rutas_avisadas: set[str] = set()
         self._interfaz_avisada = False
+        self._cifras_avisadas: set[str] = set()  # contradicciones de pruebas ya devueltas al modelo (una vez cada una)
         self.revisiones = 0
         self.sin_revisor = False  # el revisor no contestó en esta tarea: el cierre lo dice
         self._nativas = False  # el modelo ya ha hecho alguna llamada nativa
@@ -650,7 +652,7 @@ class Agente:
             resumen = ("[AVISO: la tarea termina SIN resolver todos los errores de verificación."
                        f"{self._rescatar()}]\n" + resumen)
         # La puerta deja pasar al cuarto rechazo: el cierre no puede callar que falta lo pedido
-        resumen = self._peligro_borrados() + self._sin_crear() + resumen + self._nota_sin_revisor()
+        resumen = self._peligro_borrados() + self._sin_crear() + self._estado_del_cierre(resumen) + resumen + self._nota_sin_revisor()
         self.ctx.herramienta(c["id"], "Tarea terminada.")
         self._mostrar(paso, "terminar", {}, "Tarea terminada")
         self._medir(c, args, t_llamada, "Tarea terminada.")
@@ -658,6 +660,44 @@ class Agente:
         self._decir(resumen)
         self._log(f"FIN: {resumen}")
         return resumen
+
+    def _hechos_de_pruebas(self) -> dict | None:
+        """Lo que midió la última verificación sobre las pruebas; None si no hay verificación al día de este código."""
+        v = self.h.verificacion
+        if v["paso"] < self.h.paso_escritura or v["paso"] < self.inicio_tarea:
+            return None
+        return v.get("hechos", {}).get("pruebas") or {}
+
+    def _estado_del_cierre(self, resumen: str) -> str:
+        """Delante del resumen del modelo: lo que el motor midió y sigue sin resolver (o que todo lo medido está bien).
+        El modelo cuenta; el motor comprueba (cierre_honesto.py)."""
+        pendientes, bien = [], []
+        faltan = [f for f in sorted(self.requeridos) if not self._existe(f)]
+        if faltan:
+            pendientes.append(f"no existe lo que pidió el usuario: {', '.join(faltan)}")
+        if (plan := [l[6:] for l in self.h.plan_texto().splitlines() if l.startswith("- [ ]")]):
+            pendientes.append(f"{len(plan)} paso(s) del plan sin hacer: " + "; ".join(p[:80] for p in plan[:3]))
+        if self.h.paso_escritura >= self.inicio_tarea and self._mtime_codigo() > 0:
+            v = self.h.verificacion
+            if v["paso"] < self.h.paso_escritura or v["paso"] < self.inicio_tarea:
+                pendientes.append("se cambió código después de la última verificación: el estado final no se comprobó")
+            elif v["errores"] > 0:
+                pendientes.append(f"verificar deja {v['errores']} error(es) sin resolver: " + " | ".join(pendientes_de_verificar(v["informe"])))
+            else:
+                bien.append("verificar sin errores")
+            pruebas = self._hechos_de_pruebas()
+            if pruebas:
+                if pruebas.get("fallan"):
+                    pendientes.append(f"pruebas: {pruebas['fallan']} fallan y {pruebas.get('pasan', 0)} pasan")
+                elif pruebas.get("corridas") and pruebas.get("pasan"):
+                    bien.append(f"{pruebas['pasan']} pruebas pasan" if pruebas["pasan"] != 1 else "1 prueba pasa")
+                for rel in pruebas.get("sin_recoger", [])[:3]:
+                    pendientes.append(f"{rel} tiene pruebas que nadie ejecuta (nombre no recogido por pytest)")
+            previa = self._revision_previa()
+            if previa and not previa["aprobado"]:
+                pendientes.append("la última revisión independiente pidió cambios y no quedó aprobada")
+            pendientes += [f"el resumen no coincide con lo medido: {c}" for c in contradicciones_de_pruebas(resumen, pruebas)]
+        return bloque_de_estado(pendientes, bien)
 
     def _anotar_escrito(self, nombre: str, args: dict, resultado: str, m: _Marcha) -> None:
         ruta = str(args.get("ruta") or args.get("nombre") or "")
@@ -815,6 +855,11 @@ class Agente:
             # registro.log corta cada llamada a 300 caracteres: sin el resumen entero no se podía saber si fue justo.
             self._log("RESUMEN RECHAZADO (contraseña):\n" + resumen)
             return "RECHAZADO: " + malas
+        if escribio and (cifras := [c for c in contradicciones_de_pruebas(resumen, self._hechos_de_pruebas())
+                                    if c not in self._cifras_avisadas]):
+            self._cifras_avisadas.update(cifras)  # una vez cada una: si el motor se equivoca, la segunda pasa
+            return ("RECHAZADO: tu resumen no coincide con lo que midió el motor: " + "; ".join(cifras) + ". Ejecuta las pruebas "
+                    "y cuenta lo que salga de verdad; si algo falla, dilo en el resumen. Vuelve a llamar a terminar.")
         if (escribio and not self._interfaz_avisada
                 and (falta := interfaz_dicha_sin_ver(self.h.raiz, resumen, getattr(self.h, "vistas", [])))):
             self._interfaz_avisada = True  # una sola vez: si de verdad no se puede ver, la segunda pasa
