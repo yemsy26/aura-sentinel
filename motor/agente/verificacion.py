@@ -32,6 +32,7 @@ from .borrados import aviso, peligrosos
 from .cierre_honesto import ULTIMOS_HECHOS, contar_pruebas
 from .esquemas import ESQUEMAS
 from .idiomas import verificar_idiomas
+from .invariantes import documentos_sin_guardia
 from .proyecto import IGNORAR, Informe, archivos, carpeta_vacia, cola, correr_texto, ignorado, normalizar, relativa
 from .recorrido_web import (
     campos_sin_formulario,
@@ -2897,6 +2898,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         bat_solo_ayuda(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         modo_depuracion(raiz, pys, inf)
+        documentos_sin_guardia(raiz, pys, inf)
         if base == raiz:
             codigo_muerto(raiz, pys, inf, previos=previos)
         else:  # una subcarpeta: quien usa sus funciones puede estar fuera
