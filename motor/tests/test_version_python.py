@@ -127,3 +127,20 @@ class PistaEnEjecutarTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PistaPorFalloDeCodigo(unittest.TestCase):
+    def test_import_roto_por_version_avisa_del_entorno(self):
+        with tempfile.TemporaryDirectory() as d:
+            raiz = Path(d)
+            (raiz / "pyproject.toml").write_text('[project]\nname="x"\nrequires-python = ">=3.13"\n', encoding="utf-8")
+            salida = "ImportError: cannot import name 'deprecated' from 'warnings'"
+            pista = vp.pista_de_salida(raiz, "py", salida, version=lambda _p: (3, 12, 12))
+            self.assertIn("ENTORNO", pista)
+
+    def test_sin_desajuste_no_dice_nada(self):
+        with tempfile.TemporaryDirectory() as d:
+            raiz = Path(d)
+            (raiz / "pyproject.toml").write_text('[project]\nname="x"\nrequires-python = ">=3.10"\n', encoding="utf-8")
+            salida = "SyntaxError: invalid syntax"
+            self.assertEqual(vp.pista_de_salida(raiz, "py", salida, version=lambda _p: (3, 12, 12)), "")

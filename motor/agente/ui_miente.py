@@ -13,6 +13,8 @@ import ast
 import re
 from pathlib import Path
 
+from .proyecto import archivos
+
 CLAMA = re.compile(r"^(enviar|notificar|avisar|mandar|send|notify)(_|$)", re.IGNORECASE)
 HONESTA = re.compile(r"simul|mock|stub|placeholder|demo|sin enviar|no env[ií]a",
                      re.IGNORECASE)
@@ -26,6 +28,7 @@ REGISTRO = re.compile(r"(log|logs|audit\w*|bitacora|sqlite_\w+)$", re.IGNORECASE
 ORM = re.compile(r"^\s*(?:from|import)\s+(?:sqlalchemy|flask_sqlalchemy|django|peewee|sqlmodel|pony|tortoise)", re.MULTILINE)
 SQL_DINAMICO = re.compile(r"\b(?:FROM|JOIN|INTO)\s+\{", re.IGNORECASE)
 LIMITE = 5
+PANTALLA_DICE = re.compile(r"\b(?:notificad[oa]s?|avisad[oa]s?|enviad[oa]s?)\b|se (?:envi[oó]|notific[oó]|avis[oó])", re.IGNORECASE)
 
 
 def _nombre_llamada(c: ast.Call) -> str:
@@ -88,12 +91,25 @@ def tablas_sin_leer(raiz: Path, pys: list[Path]) -> list[tuple[str, int, str]]:
     return [(a, n, t) for t, (a, n) in escritas.items() if t not in leidas and not REGISTRO.search(t)]
 
 
+def pantallas_que_lo_dicen(raiz: Path) -> list[str]:
+    """«ruta:línea» de las plantillas que muestran «notificado/enviado/avisado» (m4306: el modelo arreglaba el mensaje
+    flash y dejaba la plantilla mintiendo)."""
+    salida = []
+    for h in archivos(raiz, ".html"):
+        for n, linea in enumerate(h.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if PANTALLA_DICE.search(linea) and "{#" not in linea:
+                salida.append(f"{h.relative_to(raiz).as_posix()}:{n}")
+    return salida[:3]
+
+
 def ui_que_miente(raiz: Path, pys: list[Path], inf) -> None:
+    pantallas = pantallas_que_lo_dicen(raiz)
+    donde = f" Revisa también lo que dicen estas pantallas: {', '.join(pantallas)}." if pantallas else ""
     for archivo, linea, nombre in funciones_que_no_envian(raiz, pys)[:LIMITE]:
         inf.aviso_arriba(
             f"{archivo}:{linea} «{nombre}» dice que envía/notifica pero no envía nada (solo toca la base o no hace nada): "
             "si la pantalla muestra «enviado/notificado» por eso, miente. O hazlo de verdad, o que la pantalla diga "
-            "«pendiente de avisar» y deje a una persona confirmarlo (botón «ya avisé»).")
+            "«pendiente de avisar» y deje a una persona confirmarlo (botón «ya avisé»)." + donde)
     for archivo, linea, tabla in tablas_sin_leer(raiz, pys)[:LIMITE]:
         inf.aviso_arriba(
             f"{archivo}:{linea} la tabla «{tabla}» se escribe pero ningún código la lee: lo que guarda no se muestra ni se usa. "

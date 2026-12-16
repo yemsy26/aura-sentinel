@@ -20,7 +20,8 @@ Version = tuple[int, ...]
 PREFERIDOS = (12, 13, 11, 10, 9, 8, 14)  # el que más ruedas (wheels) de paquetes tiene primero
 OPERADOR = re.compile(r"^\s*(~=|==|!=|<=|>=|<|>)\s*(\d+(?:\.\d+)*)(\.\*)?\s*$")
 PIP_PIDE = re.compile(r"(?:requires a different Python|Requires-Python|requires Python|does not satisfy Python"
-                      r"|No matching distribution found|python_requires)", re.IGNORECASE)
+                      r"|No matching distribution found|python_requires"
+                      r"|SyntaxError|cannot import name|ImportError: |AttributeError: module)", re.IGNORECASE)
 PIP_ESPECIFICACION = re.compile(r"(?:not in|Requires-Python|requires Python|does not satisfy Python)\s*'?\"?"
                                 r"((?:\s*(?:~=|==|!=|<=|>=|<|>)\s*\d+(?:\.\d+)*(?:\.\*)?\s*,?)+)", re.IGNORECASE)
 

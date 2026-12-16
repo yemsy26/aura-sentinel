@@ -97,6 +97,15 @@ class EnElInforme(unittest.TestCase):
             self.assertEqual(len(inf.arriba), 1)
             self.assertIn("enviar_aviso", next(iter(inf.arriba)))
 
+    def test_senala_la_plantilla_que_lo_dice(self):
+        with tempfile.TemporaryDirectory() as d:
+            raiz, pys = _proyecto(d, app="def enviar_aviso(x):\n    return True\n")
+            (raiz / "templates").mkdir()
+            (raiz / "templates" / "o.html").write_text("<p>ok</p>\n<span>✓ Cliente notificado</span>\n", encoding="utf-8")
+            inf = Informe()
+            ui_que_miente(raiz, pys, inf)
+            self.assertIn("templates/o.html:2", next(iter(inf.arriba)))
+
     def test_limite(self):
         with tempfile.TemporaryDirectory() as d:
             codigo = "".join(f"def enviar_{i}(x):\n    return True\n" for i in range(9))
