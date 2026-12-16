@@ -5,6 +5,17 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.65] — 2026-12-16 (cierre honesto del motor)
+
+- **Nuevo:** al terminar una tarea el motor mide él mismo las pruebas y antepone a `[ESTADO]` lo que sigue sin resolverse; ya no se puede cerrar con «todo bien» mientras haya fallos pendientes.
+- **Nuevo:** aviso de **versión de Python**: si el proyecto pide una versión que el equipo no tiene, el primer comando que falle por eso recibe el aviso con la solución (usar el intérprete que ya hay o crear el entorno con `uv` y la versión pedida) en vez de bajar el requisito o reescribir el código. Con Qwen4: 2/2 arreglan creando el entorno, antes 0/4.
+- **Nuevo:** aviso de **documentos con reglas rotas** (líneas en documentos cerrados, cobros sin saldo, facturas vacías): 4/4 en el taller y sin falsos positivos.
+- **Nuevo:** aviso de **pantalla que miente**: funciones `enviar_/notificar_/avisar_` que solo escriben en la base, y las plantillas que dicen «notificado» o «enviado» (se señala el archivo y la línea). Mejora moderada con Qwen4 (1 de 2 la arregla del todo, antes 0/2).
+- **Arreglado (verificador):** la pantalla de cambio de contraseña ya no se toma por un login, y si no se pudo comprobar se avisa como «NO CONCLUYENTE»; el taller pasó de 20 a 6 minutos y de 29 a 9.
+- **Arreglado:** el contexto usado se actualiza en cada paso.
+- **Probado:** con pruebas automáticas (motor 1725) y mediciones con Basalt + Qwen4 en proyectos de prueba.
+- **No probado:** con la aplicación instalada ni con Qwen3.6; la pantalla que miente se arregla del todo solo en parte de las corridas.
+
 ## [4.13.64] — 2026-12-15 (Basalt como cerebro por defecto)
 
 - **Nuevo:** en un equipo con RTX 40, 8 GB de VRAM y 32 GB de RAM, Basalt es el cerebro propuesto: la primera vez Aura abre Configuración → Cerebro con la instalación, enciende Basalt al terminar y, si falla, ofrece **Usar LM Studio**.
