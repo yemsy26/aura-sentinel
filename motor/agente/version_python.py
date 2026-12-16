@@ -147,6 +147,9 @@ def requisitos(raiz: Path, pys: list[Path]) -> list[Requisito]:
 
 def version_de(python: str) -> Version | None:
     """La versión del intérprete que se va a usar (None si no se puede saber)."""
+    if python.lower() in ("python", "python.exe"):
+        # Sin esto Windows busca antes en la carpeta del propio motor y da SU Python (3.12), no el que usará cmd (m4307).
+        python = shutil.which("python") or python
     try:
         r = subprocess.run([python, "-c", "import sys;print('%d.%d.%d'%sys.version_info[:3])"], check=False, capture_output=True,
                            text=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
