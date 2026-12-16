@@ -1041,7 +1041,7 @@ def _con_navegador(base: str, log: Path, accesos: list[tuple[str, str]], abrir, 
     from playwright.sync_api import sync_playwright
 
     r = {"errores": [], "avisos_js": [], "usuario": None, "sin_entrar": False, "secciones": 0, "formularios": 0,
-         "menu_quieto": [], "nuevo_sin_campos": [], "registro": False, "otro_puerto": None, "clave_a_la_vista": False,
+         "menu_quieto": [], "nuevo_sin_campos": [], "registro": False, "otro_puerto": None, "clave_a_la_vista": False, "cambio_clave": False,
          "login_invisible": None, "sin_autorizacion": []}
     hoy, malas, js, desde, fallidas = date.today().isoformat(), [], [], [log.stat().st_size], []
     puerto = urllib.parse.urlsplit(base).port
@@ -1099,6 +1099,14 @@ def _con_navegador(base: str, log: Path, accesos: list[tuple[str, str]], abrir, 
             def visible_clave() -> bool:
                 return pag.locator("input[type=password]:visible").count() > 0
 
+            def entrar_visible() -> bool:
+                """Después de entrar: ¿sigue a la vista la pantalla de entrar? Una pantalla de «cambia tu contraseña» (primer
+                acceso obligado) también tiene campos de contraseña, pero con 2 o más y sin campo de usuario: es haber entrado."""
+                claves = pag.locator("input[type=password]:visible").count()
+                if claves < 2:
+                    return claves > 0
+                return pag.locator("input[type=text]:visible, input[type=email]:visible").count() > 0
+
             def pantalla() -> list:
                 try:
                     return pag.evaluate(PANTALLA)
@@ -1137,9 +1145,11 @@ def _con_navegador(base: str, log: Path, accesos: list[tuple[str, str]], abrir, 
                     if len(r["errores"]) > errores:
                         break  # entrar da un 500: ese error ya lo dice todo
                     # Una entrega dejaba a la vista la pantalla de entrar (su CSS ganaba a .hidden) y la app salía debajo.
-                    debajo = visible_clave() and len(pag.evaluate(LISTAR, "menu")) >= menu_antes + 3
-                    if not visible_clave() or debajo:
+                    sigue = entrar_visible()
+                    debajo = sigue and len(pag.evaluate(LISTAR, "menu")) >= menu_antes + 3
+                    if not sigue or debajo:
                         r["usuario"], r["clave_a_la_vista"] = usuario, debajo
+                        r["cambio_clave"] = not sigue and visible_clave()
                         break
                     intento["usuario"] = None  # este intento no valió: lo que respondió la API ya no cuenta
                 # La página llamaba a la API en http://127.0.0.1:5000 fijo y aquí la web escucha en otro puerto.

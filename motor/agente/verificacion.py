@@ -1161,7 +1161,11 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
         inf.avisos.append(f"{rel}: errores de JavaScript en la página: " + " | ".join(nav["avisos_js"][:3]))
     if r["rotos"]:
         inf.avisos.append(f"{rel}: enlaces que dan 404: {', '.join(r['rotos'][:5])}")
-    if len(inf.errores) == antes:
+    if nav and nav.get("cambio_clave"):
+        inf.avisos.append(f"{rel}: NO CONCLUYENTE: al entrar como {nav['usuario']} la web pide cambiar la contraseña antes de "
+                          "seguir, y esta prueba no la cambia: lo de dentro (menús, formularios) no se pudo recorrer, así que "
+                          "no se sabe si funciona. Pruébalo tú, o con una prueba que cambie la contraseña y siga.")
+    elif len(inf.errores) == antes:
         hecho = (f"{nav['secciones']} secciones y {nav['formularios']} formularios guardados con el navegador" if nav
                  else f"{r['paginas']} páginas y {r['formularios']} formularios enviados")
         inf.ok.append(f"{rel}: usé la web de verdad: {hecho}" + (f" entrando como {r['usuario']}" if r["usuario"] else "")
