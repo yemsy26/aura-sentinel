@@ -43,6 +43,8 @@ from .recorrido_web import (
     variables_sin_pasar,
 )
 from .seguridad import modo_depuracion, pruebas_borran_la_base, seguridad_web
+from .ui_miente import ui_que_miente
+from .version_python import comprobar as version_python_pedida
 
 BIN = Path(sys.executable).parent  # ruff.exe y vulture.exe del venv del agente
 LIMITE_ORDEN = 30_000  # Windows corta una orden en 32.767 caracteres (WinError 206 si se pasa)
@@ -2899,6 +2901,9 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         seguridad_web(raiz, pys, inf)
         modo_depuracion(raiz, pys, inf)
         documentos_sin_guardia(raiz, pys, inf)
+        if inf.ejecutar:  # lanza el Python del equipo para saber su versión
+            version_python_pedida(raiz, pys, python, inf)
+        ui_que_miente(raiz, pys, inf)
         if base == raiz:
             codigo_muerto(raiz, pys, inf, previos=previos)
         else:  # una subcarpeta: quien usa sus funciones puede estar fuera

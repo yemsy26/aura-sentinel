@@ -26,6 +26,7 @@ from . import (
     mcp_cliente,
     pantalla,
     procesos,
+    version_python,
 )
 from . import mapa as mapa_repo
 from .autoria import Autoria, es_ejecutable
@@ -418,6 +419,7 @@ class Herramientas:
         self._plan_en_memoria: list[str] | None = None  # None: manda plan.md
         self.avisar_cb = None               # avisar_cb(texto): aviso para el usuario; lo conecta el bucle
         self.fallos_desde_verde = 0
+        self.pistas_python = 0
         self.evidencia: list[str] = []      # comandos ejecutados en la tarea y su resultado (para revisar)
         self.preguntar_cb = None            # preguntar_cb(pregunta, opciones) -> respuesta; lo conecta el bucle
         self.preguntas = 0
@@ -1154,7 +1156,15 @@ class Herramientas:
             self.fallos_desde_verde += 1
         texto = decodificar(salida).strip() or "(sin salida)"
         return (f"exit={codigo} ({time.time() - t0:.1f}s)\n{recortar(texto, self.max_chars)}{abierto}{de_docker}"
-                + (self._sugerir_restaurar() if codigo else ""))
+                + (self._sugerir_restaurar() if codigo else "") + (self._pista_python(texto) if codigo else ""))
+
+    def _pista_python(self, salida: str) -> str:
+        """Si el comando falló porque el Python del equipo no es el que pide el proyecto, di cómo arreglarlo (m4306)."""
+        if self.pistas_python >= 3 or not version_python.PIP_PIDE.search(salida):
+            return ""
+        pista = version_python.pista_de_salida(self.raiz, self.python_proyecto(), salida)
+        self.pistas_python += bool(pista)
+        return pista
 
     def _abrir_docker(self) -> tuple[bool, str]:
         """(abierto ahora, qué decir). Con Docker en marcha: (False, '') y no cambia nada."""
