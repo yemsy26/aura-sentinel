@@ -282,7 +282,7 @@ def _ventas_en_tabla(texto: str) -> tuple[int, str] | None:
     return None
 
 
-def _valor(campo: dict, hoy: str) -> str | None:
+def valor_de_campo(campo: dict, hoy: str) -> str | None:
     """Lo que escribiría alguien que usa bien la web; None si el campo no se envía."""
     tipo, nombre = campo["tipo"], (campo.get("name") or "").lower()
     if tipo in ("submit", "button", "image", "reset", "file"):
@@ -332,7 +332,7 @@ def _rellenar(form: dict, hoy: str, usuario: str | None = None, clave: str | Non
             if nombre in radios:
                 continue
             radios.add(nombre)
-        valor = clave if (clave is not None and c["tipo"] == "password") else _valor(c, hoy)
+        valor = clave if (clave is not None and c["tipo"] == "password") else valor_de_campo(c, hoy)
         if usuario is not None and c["tipo"] in ("text", "email") and not any(d[1] == usuario for d in datos):
             valor = usuario
         if valor == "" and "required" in c and c["tipo"] != "hidden":
@@ -1184,7 +1184,7 @@ def _con_navegador(base: str, log: Path, accesos: list[tuple[str, str]], abrir, 
                             r["nuevo_sin_campos"].append({"texto": nuevo["texto"], "seccion": texto, "js": js[:1]})
                     datos = []
                     for c in pag.evaluate(LISTAR, "campos"):
-                        valor = None if BUSCADOR.search(c["name"]) else _valor(c, hoy)
+                        valor = None if BUSCADOR.search(c["name"]) else valor_de_campo(c, hoy)
                         if valor is None:
                             continue
                         campo = pag.locator(f"[data-aura-i='{c['i']}']")
@@ -1289,7 +1289,7 @@ def _lineas_con_navegador(base: str, log: Path, usuario: str | None, clave: str 
                 for c in pag.evaluate(LISTAR, "campos"):
                     if c["tipo"] == "select":  # una línea con un producto sin stock no es lo que hace quien vende
                         c = {**c, "opciones": [o for o in c["opciones"] if not SIN_STOCK.search(o["texto"])]}
-                    valor = None if BUSCADOR.search(c["name"]) else _valor(c, hoy)
+                    valor = None if BUSCADOR.search(c["name"]) else valor_de_campo(c, hoy)
                     if valor is None:
                         continue
                     campo = pag.locator(f"[data-aura-i='{c['i']}']")
@@ -1571,7 +1571,7 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                     if valor is None:
                         if c["tipo"] == "select":
                             c = {**c, "opciones": [o for o in c["opciones"] if not SIN_STOCK.search(o["texto"])]}
-                        valor = None if BUSCADOR.search(c["name"]) or (buscador and CALCULADO.search(c["name"])) else _valor(c, hoy)
+                        valor = None if BUSCADOR.search(c["name"]) or (buscador and CALCULADO.search(c["name"])) else valor_de_campo(c, hoy)
                         if c["tipo"] == "select" and not es_producto(c) and valor is not None and valor != c["value"]:
                             defecto = next((o for o in c["opciones"] if o["valor"] == c["value"] and not o["desactivada"]), None)
                             if defecto is not None and not OPCION_VACIA.search(defecto["texto"] or ""):  # una opción de verdad («Sin cliente»), no «Selecciona…»

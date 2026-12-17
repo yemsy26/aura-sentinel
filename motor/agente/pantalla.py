@@ -469,6 +469,12 @@ def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
                              pregunta, getattr(h, "cfg_llm", None))
     getattr(h, "vistas", []).append(que)
     mal = bool(problemas) or bool(juicio and re.search(r"VISUAL:\s*PROBLEMAS", juicio, re.IGNORECASE))
+    if (malas := getattr(h, "vistas_mal", None)) is not None:  # el cierre cuenta lo que sigue mal aunque el modelo lo descarte
+        if mal:
+            dicho = (problemas[0] if problemas else re.sub(r"\s*VISUAL:\s*\w+\s*", " ", juicio or "").strip())
+            malas[que] = (getattr(h, "paso", 0), " ".join(dicho.split())[:160])
+        else:
+            malas.pop(que, None)
     partes = [f"VISUAL: {'PROBLEMAS' if mal else 'OK'} en {que} ({fuente})", f"Captura: {h.rel(png)}"]
     if problemas:
         partes.append("Comprobación automática:\n" + "\n".join(f"- {x}" for x in problemas))

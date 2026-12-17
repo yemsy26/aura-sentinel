@@ -413,6 +413,7 @@ class Herramientas:
         self.leidos: dict[Path, tuple] = {}  # leído desde la línea 1 en la tarea: (mtime, tamaño, última línea)
         self.inicio_tarea = 0
         self.vistas: list[str] = []  # páginas capturadas con ver_pantalla en esta tarea
+        self.vistas_mal: dict[str, tuple[int, str]] = {}  # página con «VISUAL: PROBLEMAS» sin resolver: (paso, qué dijo)
         self.checkpoints: list[dict] = []   # estados que pasaron verificar sin errores
         self._sin_checkpoints = False       # checkpoints.json no se puede escribir: los puntos están solo en memoria
         self._sin_plan_anterior = False     # plan_anterior.md no se puede escribir: el plan viejo se borra sin guardarlo
@@ -449,6 +450,7 @@ class Herramientas:
         self.no_existen.clear()
         self.leido_web.clear()
         self.vistas.clear()
+        self.vistas_mal.clear()
         self.enlaces_web.clear()
         self.seguidos_404.clear()
         self.preguntas = 0

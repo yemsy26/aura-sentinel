@@ -700,6 +700,11 @@ class Agente:
             if previa and not previa["aprobado"]:
                 pendientes.append("la última revisión independiente pidió cambios y no quedó aprobada")
             pendientes += [f"el resumen no coincide con lo medido: {c}" for c in contradicciones_de_pruebas(resumen, pruebas)]
+        for que, (paso_visto, dicho) in list(getattr(self.h, "vistas_mal", {}).items())[:3]:
+            if paso_visto < self.inicio_tarea:
+                continue
+            despues = " (se cambió código después y no se volvió a mirar)" if self.h.paso_escritura > paso_visto else ""
+            pendientes.append(f"la última captura de {que} (ver_pantalla) marcó PROBLEMAS{despues}: {dicho}")
         pendientes += self.h.pendientes_python(con_pruebas=bool((self._hechos_de_pruebas() or {}).get("corridas")))
         return bloque_de_estado(pendientes, bien)
 

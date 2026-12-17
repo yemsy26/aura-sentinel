@@ -40,6 +40,7 @@ from .recorrido_web import (
     recorrer,
     recursos_externos,
     url_for_sin_ruta,
+    valor_de_campo,
     variables_sin_pasar,
 )
 from .restricciones import de_disco as restricciones_al_empezar
@@ -2007,6 +2008,113 @@ def del_servidor(ruta: str, rutas: list[re.Pattern]) -> bool:
     return "{{" in ruta or "{%" in ruta or any(p.fullmatch(ruta.strip("/")) for p in rutas)
 
 
+JS_CAMPO = """e => ({tag: e.tagName.toLowerCase(), tipo: (e.type || '').toLowerCase(), name: e.name || e.id || e.placeholder || '',
+  value: e.value || '', min: e.min || '', max: e.max || '', required: e.required, readonly: e.readOnly || e.disabled,
+  marcado: !!e.checked, opciones: e.tagName === 'SELECT' ? [...e.options].map(o => ({texto: o.text, valor: o.value, desactivada: o.disabled})) : []})"""
+JS_ESTADO = """() => ({texto: document.body.innerText, url: location.href, guardado: JSON.stringify(Object.assign({}, localStorage)),
+  nodos: document.getElementsByTagName('*').length})"""
+BOTON_ENVIAR = re.compile(r"(?i)guardar|agregar|a[ñn]adir|enviar|registrar|reservar|crear|confirmar|agendar|aceptar|\badd\b|save|submit|send|book|create|register")
+BOTON_PELIGRO = re.compile(r"(?i)borrar|eliminar|vaciar|limpiar|delete|remove|clear|reset|cancelar")
+RECHAZO_PAGINA = re.compile(r"(?i)inv[aá]lid|no v[aá]lid|incorrect|\berror\b|debe (?:ser|tener|ingresar|seleccionar)|obligatori|requerid|\brequired\b|must be|failed|no se pudo")
+
+
+def formularios_estaticos(pag, rel: str, capturas: Path, estilo: str, problemas: list, inf: Informe) -> None:
+    """Una página sin servidor con un formulario (agenda, lista, calculadora): lo rellena con datos corrientes, lo envía y mira
+    si pasó algo. Antes el navegador solo la abría: un botón de reservar que no hacía nada salía «abierta en el navegador» y OK."""
+    import datetime as _dt
+
+    def visible(e) -> bool:
+        try:
+            return e.is_visible()
+        except Exception:
+            return False
+    try:
+        pag.reload(wait_until="load", timeout=20000)  # limpio: la prueba de teclas ya pudo tocarla
+        pag.wait_for_timeout(500)
+        hoy = _dt.date.today().isoformat()
+        ambitos = [f for f in pag.query_selector_all("form") if visible(f)]
+        if not ambitos:  # JavaScript sin <form>: la página entera si tiene campos y un botón de enviar
+            cuerpo = pag.query_selector("body")
+            ambitos = [cuerpo] if cuerpo and any(visible(i) for i in cuerpo.query_selector_all("input, textarea, select")) else []
+        for ambito in ambitos[:2]:
+            campos = [(e, e.evaluate(JS_CAMPO)) for e in ambito.query_selector_all("input, textarea, select") if visible(e)]
+            if not campos or any(c["tipo"] == "password" for _, c in campos):
+                continue  # sin campos, o es entrar: eso lo prueba el recorrido con servidor
+            botones = [b for b in ambito.query_selector_all("button, input[type=submit], input[type=button]") if visible(b)]
+
+            def texto_boton(b) -> str:
+                return (b.inner_text() or b.get_attribute("value") or "").strip()
+
+            boton = next((b for b in botones if b.get_attribute("type") == "submit" and not BOTON_PELIGRO.search(texto_boton(b))), None)
+            boton = boton or next((b for b in botones if BOTON_ENVIAR.search(texto_boton(b)) and not BOTON_PELIGRO.search(texto_boton(b))), None)
+            if boton is None and (ambito.evaluate("e => e.tagName") != "FORM" or botones):
+                continue  # no se sabe cuál es el de enviar: no se adivina (podría ser borrar)
+            radios, puestos = set(), 0
+            for e, c in campos:
+                if c["readonly"] or c["tipo"] in ("submit", "button", "image", "reset", "file", "hidden"):
+                    continue
+                if c["tipo"] == "radio":
+                    if c["name"] not in radios:
+                        radios.add(c["name"])
+                        e.check(timeout=1500)
+                        puestos += 1
+                    continue
+                if c["tipo"] == "checkbox":
+                    if c["required"] and not c["marcado"]:
+                        e.check(timeout=1500)
+                    continue
+                c["tipo"] = "select" if c["tag"] == "select" else ("text" if c["tag"] == "textarea" else c["tipo"] or "text")
+                valor = valor_de_campo(c, hoy)
+                if valor is None or valor == c["value"]:
+                    puestos += bool(valor)
+                    continue
+                (e.select_option(value=next((o["valor"] for o in c["opciones"] if not o["desactivada"] and o["valor"].strip() == valor.strip()), valor))
+                 if c["tipo"] == "select" else e.fill(valor, timeout=1500))
+                puestos += 1
+            if not puestos:
+                continue
+            malos = ambito.evaluate("f => f.tagName === 'FORM' && !f.checkValidity() ? [...f.querySelectorAll(':invalid')].map(e => e.name || e.id).slice(0, 3) : []")
+            if malos:
+                inf.avisos.append(f"{rel}: no pude enviar el formulario con datos corrientes: el campo {', '.join(map(str, malos))} no aceptó el valor de prueba "
+                                  "(¿pattern, min o max demasiado estrictos?).")
+                continue
+            dialogos, antes_p = [], len(problemas)
+
+            def alerta(d, dialogos=dialogos) -> None:
+                dialogos.append(d.message)
+                d.accept()
+
+            pag.on("dialog", alerta)
+            antes = pag.evaluate(JS_ESTADO)
+            pag.screenshot(path=str(capturas / f"{estilo}_4_formulario_antes.png"))
+            try:
+                (boton.click(timeout=2000) if boton else pag.keyboard.press("Enter"))
+                pag.wait_for_timeout(900)
+                despues = pag.evaluate(JS_ESTADO)
+            finally:
+                pag.remove_listener("dialog", alerta)
+            pag.screenshot(path=str(capturas / f"{estilo}_5_formulario_despues.png"))
+            nuevas = [li for li in despues["texto"].splitlines() if li.strip() and li not in antes["texto"].splitlines()]
+            dicho = next((li for li in [*dialogos, *nuevas] if RECHAZO_PAGINA.search(li)), "")
+            cambio = (despues["url"] != antes["url"] or despues["guardado"] != antes["guardado"] or despues["nodos"] != antes["nodos"]
+                      or bool(nuevas) or bool(dialogos))
+            if len(problemas) > antes_p:
+                continue  # la excepción de JavaScript ya la cuenta quien recoge los problemas
+            if dicho:
+                inf.avisos.append(f"{rel}: al enviar el formulario con datos corrientes la página dijo «{dicho.strip()[:120]}»: "
+                                  "¿rechaza datos válidos?")
+            elif not cambio:
+                inf.avisos.append(f"{rel}: rellené y envié el formulario con datos corrientes y no pasó nada (ni texto nuevo, ni datos "
+                                  "guardados, ni aviso): ¿el botón está conectado a algo?")
+            else:
+                inf.ok.append(f"{rel}: formulario enviado con datos de prueba; la página reaccionó "
+                              f"({'se guardó algo' if despues['guardado'] != antes['guardado'] else 'cambió lo que se ve'}). "
+                              "Capturas antes/después en .agente/capturas/")
+            return
+    except Exception as e:
+        inf.avisos.append(f"{rel}: no pude probar el formulario en el navegador ({type(e).__name__}: {str(e)[:100]}).")
+
+
 def navegador(raiz: Path, htmls: list[Path], inf: Informe, raiz_web: Path | None = None) -> None:
     try:
         from playwright.sync_api import sync_playwright
@@ -2065,6 +2173,8 @@ def navegador(raiz: Path, htmls: list[Path], inf: Informe, raiz_web: Path | None
                     texto = ""
                 juego = bool(canvas) and len(texto) < 600  # mucho texto = web con canvas decorativo, no un juego
                 texto = texto[:160]
+                if not juego:
+                    formularios_estaticos(pag, rel, capturas, h.stem, problemas, inf)
                 vistos = set()
                 con_http = {m.split(": ", 1)[1] for _, m in problemas if m.startswith("HTTP ")}
                 pedidas = sorted({m.split(": ", 1)[1] if m.startswith("HTTP ") else m[9:] for _, m in problemas

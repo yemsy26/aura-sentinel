@@ -183,6 +183,17 @@ class EnElBucle(base.Temporal):
         a.h.paso_escritura = 9
         self.assertIn("después de la última verificación", a._estado_del_cierre("Listo."))
 
+    def test_pantalla_con_problemas_descartada_sale_como_pendiente(self):
+        a = self._tras_verificar(0, "OK:", OK40)
+        a.h.vistas_mal["http://localhost:5000"] = (4, "El botón queda cortado")
+        e = a._estado_del_cierre("Listo.")
+        self.assertIn("TERMINADO CON PENDIENTES", e)
+        self.assertIn("marcó PROBLEMAS: El botón queda cortado", e)
+        a.h.paso_escritura = 9  # se cambió código y no se volvió a mirar
+        self.assertIn("se cambió código después y no se volvió a mirar", a._estado_del_cierre("Listo."))
+        a.h.vistas_mal.clear()  # una captura posterior sin problemas lo quita
+        self.assertNotIn("PROBLEMAS", a._estado_del_cierre("Listo."))
+
     def test_sin_codigo_escrito_no_dice_nada(self):
         a = self.agente()
         self.assertEqual(a._estado_del_cierre("Hecho."), "")
