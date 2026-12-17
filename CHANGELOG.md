@@ -5,6 +5,14 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.66] — 2026-12-16 (la versión de Python no se afloja)
+
+- **Arreglado:** el aviso de versión de Python usaba el `python` del propio motor y no el del equipo, así que en 4.13.65 no salía; ahora usa el `python` que ve el proyecto.
+- **Nuevo:** el motor guarda lo que el proyecto exige (`requires-python`, `python_requires`, `.python-version`, README) y **no deja bajar esa exigencia** para que «pasen» las pruebas, salvo que tu orden lo pida.
+- **Nuevo:** si las pruebas se ejecutaron con un Python fuera del rango declarado, el cierre se rechaza una vez con la receta (`uv python install` + entorno propio, sin borrar el `.venv` existente).
+- **Probado:** con Basalt + Qwen4 en 2 casos (módulo quitado en 3.12 y `ast.Num` en 3.14), 3 rondas por caso y brazo: pruebas con Python válido 3/3 y 3/3 (antes 0/3 y 1/3); exigencia aflojada 0/3 y 0/3 (antes 2/3 y 2/3). Muestra pequeña. Motor 1748 pruebas OK.
+- **No probado:** con la aplicación instalada ni con Qwen3.6; en una de 6 rondas el modelo recortó del README una nota obsoleta y dijo «sin cambios».
+
 ## [4.13.65] — 2026-12-16 (cierre honesto del motor)
 
 - **Nuevo:** al terminar una tarea el motor mide él mismo las pruebas y antepone a `[ESTADO]` lo que sigue sin resolverse; ya no se puede cerrar con «todo bien» mientras haya fallos pendientes.
