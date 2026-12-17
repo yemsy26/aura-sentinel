@@ -72,6 +72,7 @@ from .permisos import (
 )
 from .propio import Previos, negado, pisa
 from .proyecto import IGNORAR, VIEJOS, archivos, carpeta_vacia, correr, es_codigo, ignorado, normalizar, relativa
+from .restricciones import Base, mensaje_bloqueo
 from .verificacion import (
     LANZADOR,
     borrados_fuera,
@@ -433,6 +434,8 @@ class Herramientas:
         self.idiomas_parcial: list[str] | None = None  # modo grande: archivos de la parte en curso (idiomas a medias)
         self.autoria = Autoria(self.raiz, self.dir_agente)  # verificar solo ejecuta lo suyo o lo que la tarea cambia
         self.previos = Previos(self.raiz, self.dir_agente)  # lo que había al empezar: lo demás se borra sin permiso
+        self.python_visto: str | None = None  # el Python con que corrió el último pytest (m4308)
+        self.base_python = Base(self.raiz, self.dir_agente)  # el Python que el proyecto pedía al empezar la tarea (m4308)
         self.negados: set[str] = set()  # lo que se intentó borrar sin permiso: tampoco se sobrescribe
         self.denegado = False  # ya se negó un borrado: lo que estaba tampoco se vacía
 
@@ -456,6 +459,7 @@ class Herramientas:
         if texto.strip():
             self.autoria.nueva()  # «continúa» conserva que la tarea ya cambió código y su foto de errores
             self.previos.tomar()
+            self.base_python.tomar(texto)
             try:
                 (self.dir_agente / pantalla.SESION).unlink(missing_ok=True)  # «continúa» conserva la sesión del navegador
             except OSError:  # una carpeta con ese nombre, traída con el proyecto: las capturas irán sin sesión
@@ -466,6 +470,7 @@ class Herramientas:
             self._guardar_foto(foto=sorted(self.muertos_previos))
         if not texto.strip():
             self.previos.cargar()
+            self.base_python.cargar()
         if not texto.strip() and not self.muertos_previos:  # 'continúa' tras reabrir Aura sigue con la foto de la tarea
             foto = self._foto()
             if foto is None:  # de otra carpeta, de otra versión o roto: lo que hay ahora no se exige tocar
@@ -760,6 +765,8 @@ class Herramientas:
             return (f"BLOQUEADO: ya reescribiste {self.rel(p)} entero {veces} veces en esta tarea y eso reintroduce "
                     "errores. El archivo actual es válido: usa leer para ver la zona exacta y editar para cambiar solo "
                     "esas líneas.")
+        if bloqueo := self._afloja_python(p, contenido):
+            return bloqueo
         self._escribir_propio(p, contenido)
         n = contenido.count("\n") + 1
         txt = f"OK {'reemplazado' if existia else 'creado'}: {self.rel(p)} ({n} líneas){nota}.{self._validar(p, contenido)}"
@@ -775,6 +782,21 @@ class Herramientas:
                 txt += (f"\n[CONDUCTA: es la {veces + 1}ª vez que reescribes {self.rel(p)} entero. Usa editar para cambios "
                         "concretos: reescribir todo reintroduce errores ya corregidos.]")
         return txt
+
+    def _afloja_python(self, p: Path, nuevo: str) -> str:
+        """m4307: el modelo aflojó `requires-python` para esquivar un fallo de ENTORNO. Si el cambio deja usar un Python que lo
+        escrito al empezar la tarea no dejaba, el primer intento no se escribe (con la receta); repetirlo lo deja pasar."""
+        if p.parent != self.raiz or p.name not in version_python.MANIFIESTOS:
+            return ""
+        if not (cambio := self.base_python.aflojada(p.name, nuevo)) or p.name in self.base_python.avisados:
+            return ""
+        self.base_python.avisados.add(p.name)
+        return mensaje_bloqueo(p.name, cambio, self.receta_python())
+
+    def receta_python(self) -> str:
+        """Cómo correr con un Python que cumpla lo que el proyecto pedía al empezar la tarea."""
+        return version_python.solucion(self.raiz, self.base_python.requisitos(), version_python.instalados(),
+                                       bool(version_python._uv())) or "Corre las pruebas con un Python que cumpla lo declarado."
 
     def _donde_rompe(self, p: Path, texto: str) -> str:
         """Tras un editar fallido: si el .py no compila, dónde rompe y las líneas de alrededor (el modelo suele seguir pidiendo
@@ -853,6 +875,8 @@ class Herramientas:
             return aviso
         if self._vacia(p, texto, nuevo):
             return BLOQUEO_VACIAR.format(que=self.rel(p))
+        if bloqueo := self._afloja_python(p, nuevo):
+            return bloqueo
         self._escribir_propio(p, con_finales_de(p, nuevo))
         return f"OK editado: {self.rel(p)}.{self._validar(p, nuevo)}"
 
@@ -1150,19 +1174,57 @@ class Herramientas:
                        "Si es un servidor o programa que no termina, usa fondo=true. ")
             return (f"TIMEOUT tras {limite}s (proceso detenido). {consejo}Salida parcial:\n{recortar(decodificar(salida), self.max_chars)}{de_docker}")
         self._anotar(comando, f"exit={codigo}", decodificar(salida))
+        self._mirar_python(decodificar(salida))
         if codigo == 0:
             self.paso_prueba = self.paso
         elif self.checkpoints:
             self.fallos_desde_verde += 1
         texto = decodificar(salida).strip() or "(sin salida)"
         return (f"exit={codigo} ({time.time() - t0:.1f}s)\n{recortar(texto, self.max_chars)}{abierto}{de_docker}"
-                + (self._sugerir_restaurar() if codigo else "") + (self._pista_python(texto) if codigo else ""))
+                + (self._sugerir_restaurar() if codigo else "") + (self._pista_python(texto) if codigo else "")
+                + self._conducta_python())
+
+    def _mirar_python(self, salida: str) -> None:
+        """Con qué Python corrieron las pruebas (pytest lo imprime en su cabecera): lo que el cierre cuenta (m4308)."""
+        if m := re.findall(r"platform \w+ -- Python (\d+\.\d+\.\d+)", salida):
+            self.python_visto = m[-1]
+
+    def _conducta_python(self) -> str:
+        """Un comando (sed, echo, python -c...) aflojó el Python que el proyecto pedía: la guardia de editar no lo ve."""
+        nuevas = [x for x in self.base_python.aflojadas_ahora() if x.split(":")[0] not in self.base_python.avisados]
+        if not nuevas:
+            return ""
+        self.base_python.avisados.update(x.split(":")[0] for x in nuevas)
+        return (f"\n[CONDUCTA: {'; '.join(nuevas)}. Lo cambió un comando y la orden no lo pedía: eso esconde un fallo de "
+                "ENTORNO, no lo arregla. Restáuralo y corre las pruebas con un Python que cumpla; si no puedes, queda como "
+                "pendiente en el informe.]")
+
+    def entorno_usado(self) -> str:
+        """«Python 3.12.12 (.venv)» o «Python 3.14.5 (sistema)»: con lo que corren las pruebas del proyecto."""
+        ver = self.python_visto
+        donde = ".venv" if self._venv() else "sistema"
+        if not ver and (v := version_python.version_de(self.python_proyecto())):
+            ver = ".".join(map(str, v))
+        return f"Python {ver} ({donde})" if ver else ""
+
+    def pendientes_python(self, con_pruebas: bool = False) -> list[str]:
+        """Lo que el cierre debe contar: el Python usado no cumple lo que el proyecto pedía, o se aflojó sin pedirlo."""
+        if not self.base_python.req:
+            return []
+        salida = []
+        reqs = [*self.base_python.requisitos(), *version_python.requisitos(self.raiz, [])]
+        usado = self.python_visto or (".".join(map(str, version_python.version_de(self.python_proyecto()) or ())) if con_pruebas else "")
+        if usado and (v := version_python._ver(usado)) and (falla := [r for r in reqs if not r.cumple(v)]):
+            salida.append(f"las pruebas corrieron con Python {usado} y el proyecto pide "
+                          f"{'; '.join(f'{r.texto()} ({r.origen})' for r in falla)}")
+        salida += [f"se aflojó {x} sin que la orden lo pidiera" for x in self.base_python.aflojadas_ahora()]
+        return salida
 
     def _pista_python(self, salida: str) -> str:
         """Si el comando falló porque el Python del equipo no es el que pide el proyecto, di cómo arreglarlo (m4306)."""
         if self.pistas_python >= 3 or not version_python.PIP_PIDE.search(salida):
             return ""
-        pista = version_python.pista_de_salida(self.raiz, self.python_proyecto(), salida)
+        pista = version_python.pista_de_salida(self.raiz, self.python_proyecto(), salida, base=self.base_python.requisitos())
         self.pistas_python += bool(pista)
         return pista
 

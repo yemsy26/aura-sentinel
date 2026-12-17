@@ -83,12 +83,14 @@ class ComprobarTest(unittest.TestCase):
             vp.comprobar(Path(d), [], "python", inf, version=lambda _p: None)
             self.assertEqual(inf.avisos, [])
 
-    def test_venv_existente_se_recrea_con_clear(self):
+    def test_venv_existente_no_se_borra(self):
         with tempfile.TemporaryDirectory() as d:
             raiz = Path(d)
             (raiz / ".venv").mkdir()
             reqs = [vp.Requisito.de_texto(">=3.12", "x")]
-            self.assertIn("--clear", vp.solucion(raiz, reqs, INSTALADOS, True))
+            t = vp.solucion(raiz, reqs, INSTALADOS, True)
+            self.assertNotIn("--clear", t)
+            self.assertIn("pendiente", t)
 
     def test_sin_uv_primero_lo_instala(self):
         with tempfile.TemporaryDirectory() as d:

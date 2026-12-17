@@ -132,6 +132,7 @@ class Agente:
         self.inicio_tarea = 0
         self._rutas_avisadas: set[str] = set()
         self._interfaz_avisada = False
+        self._entorno_avisado = False
         self._cifras_avisadas: set[str] = set()  # contradicciones de pruebas ya devueltas al modelo (una vez cada una)
         self.revisiones = 0
         self.sin_revisor = False  # el revisor no contestó en esta tarea: el cierre lo dice
@@ -448,6 +449,7 @@ class Agente:
             self.requeridos |= nuevos  # 'continúa' conserva los de la tarea en curso
         else:
             self.requeridos = nuevos
+            self._entorno_avisado = False
         if max_pasos is None and en_curso.seguimiento(self.ctx.tarea) != "":
             en_curso.guardar(self.h.dir_agente, self.ctx.tarea, self.ctx.anadidos, self.requeridos, self.ctx.lecciones)
         por_aprobar = self.revisar_plan and max_pasos is None and self.responder is not None and not sigue
@@ -690,13 +692,15 @@ class Agente:
                 if pruebas.get("fallan"):
                     pendientes.append(f"pruebas: {pruebas['fallan']} fallan y {pruebas.get('pasan', 0)} pasan")
                 elif pruebas.get("corridas") and pruebas.get("pasan"):
-                    bien.append(f"{pruebas['pasan']} pruebas pasan" if pruebas["pasan"] != 1 else "1 prueba pasa")
+                    con = f" con {c}" if (c := self.h.entorno_usado()) else ""
+                    bien.append(f"{pruebas['pasan']} pruebas pasan{con}" if pruebas["pasan"] != 1 else f"1 prueba pasa{con}")
                 for rel in pruebas.get("sin_recoger", [])[:3]:
                     pendientes.append(f"{rel} tiene pruebas que nadie ejecuta (nombre no recogido por pytest)")
             previa = self._revision_previa()
             if previa and not previa["aprobado"]:
                 pendientes.append("la última revisión independiente pidió cambios y no quedó aprobada")
             pendientes += [f"el resumen no coincide con lo medido: {c}" for c in contradicciones_de_pruebas(resumen, pruebas)]
+        pendientes += self.h.pendientes_python(con_pruebas=bool((self._hechos_de_pruebas() or {}).get("corridas")))
         return bloque_de_estado(pendientes, bien)
 
     def _anotar_escrito(self, nombre: str, args: dict, resultado: str, m: _Marcha) -> None:
@@ -864,6 +868,13 @@ class Agente:
                 and (falta := interfaz_dicha_sin_ver(self.h.raiz, resumen, getattr(self.h, "vistas", [])))):
             self._interfaz_avisada = True  # una sola vez: si de verdad no se puede ver, la segunda pasa
             return "RECHAZADO: " + falta + " Vuelve a llamar a terminar."
+        if (not self._entorno_avisado and (pend := self.h.pendientes_python(
+                con_pruebas=bool((self._hechos_de_pruebas() or {}).get("corridas"))))):
+            self._entorno_avisado = True  # una sola vez: si de verdad no hay otro Python, la segunda pasa con pendientes
+            self._log("ENTORNO-PY: " + "; ".join(pend))
+            return ("RECHAZADO: " + "; ".join(pend) + ". Es del ENTORNO, no del código: corre las pruebas con un Python que "
+                    "cumpla lo declarado. " + self.h.receta_python() + " Si no puedes, vuelve a llamar a terminar y quedará "
+                    "como pendiente en el informe.")
         if not escribio and self._es_revision() and (rutas := [r for r in rutas_inventadas(self.h.raiz, resumen)
                                                               if r not in self._rutas_avisadas]):
             self._rutas_avisadas.update(rutas)  # una sola vez: si de verdad las propones como nuevas, la segunda pasa

@@ -21,7 +21,8 @@ PREFERIDOS = (12, 13, 11, 10, 9, 8, 14)  # el que más ruedas (wheels) de paquet
 OPERADOR = re.compile(r"^\s*(~=|==|!=|<=|>=|<|>)\s*(\d+(?:\.\d+)*)(\.\*)?\s*$")
 PIP_PIDE = re.compile(r"(?:requires a different Python|Requires-Python|requires Python|does not satisfy Python"
                       r"|No matching distribution found|python_requires"
-                      r"|SyntaxError|cannot import name|ImportError: |AttributeError: module)", re.IGNORECASE)
+                      r"|SyntaxError|cannot import name|ImportError: |AttributeError: module"
+                      r"|ModuleNotFoundError: No module named)", re.IGNORECASE)
 PIP_ESPECIFICACION = re.compile(r"(?:not in|Requires-Python|requires Python|does not satisfy Python)\s*'?\"?"
                                 r"((?:\s*(?:~=|==|!=|<=|>=|<|>)\s*\d+(?:\.\d+)*(?:\.\*)?\s*,?)+)", re.IGNORECASE)
 
@@ -81,11 +82,55 @@ class Requisito:
         return ", ".join(f"{op}{'.'.join(map(str, ver))}{'.*' if com else ''}" for op, ver, com in self.condiciones)
 
 
+def decodificar(datos: bytes) -> str:
+    """Un manifiesto guardado desde PowerShell puede ser UTF-16: sin esto no se le ve ninguna clave."""
+    if datos[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return datos.decode("utf-16", errors="replace")
+    return datos.decode("utf-8-sig", errors="replace")
+
+
 def _leer(ruta: Path) -> str:
     try:
-        return ruta.read_text(encoding="utf-8", errors="replace")
+        return decodificar(ruta.read_bytes())
     except OSError:
         return ""
+
+
+# Los archivos donde el proyecto DECLARA qué Python pide (no lo que se deduce del código).
+CLAVES = {"pyproject.toml": re.compile(r"""requires-python\s*=\s*["']([^"']+)["']"""),
+          "setup.cfg": re.compile(r"""python_requires\s*[=:]\s*["']?([<>=~!.*0-9, ]+)["']?"""),
+          "setup.py": re.compile(r"""python_requires\s*[=:]\s*["']?([<>=~!.*0-9, ]+)["']?""")}
+VERSIONES = (".python-version", "runtime.txt")
+MANIFIESTOS = (*CLAVES, *VERSIONES)
+
+
+def declarado(nombre: str, texto: str) -> str | None:
+    """Lo que el manifiesto declara tal cual está escrito («>=3.10,<3.14», «3.12»); None si no declara nada."""
+    patron = CLAVES.get(nombre) or re.compile(r"(\d+\.\d+(?:\.\d+)?)")
+    m = patron.search(texto)
+    return m.group(1).strip() if m else None
+
+
+def requisito(nombre: str, espec: str) -> Requisito | None:
+    if nombre in VERSIONES:
+        return Requisito.exacta(_ver(espec), nombre) if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", espec) else None
+    return Requisito.de_texto(espec, nombre)
+
+
+SONDEO = [(3, m, p) for m in range(6, 21) for p in (0, 5, 99)]
+
+
+def aflojada(nombre: str, antes: str | None, texto_nuevo: str) -> str:
+    """«antes → ahora» si `texto_nuevo` deja usar una versión de Python que `antes` no dejaba (o borra la declaración); '' si
+    aprieta, no toca esa línea o no se puede juzgar (clave ilegible)."""
+    if not antes or nombre not in MANIFIESTOS or (viejo := requisito(nombre, antes)) is None:
+        return ""
+    ahora = declarado(nombre, texto_nuevo)
+    if ahora is None:
+        return f"{antes} → (sin declarar)"
+    if (nuevo := requisito(nombre, ahora)) is None:
+        return ""
+    return f"{antes} → {ahora}" if any(nuevo.cumple(v) and not viejo.cumple(v) for v in SONDEO) else ""
 
 
 def _por_sintaxis(pys: list[Path], raiz: Path) -> Requisito | None:
@@ -121,18 +166,9 @@ def _por_sintaxis(pys: list[Path], raiz: Path) -> Requisito | None:
 def requisitos(raiz: Path, pys: list[Path]) -> list[Requisito]:
     """Lo que el proyecto pide, de más a menos fiable."""
     salida: list[Requisito] = []
-    texto = _leer(raiz / "pyproject.toml")
-    m = re.search(r"""requires-python\s*=\s*["']([^"']+)["']""", texto)
-    if m and (r := Requisito.de_texto(m.group(1), "pyproject.toml")):
-        salida.append(r)
-    for nombre in ("setup.cfg", "setup.py"):
-        m = re.search(r"""python_requires\s*[=:]\s*["']?([<>=~!.*0-9, ]+)["']?""", _leer(raiz / nombre))
-        if m and (r := Requisito.de_texto(m.group(1).strip(), nombre)):
+    for nombre in MANIFIESTOS:
+        if (espec := declarado(nombre, _leer(raiz / nombre))) and (r := requisito(nombre, espec)):
             salida.append(r)
-    for nombre in (".python-version", "runtime.txt"):
-        m = re.search(r"(\d+\.\d+(?:\.\d+)?)", _leer(raiz / nombre))
-        if m:
-            salida.append(Requisito.exacta(_ver(m.group(1)), nombre))
     if not salida:
         for nombre in ("README.md", "README.txt", "README"):
             m = re.search(r"Python\s*(3\.\d+)\s*(?:\+|o (?:superior|mayor|posterior)|or (?:higher|newer|later))",
@@ -164,7 +200,7 @@ def _uv() -> str | None:
 
 
 def instalados() -> list[tuple[Version, str]]:
-    """Los Python que uv ve ya instalados en el equipo: (versión, ruta)."""
+    """Los Python que uv ve ya instalados en el equipo: (versión, ruta). Sin los atajos (shims) ni rutas que ya no existen."""
     uv = _uv()
     if not uv:
         return []
@@ -175,63 +211,82 @@ def instalados() -> list[tuple[Version, str]]:
     except (OSError, subprocess.SubprocessError, ValueError):
         return []
     return [(_ver(d["version"]), d["path"]) for d in datos
-            if d.get("implementation") == "cpython" and d.get("path") and re.fullmatch(r"\d+\.\d+\.\d+", d.get("version", ""))]
+            if d.get("implementation") == "cpython" and d.get("path") and re.fullmatch(r"\d+\.\d+\.\d+", d.get("version", ""))
+            and "\\shims\\" not in d["path"].lower() and Path(d["path"]).exists()]
+
+
+def elegir(reqs: list[Requisito], conocidos: list[tuple[Version, str]]) -> tuple[Version, str] | None:
+    """El Python ya instalado que cumple todo, por orden de PREFERIDOS (el que más ruedas de paquetes tiene primero)."""
+    return next((c for m in PREFERIDOS for c in conocidos if c[0][:2] == (3, m) and all(r.cumple(c[0]) for r in reqs)), None)
 
 
 def solucion(raiz: Path, reqs: list[Requisito], conocidos: list[tuple[Version, str]], hay_uv: bool) -> str:
     """Los comandos exactos: usar un Python ya instalado o bajar uno propio (privado) con uv."""
-    def sirve(v: Version) -> bool:
-        return all(r.cumple(v) for r in reqs)
-    propio = next((c for c in (c for m in PREFERIDOS for c in conocidos if c[0][:2] == (3, m)) if sirve(c[0])), None)
-    existe = (raiz / ".venv").exists()
-    limpiar = " --clear" if existe else ""
+    propio = elegir(reqs, conocidos)
+    carpeta = ".venv"
     pasos: list[str] = []
+    if (raiz / ".venv").exists():  # puede ser del usuario: no se borra ni se recrea; se dice como pendiente
+        return ("El `.venv` que ya hay no sirve para esa versión y NO lo borres ni lo recrees (puede ser del usuario): "
+                "dilo en el informe como pendiente y cuenta con qué Python probaste.")
     if not hay_uv:
         pasos.append("`python -m pip install --user uv` (uv instala y maneja versiones de Python sin administrador)")
     if propio:
-        pasos.append(f'`uv venv --seed --python "{propio[1]}"{limpiar} .venv`')
+        pasos.append(f'`uv venv --seed --python "{propio[1]}" {carpeta}`')
         origen = f"Ya tienes un Python {'.'.join(map(str, propio[0]))} instalado"
     else:
-        menor = next((m for m in PREFERIDOS if sirve((3, m, 99))), None)
+        menor = next((m for m in PREFERIDOS if all(r.cumple((3, m, 99)) for r in reqs)), None)
         if menor is None:
             return ""
         pasos.append(f"`uv python install 3.{menor}` (baja un Python PRIVADO al perfil del usuario: sin administrador y "
                      "sin tocar el del sistema)")
-        pasos.append(f"`uv venv --seed --python 3.{menor}{limpiar} .venv`")
+        pasos.append(f"`uv venv --seed --python 3.{menor} {carpeta}`")
         origen = "No tienes un Python que sirva instalado"
-    pasos.append(r"`.venv\Scripts\python.exe -m pip install -r requirements.txt` (o `-e .` si solo hay pyproject.toml)")
+    pasos.append(rf"`{carpeta}\Scripts\python.exe -m pip install -r requirements.txt` (o `-e .` si solo hay pyproject.toml)")
     return f"{origen}. Haz, en este orden: " + "; luego ".join(pasos) + "."
 
 
-def aviso(raiz: Path, actual: Version, reqs: list[Requisito], conocidos=None, hay_uv: bool | None = None) -> str:
-    """El aviso (o '') cuando `actual` no cumple lo que el proyecto pide."""
-    falla = [r for r in reqs if not r.cumple(actual)]
+def _union(reqs: list[Requisito], base: list[Requisito]) -> list[Requisito]:
+    """Lo que el proyecto pide ahora MÁS lo que pedía al empezar la tarea (sin repetir lo igual)."""
+    textos = {(r.origen, r.texto()) for r in reqs}
+    return reqs + [r for r in base if (r.origen, r.texto()) not in textos]
+
+
+def aviso(raiz: Path, actual: Version, reqs: list[Requisito], conocidos=None, hay_uv: bool | None = None,
+          base: list[Requisito] | None = None) -> str:
+    """El aviso (o '') cuando `actual` no cumple lo que el proyecto pide. `base`: lo que pedía al empezar la tarea."""
+    base = base or []
+    todos = _union(reqs, base)
+    falla = [r for r in todos if not r.cumple(actual)]
     if not falla:
         return ""
     hay_uv = bool(_uv()) if hay_uv is None else hay_uv
-    pide = "; ".join(f"{r.texto()} (según {r.origen})" for r in falla)
-    return ("ENTORNO: el proyecto pide Python " + pide + f" y el que se va a usar es {'.'.join(map(str, actual))}. "
-            "Lo que falle por eso (pip «requires a different Python», SyntaxError, paquetes sin versión) es del ENTORNO, no del "
-            "código: no cambies el código para esquivarlo y no lo des por bueno. "
-            + (solucion(raiz, falla + [r for r in reqs if r not in falla], conocidos if conocidos is not None else instalados(),
-                        hay_uv) or "No hay una versión de Python que cumpla todo a la vez: dilo en el informe como pendiente.")
-            + " Si no puedes hacerlo, dilo en el informe final como pendiente.")
+    en_base = {(r.origen, r.texto()) for r in base}
+    pide = "; ".join(f"{r.texto()} (según {r.origen}{' al empezar la tarea' if (r.origen, r.texto()) in en_base else ''})"
+                     for r in falla)
+    return ("ENTORNO: el proyecto declara Python " + pide + f" y el que se va a usar es {'.'.join(map(str, actual))}. "
+            "Lo que falle por eso (pip «requires a different Python», SyntaxError, paquetes o módulos que ese Python ya no trae) "
+            "es del ENTORNO: corre las pruebas con un Python que cumpla lo declarado. "
+            + (solucion(raiz, todos, conocidos if conocidos is not None else instalados(), hay_uv)
+               or "No hay una versión de Python que cumpla todo a la vez: dilo en el informe como pendiente.")
+            + " No toques requires-python, python_requires, .python-version ni el README para que el aviso desaparezca. "
+            "Corregir código que usa una API retirada, o quitar un import muerto, sí es válido: dilo aparte. En el informe "
+            "final di con qué Python probaste; si no pudiste probar con uno que cumpla, déjalo como pendiente.")
 
 
-def comprobar(raiz: Path, pys: list[Path], python: str, inf, version=version_de, conocidos=None) -> None:
+def comprobar(raiz: Path, pys: list[Path], python: str, inf, version=version_de, conocidos=None, base=None) -> None:
     """Avisa arriba del informe si el Python a usar no cumple lo que el proyecto pide."""
     reqs = requisitos(raiz, pys)
-    if not reqs:
+    if not reqs and not base:
         return
     actual = version(python)
     if actual is None:
         return
-    texto = aviso(raiz, actual, reqs, conocidos)
+    texto = aviso(raiz, actual, reqs, conocidos, base=base)
     if texto:
         inf.aviso_arriba(texto)
 
 
-def pista_de_salida(raiz: Path, python: str, salida: str, version=version_de) -> str:
+def pista_de_salida(raiz: Path, python: str, salida: str, version=version_de, base=None) -> str:
     """Pista para un comando que acaba de fallar por la versión de Python (la salida de pip/uv lo dice)."""
     if not PIP_PIDE.search(salida):
         return ""
@@ -240,9 +295,9 @@ def pista_de_salida(raiz: Path, python: str, salida: str, version=version_de) ->
     if m and (r := Requisito.de_texto(re.sub(r"\s+", "", m.group(1)).rstrip(","), "la salida del comando")):
         reqs.append(r)
     actual = version(python)
-    if not reqs or actual is None:
+    if (not reqs and not base) or actual is None:
         return ""
-    texto = aviso(raiz, actual, reqs)
+    texto = aviso(raiz, actual, reqs, base=base)
     return f"\n\n[{texto}]" if texto else ""
 
 

@@ -42,6 +42,7 @@ from .recorrido_web import (
     url_for_sin_ruta,
     variables_sin_pasar,
 )
+from .restricciones import de_disco as restricciones_al_empezar
 from .seguridad import modo_depuracion, pruebas_borran_la_base, seguridad_web
 from .ui_miente import ui_que_miente
 from .version_python import comprobar as version_python_pedida
@@ -2901,8 +2902,13 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         seguridad_web(raiz, pys, inf)
         modo_depuracion(raiz, pys, inf)
         documentos_sin_guardia(raiz, pys, inf)
+        al_empezar = restricciones_al_empezar(raiz)  # lo que el proyecto pedía de Python antes de la tarea (m4308)
         if inf.ejecutar:  # lanza el Python del equipo para saber su versión
-            version_python_pedida(raiz, pys, python, inf)
+            version_python_pedida(raiz, pys, python, inf, base=al_empezar.requisitos())
+        if aflojadas := al_empezar.aflojadas_ahora():
+            inf.aviso_arriba("RESTRICCIÓN AFLOJADA: " + "; ".join(aflojadas) + ". La orden no lo pedía: eso esconde un fallo de "
+                             "ENTORNO. Restáuralo y corre las pruebas con un Python que cumpla, o explica en el resumen por qué "
+                             "la tarea lo exigía.")
         ui_que_miente(raiz, pys, inf)
         if base == raiz:
             codigo_muerto(raiz, pys, inf, previos=previos)
