@@ -5,6 +5,17 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.67] — 2026-12-17 (el cierre cuenta lo que cambió de verdad)
+
+- **Nuevo:** el cierre de cada tarea antepone `[CAMBIOS EN EL PROYECTO, medidos por el motor: …]`: archivos creados, que ya existían y se modificaron, que ya no están (borrados o movidos) y carpetas nuevas vacías, comparando con una foto tomada al empezar. Cuenta también lo hecho con órdenes de consola (`mkdir`, `move`, `echo >`), y no depende de lo que cuente el modelo.
+- **Nuevo:** `[SIN PERMISO PARA BORRAR, siguen en el disco: …]` cuando negaste un borrado y el agente lo intentó por otro camino.
+- **Nuevo:** el agente sabe que lo que no creó en la tarea (notas, copias de seguridad, archivos ocultos del IDE) es tuyo: no lo llama basura ni recomienda borrarlo.
+- **Nuevo:** `verificar` envía los formularios de páginas sin servidor (HTML con `localStorage`) con datos de prueba y avisa si no pasa nada, si la página dice «error» con datos válidos o si un campo no acepta el valor. Una captura de `ver_pantalla` con «PROBLEMAS» que nadie vuelve a mirar cuenta como pendiente al cerrar.
+- **Nuevo:** `verificar` avisa de la fecha de «hoy» calculada en UTC (cambia de día de noche) y de teléfonos validados con un patrón que acepta «((((» sin contar cifras.
+- **Arreglado:** `timeout /t` falla en este entorno (otro `timeout` del PATH); la salida sugiere `ping -n 4 127.0.0.1 >nul`.
+- **Probado:** con Basalt + Qwen4, en una agenda con los dos defectos de fecha y teléfono, con la orden «revisa y arregla» (3 rondas): sin el aviso los dejó 3/3; con el aviso los arregló 3/3. Escribiendo la agenda desde cero casi nunca cometió el fallo (sin beneficio demostrable). Suite del motor por módulos OK.
+- **No probado:** el bloque de cambios y el aviso de formularios con un modelo; la aplicación instalada.
+
 ## [4.13.66] — 2026-12-16 (la versión de Python no se afloja)
 
 - **Arreglado:** el aviso de versión de Python usaba el `python` del propio motor y no el del equipo, así que en 4.13.65 no salía; ahora usa el `python` que ve el proyecto.
