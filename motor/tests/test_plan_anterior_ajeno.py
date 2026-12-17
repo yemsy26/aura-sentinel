@@ -1,5 +1,6 @@
 """Un .agente/plan_anterior.md que no se puede escribir (carpeta traída con el proyecto) no impide las órdenes (m4214)."""
 import os
+import re
 import shutil
 import stat
 import sys
@@ -18,6 +19,11 @@ from agente.bucle import Agente
 
 LISTO = {"content": "Listo.", "tool_calls": [], "finish_reason": "stop", "usage": {}}
 HAZ = "haz un programa que salude"
+
+
+def sin_bloque(t: str) -> str:
+    """El cierre antepone el bloque de cambios medido por el motor; estos tests miran lo demás."""
+    return re.sub(r"\[CAMBIOS EN EL PROYECTO[^\n]*\]\n", "", t)
 
 
 class PlanAnteriorAjenoTest(unittest.TestCase):
@@ -51,7 +57,7 @@ class PlanAnteriorAjenoTest(unittest.TestCase):
         LLMGrabador.respuestas = [*antes, llamada("escribir", ruta="app.py", contenido="print(1)\n"),
                                   llamada("ejecutar", comando="python app.py"), llamada("terminar", resumen=texto),
                                   APROBADO] + [LISTO] * 8
-        return a.tarea(HAZ)
+        return sin_bloque(a.tarea(HAZ))
 
     def con_plan(self, a: Agente, texto: str) -> str:
         return self.codigo(a, texto, llamada("plan", pasos=[f"escribir {texto}"]), llamada("paso_hecho", numero=1))
@@ -112,14 +118,14 @@ class PlanAnteriorAjenoTest(unittest.TestCase):
         parte = {"titulo": "Ventas", "archivos": ["ventas/precios.py"], "terminado": "t", "prueba": "verificar"}
         sin_fin = [llamada("leer", ruta="ventas/precios.py"), llamada("leer", ruta="ventas/precios.py", desde=2)]
         LLMGrabador.respuestas = [llamada("plan_partes", partes=[parte]), *sin_fin, *sin_fin] + [LISTO] * 8
-        r = a.tarea("/grande cambia algo en todos los módulos")
+        r = sin_bloque(a.tarea("/grande cambia algo en todos los módulos"))
         self.assertTrue(r.startswith("Detenido: la parte 1/1"), r)
         self.assertIn(". Parte: Ventas", self.plan.read_text(encoding="utf-8"))
 
     def continuar(self) -> str:
         LLMGrabador.respuestas = [llamada("editar", ruta="ventas/precios.py", buscar="x * 2", reemplazar="x * 3"),
                                   llamada("terminar", resumen="Ventas listo."), APROBADO] + [LISTO] * 8
-        return self.agente().tarea("continúa")
+        return sin_bloque(self.agente().tarea("continúa"))
 
     def test_grande_continua_y_termina(self):
         dentro = self.plantar()

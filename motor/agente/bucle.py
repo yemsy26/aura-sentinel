@@ -1,5 +1,6 @@
 """Bucle del agente: planificar -> ejecutar herramientas -> verificar -> terminar, con controles que no dependen del modelo."""
 import json
+import os
 import re
 import sys
 import time
@@ -9,7 +10,13 @@ from pathlib import Path
 from . import en_curso, grande, lecciones, metricas, seleccion
 from . import llm as cliente
 from . import mapa as mapa_repo
-from .cierre_honesto import bloque_de_estado, contradicciones_de_pruebas, pendientes_de_verificar
+from .cierre_honesto import (
+    bloque_de_cambios,
+    bloque_de_estado,
+    cambios_de_tarea,
+    contradicciones_de_pruebas,
+    pendientes_de_verificar,
+)
 from .contexto import Contexto
 from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
 from .herramientas import Herramientas, archivos_pedidos, archivos_por_crear, despachar
@@ -26,7 +33,7 @@ from .llamadas import (
     sin_llamadas,
 )
 from .prompts import REGLAS_USUARIO, entorno, sistema
-from .proyecto import es_codigo, ignorado
+from .proyecto import IGNORAR, es_codigo, ignorado
 from .revision import SIN_RESPUESTA, aprobada, mtime_fuentes, revisar
 from .verificacion import borrados_fuera, claves_inventadas, interfaz_dicha_sin_ver, rutas_inventadas
 
@@ -654,7 +661,7 @@ class Agente:
             resumen = ("[AVISO: la tarea termina SIN resolver todos los errores de verificación."
                        f"{self._rescatar()}]\n" + resumen)
         # La puerta deja pasar al cuarto rechazo: el cierre no puede callar que falta lo pedido
-        resumen = self._peligro_borrados() + self._sin_crear() + self._estado_del_cierre(resumen) + resumen + self._nota_sin_revisor()
+        resumen = self._peligro_borrados() + self._sin_crear() + self._estado_del_cierre(resumen) + self._cambios() + self._sin_permiso() + resumen + self._nota_sin_revisor()
         self.ctx.herramienta(c["id"], "Tarea terminada.")
         self._mostrar(paso, "terminar", {}, "Tarea terminada")
         self._medir(c, args, t_llamada, "Tarea terminada.")
@@ -662,6 +669,24 @@ class Agente:
         self._decir(resumen)
         self._log(f"FIN: {resumen}")
         return resumen
+
+    def _sin_permiso(self) -> str:
+        """Lo que el usuario no dejó borrar sigue en el disco: el resumen no puede dar a entender que se limpió."""
+        if not self.h.negados:
+            return ""
+        raiz = os.path.normcase(str(self.h.raiz))
+        nombres = sorted(n[len(raiz):].lstrip("\\/").replace("\\", "/") if n.startswith(raiz) else n for n in self.h.negados)
+        return ("[SIN PERMISO PARA BORRAR, siguen en el disco: " + ", ".join(nombres[:8])
+                + (f" y {len(nombres) - 8} más" if len(nombres) > 8 else "") + "]\n")
+
+    def _cambios(self) -> str:
+        """Lo que cambió en el proyecto, medido contra la foto del inicio: el resumen del modelo no cuenta carpetas ni sueltos."""
+        previos = self.h.previos
+        previos.cargar()
+        try:
+            return bloque_de_cambios(cambios_de_tarea(previos, IGNORAR))
+        except OSError:
+            return ""
 
     def _hechos_de_pruebas(self) -> dict | None:
         """Lo que midió la última verificación sobre las pruebas; None si no hay verificación al día de este código."""

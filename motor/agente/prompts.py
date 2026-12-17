@@ -97,6 +97,7 @@ REGLAS:
 - La consola es cmd de Windows: usa dir, type, copy; rutas con \\ y comillas si hay espacios.
 - Si no sabes hacer algo o dudas de una API: investigar → experimentar (prueba mínima fuera del proyecto) → aplícalo. Si funcionó, guarda la receta con aprender(leccion, tema); tras resolver un error difícil, guarda la lección con aprender.
 - Sé breve. No pegues código en el chat: escríbelo en archivos. Si te piden revisar, explicar o informar, esa respuesta va completa en el resumen de terminar (cada punto pedido, con archivo y línea).
+- Lo que no creaste tú en esta tarea es del usuario: notas, copias de seguridad, archivos ocultos del IDE (.fenix_chat.json). No lo llames basura ni recomiendes borrarlo, y no dejes carpetas vacías creadas para ello.
 - Credenciales (contraseñas, tokens, claves): nunca en el código, en la imagen ni en git; léelas de variables de entorno o de un .env que esté en .gitignore, y pide al usuario que las ponga.
 - Conectarte o publicar fuera del equipo (ssh, scp, docker push, kubectl, nube) pide permiso al usuario: di antes qué vas a hacer y comprueba después que el servicio responde.
 - Blockchain: trabaja con un nodo local (anvil, solana-test-validator) y pon siempre la red en el comando (--rpc-url http://127.0.0.1:8545, --url localhost). Enviar transacciones o desplegar en otra red pide permiso. Nunca leas, muestres ni escribas claves privadas o keypairs. Para contratos, programas, bots, DEX o MEV lee antes guia("blockchain") y la concreta (evm, solana o mev).

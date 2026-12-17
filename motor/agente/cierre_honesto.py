@@ -4,7 +4,9 @@ Aura dijo «todo CUMPLE» y «todo pasando (39/40)» con un test fallando, con p
 verificar sin resolver. Aquí no hay un modelo que opine: el motor guarda lo que midió (pruebas pasadas y falladas), lo
 contrasta con las cifras del resumen y, al cerrar, escribe delante del resumen qué quedó sin resolver.
 """
+import os
 import re
+from pathlib import Path
 
 # Lo último que midió verificar por carpeta del proyecto: {"pruebas": {"archivos", "corridas", "pasan", "fallan", ...}}.
 ULTIMOS_HECHOS: dict[str, dict] = {}
@@ -84,3 +86,56 @@ def bloque_de_estado(pendientes: list[str], comprobado: list[str]) -> str:
     if any(re.search(r"pruebas? pas", c) for c in comprobado):  # «verificar sin errores» solo no merece una línea en cada cierre
         return "[ESTADO: TERMINADO. Comprobado por el motor: " + "; ".join(comprobado) + ".]\n"
     return ""
+
+
+def cambios_de_tarea(previos, ignorar: set[str], tope: int = 20_000) -> dict | None:
+    """Lo que la tarea cambió en el proyecto, medido contra la foto del inicio (Previos), no contado por el modelo:
+    creados, modificados (ya existían), desaparecidos (borrados o movidos) y carpetas nuevas vacías.
+    None si no hay foto al día o el proyecto es tan grande que no se recorre."""
+    if previos.rutas is None:
+        return None
+    raiz, ahora, vistos = previos.raiz, set(), 0
+    creados, modificados, vacias = [], [], []
+    saltar = {x.lower() for x in ignorar}
+    for carpeta, sub, nombres in os.walk(raiz):
+        sub[:] = [s for s in sub if s.lower() not in saltar]
+        for nombre in [*sub, *nombres]:
+            p = Path(carpeta, nombre)
+            rel = p.relative_to(raiz).as_posix()
+            ahora.add(rel.lower())
+            vistos += 1
+            if vistos > tope:
+                return None
+            if nombre in sub:
+                if not previos.estaba(p) and not any(p.iterdir()):
+                    vacias.append(rel + "/")
+            elif not previos.estaba(p):
+                if p.suffix.lower() != ".pyc":
+                    creados.append(rel)
+            else:
+                try:
+                    if p.stat().st_mtime > previos.desde:
+                        modificados.append(rel)
+                except OSError:
+                    pass
+    faltan = sorted(r for r in previos.rutas if r not in ahora and not (saltar & set(r.split("/"))))
+    return {"creados": sorted(creados), "modificados": sorted(modificados), "desaparecidos": faltan,
+            "vacias": sorted(vacias)}
+
+
+def bloque_de_cambios(c: dict | None, nombres: int = 6) -> str:
+    """Delante del resumen: lo que el motor midió que cambió. El resumen del modelo tiende a contar la tarea como si
+    todo fuera nuevo, a callar carpetas o archivos sueltos y a contar de menos."""
+    if not c or not any(c.values()):
+        return ""
+
+    def lista(clave: str, titulo: str) -> str:
+        items = c[clave]
+        if not items:
+            return ""
+        mostrados = ", ".join(items[:nombres]) + (f" y {len(items) - nombres} más" if len(items) > nombres else "")
+        return f"{titulo} {len(items)} ({mostrados})"
+    partes = [x for x in (lista("creados", "creados"), lista("modificados", "que ya existían y se modificaron"),
+                          lista("desaparecidos", "que ya no están (borrados o movidos)"),
+                          lista("vacias", "carpetas nuevas vacías")) if x]
+    return "[CAMBIOS EN EL PROYECTO, medidos por el motor: " + "; ".join(partes) + "]\n"

@@ -1,5 +1,6 @@
 """Un .agente/plan.md que no se puede escribir (carpeta o solo lectura) no deja sin plan ni bloquea órdenes (m4214)."""
 import os
+import re
 import shutil
 import stat
 import sys
@@ -58,7 +59,7 @@ class PlanCarpetaTest(unittest.TestCase):
     def orden(self, a: Agente, guion: list[dict], texto: str = HAZ) -> str:
         self.resultados.clear()
         LLMGrabador.respuestas = list(guion) + [LISTO] * 8
-        return a.tarea(texto)
+        return re.sub(r"\[CAMBIOS EN EL PROYECTO[^\n]*\]\n", "", a.tarea(texto))
 
     def de(self, herramienta: str) -> str:
         return "\n".join(res for nombre, res in self.resultados if nombre == herramienta)

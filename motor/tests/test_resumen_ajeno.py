@@ -1,5 +1,6 @@
 """Un .agente/resumen.md que no se puede escribir (carpeta traída con el proyecto) no impide las órdenes (m4214)."""
 import os
+import re
 import shutil
 import stat
 import sys
@@ -17,6 +18,11 @@ from agente import config
 from agente.bucle import Agente
 
 LISTO = {"content": "Listo.", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+
+def sin_bloque(t: str) -> str:
+    """El cierre antepone el bloque de cambios medido por el motor; estos tests miran lo demás."""
+    return re.sub(r"\[CAMBIOS EN EL PROYECTO[^\n]*\]\n", "", t)
 
 
 class ResumenAjenoTest(unittest.TestCase):
@@ -50,7 +56,7 @@ class ResumenAjenoTest(unittest.TestCase):
         LLMGrabador.respuestas = [*antes, llamada("escribir", ruta="app.py", contenido="print(1)\n"),
                                   llamada("ejecutar", comando="python app.py"), llamada("terminar", resumen=texto),
                                   APROBADO] + [LISTO] * 8
-        return a.tarea("haz un programa que salude")
+        return sin_bloque(a.tarea("haz un programa que salude"))
 
     def del_resumen(self) -> list[str]:
         return [t for t in self.avisos if "resumen.md" in t]
@@ -60,17 +66,17 @@ class ResumenAjenoTest(unittest.TestCase):
         a = self.agente()
         self.assertEqual(self.codigo(a, "primero"), "primero")
         self.assertEqual(self.codigo(a, "segundo"), "segundo")
-        self.assertEqual(self.dichos, ["primero", "segundo"])
+        self.assertEqual([sin_bloque(d) for d in self.dichos], ["primero", "segundo"])
         self.assertEqual(len(self.del_resumen()), 1, self.avisos)
         self.assertTrue(dentro.is_file())
 
     def test_solo_lectura_de_otra_sesion(self):
         self.codigo(self.agente(), "primero")
-        antes = self.resumen.read_text(encoding="utf-8")
+        antes = sin_bloque(self.resumen.read_text(encoding="utf-8"))
         os.chmod(self.resumen, stat.S_IREAD)
         self.addCleanup(os.chmod, self.resumen, stat.S_IREAD | stat.S_IWRITE)
         self.assertEqual(self.codigo(self.agente(), "segundo"), "segundo")
-        self.assertEqual(self.resumen.read_text(encoding="utf-8"), antes)
+        self.assertEqual(sin_bloque(self.resumen.read_text(encoding="utf-8")), antes)
         self.assertEqual(len(self.del_resumen()), 1, self.avisos)
 
     def test_carpeta_el_plan_se_archiva_igual(self):
@@ -86,7 +92,7 @@ class ResumenAjenoTest(unittest.TestCase):
         self.codigo(a, "primero")
         shutil.rmtree(self.resumen)
         self.codigo(a, "segundo")
-        self.assertIn("## Resultado\nsegundo\n", self.resumen.read_text(encoding="utf-8"))
+        self.assertIn("## Resultado\nsegundo\n", sin_bloque(self.resumen.read_text(encoding="utf-8")))
         self.assertEqual(len(self.del_resumen()), 1, self.avisos)
         self.resumen.unlink()
         self.plantar()
@@ -95,7 +101,7 @@ class ResumenAjenoTest(unittest.TestCase):
 
     def test_normal_guarda_y_no_avisa(self):
         self.assertEqual(self.codigo(self.agente(), "hecho"), "hecho")
-        texto = self.resumen.read_text(encoding="utf-8")
+        texto = sin_bloque(self.resumen.read_text(encoding="utf-8"))
         self.assertTrue(texto.startswith("# Resumen ("), texto)
         self.assertIn("## Tarea\nhaz un programa que salude", texto)
         self.assertIn("## Resultado\nhecho\n\n## Plan\n", texto)
@@ -120,7 +126,7 @@ class ResumenAjenoTest(unittest.TestCase):
             llamada("editar", ruta="main.py", buscar="precio(2)", reemplazar="precio(3)"),
             llamada("terminar", resumen="main imprime precio(3)."), APROBADO,
         ]
-        return a.tarea("/grande añade utilidades de ventas")
+        return sin_bloque(a.tarea("/grande añade utilidades de ventas"))
 
     def test_el_modo_grande_termina(self):
         dentro = self.plantar()
@@ -133,7 +139,7 @@ class ResumenAjenoTest(unittest.TestCase):
     def test_el_modo_grande_normal_guarda(self):
         r = self.grande()
         self.assertIn(f"## Tarea\nañade utilidades de ventas\n\n## Resultado\n{r}\n",
-                      self.resumen.read_text(encoding="utf-8"))
+                      sin_bloque(self.resumen.read_text(encoding="utf-8")))
         self.assertEqual(self.del_resumen(), [])
 
 

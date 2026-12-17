@@ -197,3 +197,91 @@ class EnElBucle(base.Temporal):
     def test_sin_codigo_escrito_no_dice_nada(self):
         a = self.agente()
         self.assertEqual(a._estado_del_cierre("Hecho."), "")
+
+
+class CambiosDeLaTarea(EnElBucle):
+    """El motor cuenta lo que cambió de verdad en el proyecto, sin fiarse del resumen del modelo."""
+
+    def previos(self):
+        from agente.propio import Previos
+        p = Previos(Path(self.dir), Path(self.dir) / ".agente")
+        p.tomar()
+        return p
+
+    def cambios(self, p):
+        from agente.cierre_honesto import cambios_de_tarea
+        from agente.proyecto import IGNORAR
+        return cambios_de_tarea(p, IGNORAR)
+
+    def test_cuenta_creados_modificados_desaparecidos_y_vacias(self):
+        import os
+        import time
+        base.escribir(self.dir, "viejo.py", "x = 1\n")
+        base.escribir(self.dir, "se_va.txt", "adios\n")
+        base.escribir(self.dir, "notas_personales.txt", "mias\n")
+        p = self.previos()
+        base.escribir(self.dir, "nuevo.py", "y = 2\n")
+        Path(self.dir, "viejo.py").write_text("x = 2\n")
+        os.utime(Path(self.dir, "viejo.py"), (time.time() + 5, time.time() + 5))
+        Path(self.dir, "se_va.txt").unlink()
+        Path(self.dir, ".basura").mkdir()
+        c = self.cambios(p)
+        self.assertEqual(c["creados"], ["nuevo.py"])
+        self.assertEqual(c["modificados"], ["viejo.py"])
+        self.assertEqual(c["desaparecidos"], ["se_va.txt"])
+        self.assertEqual(c["vacias"], [".basura/"])
+        from agente.cierre_honesto import bloque_de_cambios
+        b = bloque_de_cambios(c)
+        self.assertIn("creados 1 (nuevo.py)", b)
+        self.assertIn("que ya existían y se modificaron 1 (viejo.py)", b)
+        self.assertIn("que ya no están (borrados o movidos) 1 (se_va.txt)", b)
+        self.assertIn("carpetas nuevas vacías 1 (.basura/)", b)
+        self.assertNotIn("notas_personales", b)
+
+    def test_lo_interno_no_cuenta(self):
+        p = self.previos()
+        for ruta in (".agente/x.json", "__pycache__/m.cpython-312.pyc", "node_modules/a/b.js", "mod.pyc"):
+            base.escribir(self.dir, ruta, "z")
+        self.assertEqual(self.cambios(p)["creados"], [])
+
+    def test_sin_foto_o_sin_cambios_no_dice_nada(self):
+        from agente.cierre_honesto import bloque_de_cambios
+        base.escribir(self.dir, "a.py", "1\n")
+        p = self.previos()
+        self.assertEqual(bloque_de_cambios(self.cambios(p)), "")
+        p.rutas = None
+        self.assertIsNone(self.cambios(p))
+        self.assertEqual(bloque_de_cambios(None), "")
+
+    def test_muchos_nombres_se_resumen(self):
+        from agente.cierre_honesto import bloque_de_cambios
+        p = self.previos()
+        for i in range(9):
+            base.escribir(self.dir, f"f{i}.py", "1\n")
+        b = bloque_de_cambios(self.cambios(p))
+        self.assertIn("creados 9 (", b)
+        self.assertIn("y 3 más", b)
+
+    def test_el_cierre_lo_pone_delante_del_resumen(self):
+        a = self.agente()
+        a.h.nueva_tarea(0, "haz algo")
+        base.escribir(self.dir, "hecho.py", "1\n")
+        b = a._cambios()
+        self.assertIn("CAMBIOS EN EL PROYECTO", b)
+        self.assertIn("hecho.py", b)
+
+    def test_lo_que_no_dejo_borrar_sale_en_el_cierre(self):
+        import os
+        a = self.agente()
+        self.assertEqual(a._sin_permiso(), "")
+        a.h.negados.add(os.path.normcase(os.path.abspath(Path(self.dir) / "copia_seguridad")))
+        self.assertEqual(a._sin_permiso(), "[SIN PERMISO PARA BORRAR, siguen en el disco: copia_seguridad]\n")
+
+    def test_el_modo_grande_ignora_los_bloques_del_motor_delante(self):
+        import re
+
+        from agente.grande import DELANTE, INCOMPLETA
+        pref = ("[CAMBIOS EN EL PROYECTO, medidos por el motor: creados 1 (a.py)]\n"
+                "[SIN PERMISO PARA BORRAR, siguen en el disco: x]\n")
+        self.assertTrue(INCOMPLETA.match(pref + "Detenido por el usuario"))
+        self.assertEqual(re.sub(rf"\A{DELANTE}", "", pref + "Hecho."), "Hecho.")

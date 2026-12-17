@@ -1119,6 +1119,8 @@ class Herramientas:
         r = self._ejecutar(comando, segundos, fondo)
         if re.search(r"CONFLICT \(|Automatic merge failed", r):
             r += self._pista_conflicto()
+        if re.search(r"(?<![\w.-])timeout\s+/t\b", comando, re.IGNORECASE) and not r.startswith("exit=0"):
+            r += "\n[Pista: `timeout /t` falla aquí (otro `timeout` del PATH o la entrada redirigida). Para esperar usa `ping -n 4 127.0.0.1 >nul` (≈3 s).]"
         return r + (nota if r.startswith("exit=0") else "") + aviso + self._aviso_venv()
 
     def _aviso_venv(self) -> str:
