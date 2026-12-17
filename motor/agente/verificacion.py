@@ -502,6 +502,116 @@ def hora_utc_sin_convertir(raiz: Path, rutas: list[Path], inf: Informe) -> None:
                        "mejor en un filtro de Jinja) o guarda con `datetime.now()`.")
 
 
+FECHA_UTC_JS = re.compile(r"toISOString\(\)\s*(?:\.\s*split\(\s*['\"]T['\"]\s*\)\s*\[\s*0\s*\]|\.\s*(?:slice|substring|substr)\(\s*0\s*,\s*10\s*\))")
+LOCAL_JS = re.compile(r"getTimezoneOffset|toLocaleDateString\(\s*['\"](?:en-CA|sv)|getFullYear\(\)[\s\S]{0,80}getMonth\(\)")
+
+
+AJENO_DIRS = {"node_modules", "vendor", "third_party", "lib", "libs", "site-packages"}
+
+
+def _es_ajeno(p: Path) -> bool:
+    """Código de terceros (librerías copiadas, .min.js): no es del usuario, no se le exige."""
+    return bool(AJENO_DIRS & set(p.parts)) or p.name.lower().endswith(".min.js")
+
+
+def fecha_utc_en_navegador(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """`new Date().toISOString().split('T')[0]` como «hoy»: es la fecha de Greenwich, y de noche (UTC-4, desde las 20:00) ya es mañana (prueba 6, agenda)."""
+    for p in rutas:
+        if p.suffix.lower() not in (".js", ".mjs", ".html", ".htm") or _es_ajeno(p):
+            continue
+        texto = p.read_text(encoding="utf-8", errors="replace")
+        m = FECHA_UTC_JS.search(texto)
+        if m and not LOCAL_JS.search(texto):
+            linea = texto.count("\n", 0, m.start()) + 1
+            inf.errores.append(f"{relativa(p, raiz)}:{linea}: `{m.group(0)[:50]}` da la fecha de Greenwich, no la de quien usa la página: "
+                               "de noche (por ejemplo UTC-4, desde las 20:00) ya es MAÑANA y el valor por defecto o el mínimo de un campo de "
+                               "fecha salen un día adelantados (no se puede agendar «hoy»). Usa la fecha local: "
+                               "`const d = new Date(); const hoy = d.toLocaleDateString('en-CA');` (formato AAAA-MM-DD).")
+            return
+
+
+def _reloj_utc(n: ast.AST) -> bool:
+    """¿`n` es una llamada que da la hora UTC: utcnow() o now(<algo>.utc / UTC)?"""
+    if not isinstance(n, ast.Call):
+        return False
+    nombre = _nombre_llamado(n)
+    if nombre == "utcnow":
+        return True
+    if nombre != "now":
+        return False
+    return any(re.search(r"(?:\.|\b)utc\b|UTC", ast.unparse(a), re.I) for a in [*n.args, *(k.value for k in n.keywords)])
+
+
+CORTA_FECHA = ("date", "isoformat", "strftime")
+NOMBRE_DE_HOY = re.compile(r"hoy|today|dia|day|diari|daily|fecha|date|report", re.I)
+SQL_UTC = re.compile(r"""(?i)\b(?:date|datetime)\(\s*['"]now['"]\s*\)|\bstrftime\([^()]*,\s*['"]now['"]\s*\)|\bCURRENT_DATE\b""")
+
+
+def hoy_en_utc(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """«Hoy» sacado de un reloj UTC (`now(timezone.utc).date()`, `date('now')` de SQLite): con UTC-4 el día cambia a las 20:00 y el reporte del día sale vacío (prueba 2)."""
+    for p in rutas:
+        if p.name.startswith("test") or p.name.endswith("_test.py") or "tests" in p.relative_to(raiz).parts:
+            continue
+        texto = p.read_text(encoding="utf-8", errors="replace")
+        try:
+            arbol = ast.parse(texto)
+        except (SyntaxError, ValueError):
+            continue
+        if not re.search(r"(?m)^\s*(from|import)\s+(flask|django|fastapi|sqlite3|sqlalchemy|bottle|tornado)\b", texto):
+            continue  # un programa de terminal o una librería: sin una página que lo muestre
+        for f in ast.walk(arbol):
+            if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if any(isinstance(x, ast.Attribute) and x.attr in ("astimezone", "localtime") or isinstance(x, ast.Name) and x.id in ("ZoneInfo", "tzlocal")
+                   for x in ast.walk(f)):
+                continue  # ya convierte a la hora local
+            relojes = {t.id for n in ast.walk(f) if isinstance(n, ast.Assign) and _reloj_utc(n.value)
+                       for t in n.targets if isinstance(t, ast.Name)}
+            for n in ast.walk(f):
+                if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in CORTA_FECHA):
+                    continue
+                r = n.func.value
+                if _reloj_utc(r) or (isinstance(r, ast.Name) and r.id in relojes):
+                    destino = {id(x): t.id for a in ast.walk(f) if isinstance(a, ast.Assign) for t in a.targets
+                               if isinstance(t, ast.Name) for x in ast.walk(a.value)}
+                    if NOMBRE_DE_HOY.search(f"{f.name} {destino.get(id(n), '')}") and n.func.attr == "date":
+                        inf.errores.append(f"{relativa(p, raiz)}:{n.lineno}: `{ast.unparse(n)[:60]}` calcula «hoy» con un reloj UTC: con la zona "
+                                           "horaria del usuario (por ejemplo UTC-4) el día cambia a las 20:00 y quien vendió por la mañana "
+                                           "no ve nada, o ve ventas de mañana. Usa `datetime.now().astimezone()` (hora local del servidor) "
+                                           "para el día y los límites, y convierte al mostrar.")
+                        return
+        m = SQL_UTC.search(texto)
+        if m and "localtime" not in texto[max(0, m.start() - 80):m.end() + 80].lower() and "sqlite" in texto.lower():
+            inf.errores.append(f"{relativa(p, raiz)}:{texto.count(chr(10), 0, m.start()) + 1}: `{m.group(0)}` en SQLite es la fecha UTC: de noche "
+                               "ya es mañana y el filtro «de hoy» falla. Agrega el modificador: `date('now', 'localtime')`.")
+            return
+
+
+TELEFONO = re.compile(r"(?i)tel[eé]fono|\bphone\b|celular|m[oó]vil|\btel\b")
+CLASE_LAXA = re.compile(r"\^\s*\[([^\]]+)\]\s*[+*]\s*\$")
+PATRON_HTML = re.compile(r"""(?i)\bpattern\s*=\s*["'](\[[^"'\]]+\][+*])["']""")
+
+
+def telefono_laxo(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """`^[\\d\\s\\-()+]+$` como validación de teléfono: «((((» o «- -» pasan, porque nada obliga a que haya cifras (prueba 6)."""
+    for p in rutas:
+        if p.suffix.lower() not in (".js", ".mjs", ".html", ".htm", ".py") or _es_ajeno(p):
+            continue
+        texto = p.read_text(encoding="utf-8", errors="replace")
+        if not TELEFONO.search(texto) or re.search(r"\\D|\[\^\\d\]|\[\^0-9\]", texto) and re.search(r"length\s*(?:>=?|<|==)|\{\s*\d+\s*,", texto):
+            continue  # ya cuenta las cifras (replace(/\D/g, '').length >= 7)
+        for m in [*CLASE_LAXA.finditer(texto), *PATRON_HTML.finditer(texto)]:
+            clase = m.group(1)
+            con_cifras = re.search(r"\\d|0-9", clase)
+            con_separador = re.search(r"\\s|\\-|-|\(|\)|\+|\.| ", clase.replace("0-9", ""))
+            if con_cifras and con_separador and not re.search(r"[A-Za-z]", re.sub(r"\\[a-z]", "", clase)):
+                linea = texto.count("\n", 0, m.start()) + 1
+                inf.errores.append(f"{relativa(p, raiz)}:{linea}: la expresión `{m.group(0)[:40]}` valida el teléfono pero acepta «((((» o «- -»: "
+                                   "permite separadores y nada obliga a que haya cifras. Exige al menos 7 cifras: "
+                                   "`/^(?=(?:\\D*\\d){7,})[\\d\\s\\-()+]+$/` o `valor.replace(/\\D/g, '').length >= 7`.")
+                return
+
+
 def _lanza_sin_argumentos(bat: Path, destino: Path) -> bool:
     """¿Alguna línea del .bat lanza `destino` sin nada detrás (ni %*)?"""
     texto = bat.read_text(encoding="utf-8", errors="replace")
@@ -2898,6 +3008,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         texto_guardado_como_cero(raiz, pys, inf)
         no_finitos_en_terminal(raiz, pys, inf)
         hora_utc_sin_convertir(raiz, pys, inf)
+        hoy_en_utc(raiz, pys, inf)
         bat_solo_ayuda(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         modo_depuracion(raiz, pys, inf)
@@ -2927,6 +3038,8 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         html_estatico(raiz, sueltas, jss, inf)
         ids_dom(raiz, base, inf)
         funciones_de_botones(raiz, base, inf)
+        fecha_utc_en_navegador(raiz, [*jss, *htmls], inf)
+        telefono_laxo(raiz, [*jss, *htmls, *pys], inf)
         librerias_cdn(raiz, htmls, inf)
         directas = [h for h in sueltas if not fuente_vite(h)]
         if directas and inf.ejecutar:

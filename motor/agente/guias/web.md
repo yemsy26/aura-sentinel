@@ -4,6 +4,8 @@
 - JS en archivo aparte con `<script type="module" src="js/app.js"></script>` (o `defer`). `const`/`let`, `addEventListener`, `async/await` con `fetch` y manejo de errores (`if (!r.ok) throw ...`). Sin jQuery, sin `document.write`, sin `onclick=""` en el HTML.
 - Cada `document.getElementById("x")` / `querySelector("#x")` necesita su `id="x"` en el HTML; comprueba `null` cuando el elemento es opcional.
 - Formularios: `<form>` + `submit` con `e.preventDefault()`, validación (`required`, `type="email"`) y mensajes visibles.
+- Fecha de «hoy» en el navegador: `new Date().toLocaleDateString("en-CA")` (AAAA-MM-DD en hora local). Nunca `toISOString().split("T")[0]` ni `.slice(0, 10)`: dan la fecha de Greenwich y de noche ya es mañana. En el servidor lo mismo: «hoy» con `datetime.now()` (local), no `datetime.now(timezone.utc)`; en SQLite `date('now', 'localtime')`.
+- Teléfono: exige al menos 7 cifras (`valor.replace(/\D/g, "").length >= 7`); una expresión `^[\d\s\-()+]+$` sola deja pasar «((((». Valida igual en el servidor.
 - Datos locales: `localStorage` con `JSON.stringify`/`JSON.parse`.
 - Módulos y `fetch` de archivos locales requieren servidor: `python -m http.server 8000` (run.bat: `start "" http://localhost:8000` + `python -m http.server 8000`).
 - 3D: Three.js como módulo ES con la versión actual (`version three`): `<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@VERSION/build/three.module.js"}}</script>` y `import * as THREE from "three"`. Nada de `three.min.js` global (versión de 2021, retirada en r160).
