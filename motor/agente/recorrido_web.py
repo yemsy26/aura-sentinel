@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import procesos
 from .cuentas_web import con_que_entrar, cuentas_de_la_base
+from .datos_malos import probar as probar_datos_malos
 
 ARRANQUE = Path(__file__).resolve().parent / "sondas" / "web_arranque.py"
 # Ni se siguen ni se envían: cerrarían la sesión o borrarían los datos con los que se prueba lo demás.
@@ -394,12 +395,17 @@ def _traza(texto: str) -> str:
     return "\n".join([*marcos[-4:], final]).strip()
 
 
+def _clave_de(form: dict, accion: str | None) -> tuple:
+    return accion and _forma(accion), form["metodo"], tuple(sorted(c.get("name", "") for c in form["campos"]))
+
+
 class _Recorrido:
     def __init__(self, base: str, log: Path, accesos: list[tuple[str, str]]):
         self.base, self.log, self.accesos, self.hoy = base, log, accesos, date.today().isoformat()
         self.abridor = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                                    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.errores, self.rotos, self.raros, self.enviados = [], [], [], []
+        self.hechos: list[tuple] = []  # (página, clave, datos, respuesta) de los formularios POST que funcionaron
         self.paginas = self.formularios = 0
         self.usuario: str | None = None
         self.clave: str | None = None
@@ -677,7 +683,7 @@ class _Recorrido:
                 self.filas_js.setdefault((self.dentro(final, final) or ruta).split("?")[0], accion or ruta)
             botones = " ".join(c.get("value", "") + " " + c.get("name", "") for c in form["campos"]
                                if c["tipo"] in ("submit", "button", "image"))
-            clave = (accion and _forma(accion), form["metodo"], tuple(sorted(c.get("name", "") for c in form["campos"])))
+            clave = _clave_de(form, accion)
             if (accion is None or clave in self.enviados_claves or _es_entrar(form) or NO_TOCAR.search(botones)
                     or any(c["tipo"] == "file" for c in form["campos"])
                     or self.formularios >= MAX_FORMULARIOS or time.time() >= limite):
@@ -692,6 +698,8 @@ class _Recorrido:
             self.posts += form["metodo"] == "post"
             self.enviados.append(f"{form['metodo'].upper()} {accion} -> {estado}")
             if self.mirar(f"enviar el formulario de {ruta} ({form['metodo'].upper()} {accion})", estado, texto_f, datos):
+                if form["metodo"] == "post":
+                    self.hechos.append((ruta, clave, datos, texto_f))
                 for href in self._leer(texto_f).enlaces:
                     if (nueva := self.dentro(href, final_f)) and nueva not in self.vistas:
                         self.cola.append(nueva)
@@ -994,7 +1002,7 @@ LISTAR = r"""(tipo) => {
           '[data-section], [data-page], [data-view], [data-tab], [role=tab]')].filter(vis).map(e => ({i: marca(e), texto: texto(e)}));
   } else if (tipo === 'botones') {
     r = [...document.querySelectorAll('button, a.btn, input[type=submit], input[type=button]')].filter(vis)
-          .map(e => ({i: marca(e), texto: texto(e), submit: e.type === 'submit'}));
+          .map(e => ({i: marca(e), texto: texto(e), submit: e.type === 'submit', suelto: !e.form}));
   } else {
     r = [...document.querySelectorAll('input, select, textarea')].filter(vis)
           .filter(e => !['hidden', 'submit', 'button', 'image', 'reset', 'file', 'search'].includes(e.type))
@@ -1560,7 +1568,7 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                 if directa and not vender:
                     return {"estado": "sin_boton"}  # una lista sin botón de vender no es una pantalla de venta
                 anadir = next((b for b in botones if AGREGAR_FILA.search(b["texto"])), None)
-                carrito = anadir or next((b for b in botones if (directa or not b["submit"]) and ANADIR_AL_CARRITO.search(b["texto"])
+                carrito = anadir or next((b for b in botones if (directa or not b["submit"] or b["suelto"]) and ANADIR_AL_CARRITO.search(b["texto"])
                                           and not NO_TOCAR.search(b["texto"]) and not (directa and b is vender)), None)
                 es_producto = lambda c: c["tipo"] == "select" and PRODUCTO_CAMPO.search(f"{c['name']} {c.get('clase', '')}")
                 inicial = any(es_producto(c) for c in _listar(pag, "campos"))
@@ -1575,6 +1583,11 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                 if not productos and hay_productos and not any(c["tipo"] in ("checkbox", "radio") for c in campos):
                     cantidades = [c for c in campos if c["tipo"] == "number" and CANTIDAD_CAMPO.search(c["name"])
                                   and (c["value"] or "0") in ("0", "") and c["max"] != "0"]
+                if cantidades and carrito:  # cada producto tiene su «Agregar»: se escribe la cantidad y se pulsa el de ESA fila
+                    res["inicial"] = True
+                    fila = pag.locator(f"[data-aura-i='{cantidades[0]['i']}']").evaluate(
+                        "e => [...(e.closest('tr, li') || e.parentElement).querySelectorAll('[data-aura-i]')].map(x => x.dataset.auraI)")
+                    carrito = next((b for b in botones if b["i"] in fila and ANADIR_AL_CARRITO.search(b["texto"])), carrito)
                 buscador = None
                 if not productos and not cantidades:
                     buscador = next((c for c in campos if _es_buscador(c)), None) if hay_productos else None
@@ -1630,6 +1643,8 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                     _esperar(pag)
                 botones = _listar(pag, "botones")
                 botones = [b for b in botones if b["i"] != abierto]  # el botón que abrió el panel no es el de guardar
+                if cantidades:  # ni lo es el «Agregar» de cada producto, aunque el navegador le ponga tipo submit fuera de un formulario
+                    botones = [b for b in botones if not (b["suelto"] and ANADIR_AL_CARRITO.search(b["texto"]) and not VENDER_BOTON.search(b["texto"]))]
                 guardar = (next((b for b in botones if b["submit"] and not NO_TOCAR.search(b["texto"])), None)
                            or next((b for b in reversed(botones) if GUARDAR.search(b["texto"]) and not NO_TOCAR.search(b["texto"])
                                     and not AGREGAR_FILA.search(b["texto"])), None))
@@ -2648,7 +2663,14 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
         # devolver a la lista con un aviso, y eso está bien.
         sin_formulario = [{"texto": r.abre[a][0], "desde": r.abre[a][1], "a": a}
                           for a, veces in r.sin_formulario.items() if len(veces) >= 2 and all(veces)]
-        return {"errores": r.errores, "plantillas": plantillas, "rotos": r.rotos, "raros": r.raros,
+        malos, imposibles = [], []
+        try:  # lo último: crea filas raras y puede dejar la base bloqueada
+            if not r.entrar_js:
+                malos, imposibles = probar_datos_malos(r, _rellenar, _clave_de, lambda n: NUMERO.search(n), _traza, _visible,
+                                                       time.time() + MAX_SEGUNDOS_EMPLEADO)
+        except Exception:  # una web rara no debe estropear el recorrido
+            pass
+        return {"malos": malos, "imposibles": imposibles, "errores": r.errores, "plantillas": plantillas, "rotos": r.rotos, "raros": r.raros,
                 "enviados": r.enviados, "paginas": r.paginas, "formularios": r.formularios, "usuario": r.usuario,
                 "sin_entrar": r.intento_entrar and not r.usuario and not previo.usuario and not r.entrar_fallo,
                 "entrar_js": r.entrar_js, "venta_motivo": sin_vender, "cuentas": cuentas,

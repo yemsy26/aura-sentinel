@@ -40,7 +40,15 @@ class CifrasSinValidar(unittest.TestCase):
     def test_restriccion_del_modelo_y_archivos_de_pruebas(self):
         self.assertEqual(errores(otro="x = CheckConstraint('precio >= 0')\\n"), [])
         self.assertEqual(errores(otro="ESQUEMA = 'precio REAL CHECK(precio >= 0)'\n"), [])
+        # una lista de valores permitidos no dice nada de las cifras (m4312)
+        self.assertEqual(len(errores(otro="ESQUEMA = \"rol TEXT CHECK(rol IN ('jefe', 'venta'))\"\n")), 2)
         self.assertEqual(errores(nombre="test_app.py"), [])
+
+    def test_lo_que_sale_de_la_base_no_lo_escribe_nadie(self):
+        self.assertEqual(len(errores("total = float(fila['total'])\n    guardar(total)")), 2)
+        for lee in ("con.execute('SELECT total FROM ventas WHERE id = ?', (request.form['id'],)).fetchone()", "db.session.get(Venta, 1)",
+                    "buscar_venta(conn, request.form['id'])"):
+            self.assertEqual(len(errores(f"fila = {lee}\n    total = float(fila['total'])\n    guardar(total)")), 2, lee)
 
     def test_un_ajuste_de_inventario_puede_ser_negativo(self):
         self.assertEqual(len(errores(otro="from flask import request\ndef a(p):\n    cambio = int(request.form['cantidad'])\n")), 2)

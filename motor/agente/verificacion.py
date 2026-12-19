@@ -28,6 +28,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from . import ecosistemas
+from .acabado import acabado
 from .borrados import aviso, peligrosos
 from .cierre_honesto import ULTIMOS_HECHOS, contar_pruebas
 from .datos_sin_alta import datos_sin_alta
@@ -319,7 +320,8 @@ def datos_rotos_pisados(raiz: Path, rutas: list[Path], inf: Informe) -> None:
 
 CIFRAS = ("precio", "cantidad", "existencia", "stock", "monto", "costo", "price", "quantity", "amount")
 CORTOS = {"cantidad": r"(?<![a-z])cant(?![a-z])|(?<![a-z])cant_", "quantity": r"(?<![a-z])qty(?![a-z])"}
-VALIDA_APARTE = re.compile(r"\bCheckConstraint\b|\bCHECK\s*\(|@validates\b|\bNumberRange\b|\b[gl]e\s*=|\bgt\s*=|\bmin_value\b")
+# Un CHECK solo cuenta si compara con un número: `CHECK(rol IN ('dueño', …))` apagaba el detector entero (panadería, m4313).
+VALIDA_APARTE = re.compile(r"\b(?:CheckConstraint|CHECK)\s*\([^;]{0,200}?(?:[<>]=?\s*\d|\bBETWEEN\s+\d)|@validates\b|\bNumberRange\b|\b[gl]e\s*=|\bgt\s*=|\bmin_value\b")
 
 
 def _cifras_validadas(arboles: list[ast.Module]) -> set[str]:
@@ -343,7 +345,14 @@ def _cifras_validadas(arboles: list[ast.Module]) -> set[str]:
 
 
 FORMULARIO = re.compile(r"request\.(form|args|values)\b")  # el cuerpo JSON ya trae números tipados: no se marca (test_numeros_sin_atrapar)
+FORMULARIO_ENTERO = re.compile(r"request\.form\.(?:items|values)\(")
 PEDIDO = re.compile(r"request\.(form|args|values|json|data|files|get_json|get_data)\b")
+
+
+# lo que se lee de la base con un id del pedido ya no es lo que escribió el usuario (m4312: prod["stock"] de un SELECT)
+DE_LA_BASE = re.compile(r"\.(?:execute|fetchone|fetchall|query|filter|filter_by|get_or_404|scalars?)\b|\bsession\.get\(|\.objects\."
+                        # o por una función propia que recibe la conexión: obtener_producto(conn, item["producto_id"])
+                        r"|^\w[\w.]*\((?:conn?|conexion|db|bd|cur|cursor|session|sesion)\b")
 
 
 def _del_pedido(f: ast.AST) -> dict[str, str]:
@@ -359,6 +368,8 @@ def _del_pedido(f: ast.AST) -> dict[str, str]:
             else:
                 continue
             texto = ast.unparse(valor)
+            if DE_LA_BASE.search(texto):
+                continue
             origen = texto if PEDIDO.search(texto) else next((f"{x.id} {sucio[x.id]}" for x in ast.walk(valor)
                                                               if isinstance(x, ast.Name) and x.id in sucio), "")
             if not origen:
@@ -670,7 +681,9 @@ def _convierte_sin_red(f: ast.AST) -> list[tuple[int, str]]:
         for nombre in (x.id for x in ast.walk(n.args[0]) if isinstance(x, ast.Name)):
             if nombre in del_pedido:
                 origen += f" {nombre} {del_pedido[nombre]}"
-        if FORMULARIO.search(origen) and "type=" not in origen and _es_cifra(origen.lower()):
+        # `for clave, valor in request.form.items(): int(valor)`: el nombre del campo se arma en la página (prod_12) y no dice cifra,
+        # pero si se convierte a número es que lo es.
+        if FORMULARIO.search(origen) and "type=" not in origen and (_es_cifra(origen.lower()) or FORMULARIO_ENTERO.search(origen)):
             halladas.append((n.lineno, ast.unparse(n)))
     return halladas
 
@@ -1121,6 +1134,16 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
         traza = e["traza"].replace(str(copia) + os.sep, "").replace("\n", "\n    ")
         inf.errores.append(f"{rel}: al {e['que']}" + (f" con {e['datos']}" if e["datos"] else "") +
                            f", la web responde {POR_ESTADO.get(e['estado'], e['estado'])}" + (f":\n    {traza}" if traza else "."))
+    for e in (r.get("malos") or [])[:3]:  # con datos buenos funciona: el recorrido de siempre no lo veía (m4313)
+        traza = e["traza"].replace(str(copia) + os.sep, "").replace("\n", "\n    ")
+        inf.errores.append(f"{rel}: al {e['que']} (datos: {e['datos']}), la web responde {POR_ESTADO.get(e['estado'], e['estado'])}"
+                           + (" y deja la base de datos bloqueada: después ya no se puede guardar nada" if e["bloquea"] else "")
+                           + (". Con esos datos tiene que guardarse" if "que cuadra" in e["que"] else
+                              ". A quien se equivoca hay que decirle qué está mal, no enseñarle un error")
+                           + (f":\n    {traza}" if traza else "."))
+    for x in (r.get("imposibles") or [])[:2]:
+        inf.avisos.append(f"{rel}: al guardar el formulario de {x['ruta']} como administrador, la web contesta «{x['pide']}», pero esa página no "
+                          "tiene ningún campo para elegirlo: el administrador no puede terminar. Añade el desplegable al formulario.")
     # Una entrega no dejaba entrar a nadie: sus tests escribían en la base real un admin de prueba y, como ya había un
     # admin, el del README no se creaba. Era un aviso y el agente terminó así.
     otro_puerto = nav and nav.get("otro_puerto")
@@ -3200,6 +3223,8 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
     if base == raiz:
         bat_citado_que_no_existe(raiz, inf)
         pip_suelto(raiz, inf)
+    if pys:
+        acabado(raiz, base, inf)
     ecosistemas.verificar_todos(base, raiz, inf)
     if (vite := [h for h in htmls if fuente_vite(h)]):  # después de node(): su npm run build deja dist/
         if inf.ejecutar:

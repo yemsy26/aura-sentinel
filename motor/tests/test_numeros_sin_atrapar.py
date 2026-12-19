@@ -20,6 +20,12 @@ class NumerosSinAtrapar(unittest.TestCase):
         self.assertEqual(len(errores('x = float(request.form["precio"])')), 1)
         self.assertEqual(len(errores('cant = request.form.get(f"cantidad_{0}")\n    x = int(cant)')), 1)
 
+    def test_recorriendo_todo_el_formulario(self):
+        self.assertEqual(len(errores('for campo, val in request.form.items():\n        if campo.startswith("cantidad_"):\n'
+                                     '            x = int(val)')), 1)
+        self.assertEqual(errores('for campo, val in request.form.items():\n        if campo.startswith("cantidad_") and val.isdigit():\n'
+                                 '            x = int(val)'), [])
+
     def test_no_marca_lo_protegido(self):
         for cuerpo in (
             'try:\n        x = int(request.form["cantidad"])\n    except ValueError:\n        x = 0',

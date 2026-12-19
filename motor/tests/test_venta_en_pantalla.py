@@ -31,6 +31,15 @@ CREADOS = []   # los productos que da de alta el formulario (PRECIO empieza por 
 MENU = '__MENU__'
 CLIENTE = '__CLIENTE__'
 OPC = '__OPC__'
+# una cantidad y un «Agregar» por producto; el formulario lleva el carrito oculto y, vacío, avisa y no se envía (m4312)
+TABLA_AGREGAR = ('<h1>Nueva venta</h1><table>'
+                 '<tr><td>Agotado</td><td><input type="number" id="cant-4" min="0" max="0" value="0"></td><td><button onclick="agregar(4)">Agregar</button></td></tr>'
+                 '<tr><td>Tornillo</td><td><input type="number" id="cant-5" min="0" max="10" value="0"></td><td><button onclick="agregar(5)">Agregar</button></td></tr>'
+                 '</table><form method="post" action="/ventas/nueva"><input type="hidden" name="items" id="items">'
+                 '<button type="submit" onclick="return validar()">Registrar venta</button></form><script>var carro=[];'
+                 'function agregar(id){var c=Number(document.getElementById("cant-"+id).value);if(c<1){alert("Indica una cantidad");return;}%s'
+                 'document.getElementById("items").value=carro.join(",");}'
+                 'function validar(){if(!carro.length){alert("El carrito está vacío");return false;}return true;}</script>')
 DIRECTA = "__DIRECTA__"   # «si»: la propia lista /ventas es la pantalla de venta (punto de venta), sin botón de nueva venta
 
 PAGINAS = {
@@ -142,6 +151,10 @@ PAGINAS = {
                    '<input type="number" id="cant_0" value="0" min="0" max="10" onchange="actualizar()"></td></tr></table>'
                    '<button type="submit">Registrar venta</button></form><div id="ocultos"></div><script>function actualizar(){'
                    'var c=document.getElementById("cant_0").value;document.getElementById("ocultos").innerHTML=c>0?\'<input type="hidden" name="items" value="5|\'+c+\'">\':"";}</script>',
+    # cada producto con su cantidad y su «Agregar», y el primero agotado: hay que escribir la cantidad y pulsar el de esa fila (m4312)
+    "tabla_agregar": TABLA_AGREGAR % "carro.push(id+'|'+c);",
+    # la misma tabla, pero «Agregar» no guarda nada: la venta no se puede hacer
+    "tabla_agregar_rota": TABLA_AGREGAR % "",
     # una tabla donde se marca el producto con una casilla: la prueba no sabe operarla y no acusa
     "tabla_casillas": '<h1>Nueva venta</h1><form method="post" action="/ventas/nueva">' + CLIENTE + '<table><tr><td><input type="checkbox" name="marcado" value="5"></td>'
                       '<td>Tornillo</td><td><input type="number" id="cant_0" value="0" min="0" max="10"></td></tr></table>'
@@ -443,6 +456,14 @@ class VentaEnPantalla(unittest.TestCase):
         [e] = self.recorrer("tabla_fuera")["venta"]["errores"]
         self.assertEqual((e["pagina"], e["tipo"]), ("/ventas/nueva", "mensaje"))
         self.assertIn("al menos un producto", e["mensaje"].lower())
+
+    def test_la_tabla_con_un_agregar_por_producto_se_vende(self):
+        v = self.recorrer("tabla_agregar")["venta"]
+        self.assertEqual((v["errores"], v["guardadas"]), ([], 1))
+
+    def test_la_tabla_con_un_agregar_que_no_agrega_se_acusa(self):
+        [e] = self.recorrer("tabla_agregar_rota")["venta"]["errores"]
+        self.assertEqual(e["pagina"], "/ventas/nueva")
 
     def test_la_tabla_sin_productos_creados_o_con_casillas_no_se_toca(self):
         self.assertEqual(self.recorrer("tabla_fuera", precio="no")["venta"]["errores"], [])
