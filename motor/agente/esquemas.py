@@ -12,8 +12,10 @@ S, I, B = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
 LISTA = {"type": "array", "items": {"type": "string"}}
 
 ESQUEMAS = [
-    _f("plan", "Crea o reemplaza el plan de trabajo (3-10 pasos concretos: requisitos, tests reales, verificar, revisar, .bat).",
-       {"pasos": LISTA}, ["pasos"]),
+    _f("plan", "Crea o reemplaza el plan de trabajo (3-10 pasos concretos: requisitos, tests reales, verificar, revisar, .bat). "
+       "Si el sistema tiene pantallas y guarda datos, añade datos: una línea por dato con «dato | qué rol lo crea y en qué pantalla | "
+       "qué pantallas lo usan».",
+       {"pasos": LISTA, "datos": LISTA}, ["pasos"]),
     _f("paso_hecho", "Marca un paso del plan como hecho.", {"numero": I, "nota": S}, ["numero"]),
     _f("listar", "Lista archivos y carpetas del proyecto.", {"ruta": S, "profundidad": I}, []),
     _f("leer", "Lee un archivo con números de línea (por bloques).", {"ruta": S, "desde": I, "lineas": I}, ["ruta"]),

@@ -30,16 +30,20 @@ LEEN = {"query", "get", "get_or_404", "one_or_404", "select", "select_from", "jo
 
 
 @dataclass
-class _Tabla:
+class Tabla:
     nombre: str
     donde: str  # archivo:línea
     modelo: str = ""
     necesita: dict[str, bool] = field(default_factory=dict)  # tabla a la que apunta -> obligatoria
     leida: bool = False
-    creada: bool = False
+    altas: list[tuple[Path, int]] = field(default_factory=list)  # archivo y línea de cada sitio donde se crean filas
+
+    @property
+    def creada(self) -> bool:
+        return bool(self.altas)
 
 
-def _es_prueba(p: Path, raiz: Path) -> bool:
+def es_prueba(p: Path, raiz: Path) -> bool:
     partes = p.relative_to(raiz).parts
     return p.name.startswith("test") or p.stem.endswith(("_test", ".test", ".spec")) or bool({"tests", "test"} & set(partes))
 
@@ -108,7 +112,7 @@ def _uso(n: ast.AST, padres: dict, columnas: set[str]) -> str:
     return "crea"
 
 
-def _leer_python(raiz: Path, rutas: list[Path]) -> dict[str, _Tabla] | None:
+def _leer_python(raiz: Path, rutas: list[Path]) -> dict[str, Tabla] | None:
     """Las tablas de los modelos con sus usos; None si algún archivo no se puede leer."""
     arboles = []
     for p in rutas:
@@ -116,13 +120,13 @@ def _leer_python(raiz: Path, rutas: list[Path]) -> dict[str, _Tabla] | None:
             arboles.append((p, ast.parse(p.read_text(encoding="utf-8", errors="replace"))))
         except (SyntaxError, ValueError):
             return None
-    tablas: dict[str, _Tabla] = {}
+    tablas: dict[str, Tabla] = {}
     columnas: dict[str, set[str]] = {}
     clases = [(p, n) for p, a in arboles for n in ast.walk(a) if isinstance(n, ast.ClassDef)]
     for p, c in clases:
         if not (tabla := _modelo(c)):
             continue
-        t = tablas[tabla] = _Tabla(tabla, f"{relativa(p, raiz)}:{c.lineno}", c.name)
+        t = tablas[tabla] = Tabla(tabla, f"{relativa(p, raiz)}:{c.lineno}", c.name)
         columnas[c.name] = {d.id for n in c.body if isinstance(n, (ast.Assign, ast.AnnAssign))
                             for d in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(d, ast.Name)}
         for destino, obliga in _apunta(c):
@@ -131,13 +135,13 @@ def _leer_python(raiz: Path, rutas: list[Path]) -> dict[str, _Tabla] | None:
     for t in tablas.values():  # ForeignKey(Producto.id) apunta al modelo, no a la tabla
         t.necesita = {(por_modelo[d[1:]].nombre if d[1:] in por_modelo else "") if d.startswith("@") else d.lower(): o
                       for d, o in t.necesita.items()}
-    for _, arbol in arboles:
+    for p, arbol in arboles:
         padres = _padres(arbol)
         for n in ast.walk(arbol):
             if isinstance(n, (ast.Import, ast.ImportFrom)):
                 for a in n.names:  # con otro nombre no se siguen sus usos
                     if a.asname and a.asname != a.name and a.name in por_modelo:
-                        por_modelo[a.name].creada = True
+                        por_modelo[a.name].altas.append((p, n.lineno))
                 continue
             nombre = n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) else ""
             if nombre not in por_modelo or not isinstance(n.ctx, ast.Load):
@@ -145,7 +149,8 @@ def _leer_python(raiz: Path, rutas: list[Path]) -> dict[str, _Tabla] | None:
             if isinstance(n, ast.Attribute) and n.value.id in por_modelo:
                 continue  # Venta.Producto: una columna o relación de otro modelo
             uso = _uso(n, padres, columnas[nombre])
-            por_modelo[nombre].creada |= uso == "crea"
+            if uso == "crea":
+                por_modelo[nombre].altas.append((p, n.lineno))
             por_modelo[nombre].leida |= uso == "lee"
     return tablas
 
@@ -160,11 +165,11 @@ def _cuerpo(texto: str, desde: int) -> str:
     return texto[desde:desde + 8000]
 
 
-def _leer_sql(raiz: Path, textos: dict[Path, str], tablas: dict[str, _Tabla]) -> None:
+def _leer_sql(raiz: Path, textos: dict[Path, str], tablas: dict[str, Tabla]) -> None:
     for p, texto in textos.items():
         for m in CREA_TABLA.finditer(texto):
             nombre = m.group(1).lower()
-            t = tablas.setdefault(nombre, _Tabla(nombre, f"{relativa(p, raiz)}:{texto.count(chr(10), 0, m.start()) + 1}"))
+            t = tablas.setdefault(nombre, Tabla(nombre, f"{relativa(p, raiz)}:{texto.count(chr(10), 0, m.start()) + 1}"))
             cuerpo = _cuerpo(texto, m.end())
             for r in REFERENCIA.finditer(cuerpo):
                 destino = r.group(1).lower()
@@ -200,21 +205,29 @@ def _filas(raiz: Path, tablas: set[str]) -> dict[str, int]:
     return res
 
 
-def datos_sin_alta(raiz: Path, base: Path, inf) -> None:
-    rutas = [p for p in archivos(base, ".py", ".sql", ".js", ".mjs", ".ts") if not _es_prueba(p, base)]
+def tablas_y_altas(raiz: Path, base: Path) -> dict[str, Tabla] | None:
+    """Las tablas del proyecto con los sitios donde se crean filas; None si leyendo el código no se puede saber."""
+    rutas = [p for p in archivos(base, ".py", ".sql", ".js", ".mjs", ".ts") if not es_prueba(p, base)]
     textos = {p: p.read_text(encoding="utf-8", errors="replace") for p in rutas if p.stat().st_size < 2_000_000}
     if any(CARGA_OPACA.search(x) for x in textos.values()):
-        return
+        return None
     tablas = _leer_python(base, [p for p in rutas if p.suffix.lower() == ".py"])
     if tablas is None:
-        return
+        return None
     _leer_sql(raiz, textos, tablas)
-    for texto in textos.values():
+    for p, texto in textos.items():
         for m in INSERTA.finditer(texto):
             if not m.group(1):
-                return  # la tabla va en una variable: no sé cuáles se llenan
+                return None  # la tabla va en una variable: no sé cuáles se llenan
             if m.group(1).lower() in tablas:
-                tablas[m.group(1).lower()].creada = True
+                tablas[m.group(1).lower()].altas.append((p, texto.count("\n", 0, m.start()) + 1))
+    return tablas
+
+
+def datos_sin_alta(raiz: Path, base: Path, inf) -> None:
+    tablas = tablas_y_altas(raiz, base)
+    if tablas is None:
+        return
     sin_alta = {n for n, t in tablas.items() if not t.creada}
     if not sin_alta or len(sin_alta) == len(tablas):  # no crea nada: solo lee una base ajena
         return

@@ -22,6 +22,7 @@ from . import (
     git_seguro,
     inversa,
     lecciones,
+    mapa_datos,
     matematicas,
     mcp_cliente,
     pantalla,
@@ -412,6 +413,8 @@ class Herramientas:
         self.editar_fallos: dict[str, int] = {}  # editar fallidos seguidos por archivo (se pone a 0 al escribirlo)
         self.leidos: dict[Path, tuple] = {}  # leído desde la línea 1 en la tarea: (mtime, tamaño, última línea)
         self.inicio_tarea = 0
+        self.mapa_rechazos = self.altas_rechazos = 0  # veces que se devolvió el plan por su mapa de datos, y su paso de altas
+        self.con_mapa = False  # el plan de esta tarea lleva mapa de datos: si se rehace sin él, se conserva
         self.vistas: list[str] = []  # páginas capturadas con ver_pantalla en esta tarea
         self.entro_web: tuple[str, str] | None = None  # (usuario, rol) con el que ver_pantalla inició sesión
         self.no_entran: set[tuple[str, str]] = set()  # usuario y contraseña con los que no pudo
@@ -461,6 +464,8 @@ class Herramientas:
         self.fusion_rechazos = 0
         self.lado_rechazos = 0
         self.docker_negado = ""
+        self.mapa_rechazos = self.altas_rechazos = 0
+        self.con_mapa = False
         self.inicio_tarea = paso_inicio
         if texto.strip():
             self.autoria.nueva()  # «continúa» conserva que la tarea ya cambió código y su foto de errores
@@ -2145,14 +2150,45 @@ class Herramientas:
         if ". Parte: " in self.plan_texto():
             self.archivar_plan()
 
-    def plan(self, pasos: list) -> str:
+    def plan(self, pasos: list, datos: list | None = None) -> str:
         if isinstance(pasos, str):
             pasos = [p.strip(" -*0123456789.") for p in pasos.splitlines() if p.strip()]
         pasos = [re.sub(r"^\d+[.)]\s*", "", str(p).strip()) for p in pasos if str(p).strip()]  # sin "1. 1."
         if not pasos:
             return "El plan necesita al menos un paso."
-        self.escribir_plan([f"- [ ] {i}. {p}" for i, p in enumerate(pasos, 1)])
-        return f"Plan guardado ({len(pasos)} pasos). Empieza por el paso 1.\n{self.plan_texto()}"
+        # m4312: un plan con «Producto, Receta» en el modelo y ninguna pantalla que los creara acabó en una venta imposible
+        necesita = mapa_datos.necesita_mapa(pasos)
+        mapa = mapa_datos.leer_mapa(datos)
+        if not mapa and (necesita or self.con_mapa):  # el de una tarea anterior a medias no va en un arreglo pequeño
+            mapa = mapa_datos.mapa_guardado(self._lineas_plan())
+        aviso = ""
+        if mapa:
+            if sueltos := mapa_datos.huecos(mapa, pasos):
+                aviso = "El mapa de datos tiene huecos:\n- " + "\n- ".join(sueltos)
+        elif necesita:
+            aviso = ("Falta el mapa de datos: este sistema guarda datos y tiene pantallas. Añade datos=[«dato | qué rol lo crea y en qué "
+                     "pantalla | qué pantallas lo usan»] con TODOS los datos (también los que otros necesitan: productos, categorías, "
+                     "usuarios, locales…). Así se ve si falta alguna pantalla antes de programar.")
+        if aviso and self.mapa_rechazos < 2:
+            self.mapa_rechazos += 1
+            return f"RECHAZADO: el plan no se ha guardado. {aviso}\nRepite plan con los pasos y datos corregidos."
+        self.con_mapa = bool(mapa)
+        pasos = mapa_datos.con_paso_de_altas(pasos, mapa)
+        self.escribir_plan([f"- [ ] {i}. {p}" for i, p in enumerate(pasos, 1)]
+                           + (["", "Datos:", *(d.linea() for d in mapa)] if mapa else []))
+        return (f"Plan guardado ({len(pasos)} pasos). Empieza por el paso 1.\n{self.plan_texto()}"
+                + (f"\n[Aviso] {aviso}" if aviso else ""))
+
+    def _altas_cumplidas(self) -> tuple[str, str]:
+        """El paso de las altas contra el código: (rechazo, nota)."""
+        faltan, dudas = mapa_datos.altas_que_faltan(self.raiz, mapa_datos.mapa_guardado(self._lineas_plan()))
+        nota = f". No encuentro dónde se guarda {', '.join(dudas)}: si no va en otra tabla, falta hacerlo" if dudas else ""
+        if faltan and self.altas_rechazos < 2:
+            self.altas_rechazos += 1
+            return ("hay datos del mapa que el usuario no puede dar de alta:\n- " + "\n- ".join(faltan)
+                    + "\nHaz su pantalla de alta (formulario + ruta que guarde), enlázala en el menú y vuelve a marcar el paso."
+                    + (f"\n{nota[2:]}." if nota else "")), ""
+        return "", nota + (". SIN RESOLVER, dilo en el resumen: " + " ".join(faltan).rstrip(".") if faltan else "")
 
     def paso_hecho(self, numero: int, nota: str = "") -> str:
         lineas = self._lineas_plan()
@@ -2162,12 +2198,17 @@ class Herramientas:
         verificado = ""
         for i, l in enumerate(lineas):
             if patron.match(l):
+                altas = mapa_datos.PASO in l
+                if altas:
+                    rechazo, verificado = self._altas_cumplidas()
+                    if rechazo:
+                        return f"RECHAZADO: el paso {numero} no está hecho: {rechazo}"
                 # primero lo barato: un paso que crea un archivo que aún no existe («Crear test_x.py con tests»)
-                faltan = sorted(f for f in archivos_pedidos(l) if not self.existe(f)) if CREAR.search(l) else []
+                faltan = sorted(f for f in archivos_pedidos(l) if not self.existe(f)) if CREAR.search(l) and not altas else []
                 if faltan:  # conducta: marcar como hecho un paso antes de hacerlo
                     return (f"RECHAZADO: el paso {numero} pide {', '.join(faltan)} y todavía no existe. "
                             "Créalo con escribir y después márcalo como hecho.")
-                if (re.search(r"prob|test|verific|ejecut|comprob|revis", l, re.IGNORECASE)
+                if (not altas and re.search(r"prob|test|verific|ejecut|comprob|revis", l, re.IGNORECASE)
                         and self.paso_prueba < max(self.paso_escritura, self.inicio_tarea)):
                     if self.paso_escritura < self.inicio_tarea:  # nada escrito en esta tarea: no hay qué verificar
                         return (f"RECHAZADO: el paso {numero} es de prueba/verificación y no hay ninguna ejecución con "
