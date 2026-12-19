@@ -12,8 +12,11 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from . import app_tauri, config, ecosistemas, llm
+from .cuentas_web import con_que_entrar, cuentas_de_la_base
+from .estilo_web import sin_formato
 from .proyecto import archivos, cola, correr_texto, ignorado, relativa
-from .verificacion import SONDA_PYGAME, Silencioso, canal_navegador, entrada_python
+from .recorrido_web import BOTON_ENTRAR, FRENO_ENTRAR, LOGIN_RUTA, entrar_con_navegador
+from .verificacion import SONDA_PYGAME, Silencioso, accesos_del_proyecto, canal_navegador, entrada_python
 
 LOCALES = {"localhost", "127.0.0.1", "::1"}
 # Probado con Qwen3.6 (Q3 + mmproj F16) en capturas reales, 3-4 muestras: una lista de comprobación con razonamiento
@@ -253,6 +256,36 @@ def _fondo_cargado(pag, aux) -> tuple[bytes, list[str]]:
     return capturas[peor], problemas
 
 
+class Captura(list):
+    """Los problemas de una captura web y, además, qué página se vio de verdad.
+
+    La panadería (4.13.67) pidió / dos veces: la web llevó al login, el login estaba bien y el informe dijo «OK en /». El
+    panel, que salía sin formato, no lo miró nadie."""
+    llegada = ""  # la dirección en la que quedó el navegador
+    pide_entrar = False  # se pidió otra página y salió la de entrar
+    cerrada = False  # 401, 403 o llevó a otra página: puede ser de otro rol
+
+
+def _pide_entrar(pag, pedida: str) -> bool:
+    """¿La web contestó con la pantalla de entrar en vez de con la página pedida?"""
+    ruta = urllib.parse.urlparse(pedida).path.rstrip("/")
+    if LOGIN_RUTA.search(ruta) or pag.locator("input[type=password]:visible").count() != 1:
+        return False
+    if urllib.parse.urlparse(pag.url).path.rstrip("/") != ruta:
+        return True
+    # misma dirección: o la pantalla de entrar sale ahí mismo, o es la ficha de un usuario (más campos y otro botón)
+    otros = pag.locator("input:not([type=password]):not([type=checkbox]):not([type=hidden]):not([type=submit]):visible").count()
+    botones = pag.locator("button:visible, input[type=submit]:visible").evaluate_all("bs => bs.map(b => b.innerText || b.value)")
+    return otros == 1 and any(BOTON_ENTRAR.search(b) for b in botones)
+
+
+def _cerrada(pag, pedida: str, estado: int) -> bool:
+    """¿No se abrió la página pedida con esta sesión? Que la de inicio lleve al panel es lo normal."""
+    ruta = urllib.parse.urlparse(pedida).path.rstrip("/")
+    return estado in (401, 403) or bool(ruta and not LOGIN_RUTA.search(ruta)
+                                        and urllib.parse.urlparse(pag.url).path.rstrip("/") != ruta)
+
+
 def capturar_web(raiz: Path, objetivo: str, png: Path, espera: float, sesion: Path | None = None) -> list[str]:
     """objetivo: URL local o ruta relativa de un .html (se sirve la carpeta del proyecto). Devuelve los problemas.
 
@@ -279,24 +312,108 @@ def capturar_web(raiz: Path, objetivo: str, png: Path, espera: float, sesion: Pa
                 pag = contexto.new_page()
                 errores = []
                 pag.on("pageerror", lambda e: errores.append(f"excepción JS: {str(e)[:160]}"))
-                pag.goto(objetivo, wait_until="load", timeout=20000)
+                hojas = []
+                pag.on("response", lambda r: hojas.append(f"la hoja de estilos {urllib.parse.urlparse(r.url).path} no carga "
+                                                          f"({r.status}): la página sale sin formato")
+                       if r.status >= 400 and r.request.resource_type == "stylesheet" else None)
+                r = pag.goto(objetivo, wait_until="load", timeout=20000)
+                estado = r.status if r else 200
                 pag.wait_for_timeout(int(espera * 1000))
                 aux = nav.new_page()
                 datos, fondo = _fondo_cargado(pag, aux)
                 png.write_bytes(datos)
-                problemas = pag.evaluate(JS_PROBLEMAS) + fondo + errores[:2]
+                roto = ([f"la página contesta con un error del servidor ({estado})"] if estado >= 500 else
+                        ["esa página no existe en la web (404)"] if estado == 404 else [])
+                problemas = Captura(roto + hojas[:2] + sin_formato(pag) + pag.evaluate(JS_PROBLEMAS) + fondo + errores[:2])
+                problemas.llegada, problemas.pide_entrar = pag.url, servidor is None and _pide_entrar(pag, objetivo)
+                problemas.cerrada = servidor is None and _cerrada(pag, objetivo, estado)
                 if sesion is not None:
                     try:
                         contexto.storage_state(path=str(sesion))
                     except OSError:  # una carpeta con ese nombre, traída con el proyecto: la captura vale igual
                         pass
-                return problemas + _pixeles(aux.evaluate(JS_PIXELES, base64.b64encode(datos).decode()))
+                problemas.extend(_pixeles(aux.evaluate(JS_PIXELES, base64.b64encode(datos).decode())))
+                return problemas
             finally:
                 nav.close()
     finally:
         if servidor:
             servidor.shutdown()
             servidor.server_close()
+
+
+MAX_INTENTOS, MAX_POR_USUARIO = 5, 2  # la base es la de verdad: equivocarse más bloquea la cuenta en muchos sistemas
+MANDA = re.compile(r"(?i)admin|due[ñn]|propiet|gerent|jefe|super")
+
+
+def cuentas_para_mirar(raiz: Path) -> list[tuple[str, str, str]]:
+    """(usuario, contraseña, rol) de las cuentas de ejemplo del proyecto, primero la que más pantallas ve."""
+    accesos = accesos_del_proyecto(raiz)
+    por_rol = con_que_entrar(cuentas_de_la_base(raiz), accesos, set())
+    de_la_base = [(c, rol) for rol, cuentas in sorted(por_rol.items(), key=lambda r: not MANDA.search(r[0])) for c in cuentas]
+    todas = [(u, k, rol) for i in range(MAX_POR_USUARIO) for c, rol in de_la_base for u, k in c["pares"][i:i + 1]]
+    if not any(MANDA.search(f"{rol} {u}") for u, _, rol in todas):  # la base no tiene (o no se puede leer) a quien manda:
+        todas += [(u, k, "") for u, k in sorted(accesos, key=lambda a: not MANDA.search(a[0]))  # lo que diga el proyecto
+                  if not todas or MANDA.search(u)]
+    pares, veces = [], {}
+    for u, k, rol in todas:
+        if veces.get(u, 0) < MAX_POR_USUARIO:
+            veces[u] = veces.get(u, 0) + 1
+            pares.append((u, k, rol))
+    freno = any(FRENO_ENTRAR.search(p.read_text(encoding="utf-8", errors="ignore")) for p in archivos(raiz, ".py"))
+    return pares[:2 if freno else MAX_INTENTOS]
+
+
+def _de_otro_rol(cuentas: list[tuple[str, str, str]], dentro: tuple[str, str], no_entran: set) -> list[tuple[str, str, str]]:
+    """Una cuenta por cada rol distinto del que ya está dentro, sin las contraseñas que ya fallaron."""
+    por_rol: dict[str, tuple[str, str, str]] = {}
+    for u, k, rol in cuentas:
+        if u != dentro[0] and (not rol or rol != dentro[1]) and (u, k) not in no_entran:
+            por_rol.setdefault(rol or u, (u, k, rol))
+    return list(por_rol.values())
+
+
+def iniciar_sesion(objetivo: str, sesion: Path, cuentas: list[tuple[str, str, str]], otra: bool = False,
+                   no_entran: set | None = None) -> tuple[str, str] | None:
+    """Entra en la web con la primera cuenta que abre la página pedida y deja su sesión en el archivo. (usuario, rol) o None.
+    Si entra alguna pero ninguna la abre, vale la primera; con otra=True (ya había sesión) no se cambia por nada."""
+    from playwright.sync_api import Error, sync_playwright
+    entro = None
+    with sync_playwright() as p:
+        nav = canal_navegador(p)
+        if nav is None:
+            return None
+        try:
+            for usuario, clave, rol in cuentas:
+                contexto = nav.new_context(viewport={"width": 1024, "height": 768})
+                try:
+                    pag = contexto.new_page()
+                    entrar_con_navegador(pag, objetivo, usuario, clave)
+                    r = pag.goto(objetivo, wait_until="load", timeout=20000)
+                    pag.wait_for_timeout(500)
+                    if _pide_entrar(pag, objetivo):
+                        if no_entran is not None:
+                            no_entran.add((usuario, clave))
+                        continue
+                    abre = not _cerrada(pag, objetivo, r.status if r else 200)
+                    if abre or not (entro or otra):  # entró, pero puede que esa página sea de otro rol
+                        contexto.storage_state(path=str(sesion))
+                        entro = (usuario, rol)
+                    if abre:
+                        break
+                except (Error, OSError):
+                    continue
+                finally:
+                    contexto.close()
+        finally:
+            nav.close()
+    return entro
+
+
+def _pagina_vista(pedida: str, problemas: list[str]) -> str:
+    """La dirección que se vio: la pedida, o la otra (sin sus parámetros) si la web llevó a otra."""
+    a, b = urllib.parse.urlparse(pedida), urllib.parse.urlparse(getattr(problemas, "llegada", "") or pedida)
+    return pedida if a.path.rstrip("/") == b.path.rstrip("/") else f"{b.scheme}://{b.netloc}{b.path}"
 
 
 def capturar_pygame(entrada: Path, python: str, png: Path, espera: float) -> list[str]:
@@ -458,16 +575,30 @@ def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
     png = carpeta / f"pantalla_{nombre}.png"
     sesion = h.dir_agente / SESION if que.startswith(("http://", "https://")) else None
     antes = _cookies(sesion)
+    cuentas, entro = [], None
     try:
         problemas = (capturar_web(h.raiz, que, png, espera, sesion) if tipo == "web"
                      else capturar_pygame(p, h.python_proyecto(), png, espera))
+        antes_como = getattr(h, "entro_web", None)
+        pide = sesion is not None and getattr(problemas, "pide_entrar", False)
+        if pide or (antes_como and getattr(problemas, "cerrada", False)):
+            cuentas = cuentas_para_mirar(h.raiz)
+            if not pide:  # con la sesión puesta no se abre: se prueba una cuenta de cada uno de los demás roles
+                cuentas = _de_otro_rol(cuentas, antes_como, h.no_entran)
+            entro = iniciar_sesion(que, sesion, cuentas, not pide, getattr(h, "no_entran", None)) if cuentas else None
+            if entro:
+                h.entro_web = entro
+                problemas = capturar_web(h.raiz, que, png, espera, sesion)
     except ImportError:
         return "ERROR: falta playwright en el agente (ejecuta instalar.bat)."
     except Exception as e:
         return f"ERROR: no se pudo capturar {que}: {e}"
+    pedida = que
+    if sesion is not None:
+        que = _pagina_vista(que, problemas)
     juicio, fuente = evaluar(png.read_bytes(), f"{'la página web' if tipo == 'web' else 'el juego pygame'} {que}",
                              pregunta, getattr(h, "cfg_llm", None))
-    getattr(h, "vistas", []).append(que)
+    getattr(h, "vistas", []).append(f"{que} (dentro, como «{entro[0]}»)" if entro else que)
     mal = bool(problemas) or bool(juicio and re.search(r"VISUAL:\s*PROBLEMAS", juicio, re.IGNORECASE))
     if (malas := getattr(h, "vistas_mal", None)) is not None:  # el cierre cuenta lo que sigue mal aunque el modelo lo descarte
         if mal:
@@ -476,6 +607,7 @@ def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
         else:
             malas.pop(que, None)
     partes = [f"VISUAL: {'PROBLEMAS' if mal else 'OK'} en {que} ({fuente})", f"Captura: {h.rel(png)}"]
+    partes += _que_se_vio(pedida, que, problemas, cuentas, entro, antes_como) if sesion is not None else []
     if problemas:
         partes.append("Comprobación automática:\n" + "\n".join(f"- {x}" for x in problemas))
     if juicio:
@@ -484,10 +616,36 @@ def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
     else:
         partes.append("Solo comprobaciones automáticas (texto cortado o sobre fondo cargado, fuera de pantalla, pantalla en "
                       "negro). Para el juicio visual hace falta un modelo con visión cargado (o su mmproj).")
-    if sesion is not None and (despues := _cookies(sesion)) and despues != antes:
-        partes.append("Sesión del navegador guardada (cookies): las próximas capturas de esta tarea entran con ella. Para "
-                      "ver una página que pide entrar, captura antes la que inicia la sesión.")
+    if sesion is not None and not entro and (despues := _cookies(sesion)) and despues != antes:
+        partes.append("Sesión del navegador guardada (cookies): las próximas capturas de esta tarea entran con ella.")
     return "\n".join(partes) + nota
+
+
+def _que_se_vio(pedida: str, vista: str, problemas: list[str], cuentas: list, entro: tuple[str, str] | None,
+                antes_como: tuple[str, str] | None = None) -> list[str]:
+    """Qué página es la de la captura cuando no es, sin más, la que se pidió."""
+    if getattr(problemas, "pide_entrar", False):
+        porque = ("En el proyecto no encontré un usuario de ejemplo con su contraseña: ponlo en el README (o en los datos "
+                  "iniciales)" if not cuentas else
+                  f"Probé a entrar con {', '.join(dict.fromkeys(f'«{c[0]}»' for c in cuentas))} y las contraseñas que da el "
+                  "proyecto, y no entró: corrige el README o los datos iniciales")
+        return [(f"OJO: pediste {pedida} y la web enseñó la pantalla de ENTRAR. Eso es lo único que se ha visto: NINGUNA "
+                f"pantalla de dentro. {porque}, y vuelve a mirar {pedida}.")]
+    if entro:
+        otras = ", ".join(dict.fromkeys(f"«{c[0]}»" for c in cuentas if c[0] != entro[0]))
+        porque = f"Con «{antes_como[0]}» no se abre" if antes_como else "Esa página pide entrar"
+        return [(f"{porque}: entré como «{entro[0]}»{f' ({entro[1]})' if entro[1] else ''}, la cuenta de ejemplo "
+                f"del proyecto, y lo que se ve es {vista}. La sesión queda guardada: mira así, por su dirección, las demás "
+                f"pantallas de dentro.{f' Con {otras} no he entrado.' if otras else ''}")]
+    if LOGIN_RUTA.search(urllib.parse.urlparse(pedida).path) and vista == pedida:
+        return [("Si es la pantalla de entrar, las de dentro siguen sin verse: pide la dirección de una (o la de inicio, /) y "
+                "entraré con la cuenta de ejemplo del proyecto.")]
+    if getattr(problemas, "cerrada", False):
+        con = f", con «{antes_como[0]}» dentro," if antes_como else ""
+        otros = f" Tampoco se abre con {', '.join(f'«{c[0]}»' for c in cuentas)}." if cuentas else ""
+        que_hizo = f"llevó a {vista}" if vista != pedida else "no dejó pasar"
+        return [f"Pediste {pedida} y la web{con} {que_hizo}: eso es lo que se ve, no la página pedida.{otros}"]
+    return []
 
 
 SESION = "sesion_navegador.json"  # se borra al empezar cada tarea (Herramientas.nueva_tarea)

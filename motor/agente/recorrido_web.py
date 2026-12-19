@@ -1247,7 +1247,7 @@ def _clic(pag, i: str) -> bool:
         return False
 
 
-def _entrar_con_navegador(pag, base: str, usuario: str | None, clave: str | None) -> None:
+def entrar_con_navegador(pag, base: str, usuario: str | None, clave: str | None) -> None:
     """Abre la web y, si pide contraseña, entra con el usuario dado."""
     pag.goto(base, wait_until="domcontentloaded", timeout=15000)
     _esperar(pag)
@@ -1291,7 +1291,7 @@ def _lineas_con_navegador(base: str, log: Path, usuario: str | None, clave: str 
             def clic(i: str) -> bool:
                 return _clic(pag, i)
 
-            _entrar_con_navegador(pag, base, usuario, clave)
+            entrar_con_navegador(pag, base, usuario, clave)
             for ruta in paginas:
                 if time.time() > limite:
                     break
@@ -1510,7 +1510,7 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
             pag.on("request", lambda q: pendientes.add(q) if q.method != "GET" and q.resource_type in ("document", "fetch", "xhr") else None)
             pag.on("requestfinished", lambda q: pendientes.discard(q))
             pag.on("requestfailed", lambda q: pendientes.discard(q))
-            _entrar_con_navegador(pag, base, usuario, clave)
+            entrar_con_navegador(pag, base, usuario, clave)
 
             def texto() -> str:
                 try:

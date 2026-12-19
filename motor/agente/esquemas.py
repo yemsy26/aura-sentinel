@@ -68,7 +68,8 @@ ESQUEMAS = [
     _f("ver_pantalla", "Captura la interfaz (un .html, una URL http://localhost:PUERTO, el .py de un juego pygame o una imagen .png/.jpg) y "
                        "comprueba si se ve bien: texto cortado o sobre fondo cargado, elementos fuera de pantalla, "
                        "pantalla en negro. En una app Tauri, sin ruta abre la app de verdad y enseña su ventana. "
-                       "Si el modelo cargado ve imágenes, la revisa él. 'pregunta' = qué mirar además.",
+                       "Si la página local pide entrar, entra con la cuenta de ejemplo del proyecto: pide directamente las "
+                       "pantallas de dentro. Si el modelo cargado ve imágenes, la revisa él. 'pregunta' = qué mirar además.",
        {"ruta": S, "pregunta": S, "segundos": I}, []),
     _f("revisar", "Revisión independiente: otro análisis compara cada requisito con el código y señala lo que falta o "
                   "no funciona. 'enfoque' = qué mirar con más cuidado.", {"requisitos": S, "enfoque": S}, []),

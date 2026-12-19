@@ -32,6 +32,7 @@ from .borrados import aviso, peligrosos
 from .cierre_honesto import ULTIMOS_HECHOS, contar_pruebas
 from .datos_sin_alta import datos_sin_alta
 from .esquemas import ESQUEMAS
+from .estilo_web import paginas_sin_formato
 from .idiomas import verificar_idiomas
 from .invariantes import documentos_sin_guardia
 from .proyecto import IGNORAR, Informe, archivos, carpeta_vacia, cola, correr_texto, ignorado, normalizar, relativa
@@ -1040,9 +1041,7 @@ POR_ESTADO = {0: "nada (el servidor se cayó)", 404: "404: esa ruta no existe", 
 def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
     """Recorre la web de verdad sobre una copia (recorrido_web.py). False si no llegó a escuchar: entonces se prueba
     como un programa más."""
-    claves = claves_del_proyecto(raiz)
-    usuarios = usuarios_del_proyecto(raiz, claves)
-    accesos = list(dict.fromkeys(pares_del_proyecto(raiz, claves, usuarios) + [(u, c) for c in claves for u in usuarios]))
+    accesos = accesos_del_proyecto(raiz)
     copia = Path(tempfile.mkdtemp(prefix="agente_web_")) / "p"
     try:
         shutil.copytree(raiz, copia, ignore=shutil.ignore_patterns(*COPIA_FUERA))
@@ -2921,6 +2920,13 @@ ES_DE_TEST = re.compile(r"(?i)(?:^|[\\/])(?:tests?|__tests__)[\\/]|(?:^|[\\/])(?
                         r"[^\\/]*\.(?:test|spec)\.[^\\/]+|conftest\.py|tests?\.py)$")
 
 
+def accesos_del_proyecto(raiz: Path) -> list[tuple[str, str]]:
+    """(usuario, contraseña) con los que probar a entrar: primero las parejas que el proyecto da juntas."""
+    claves = claves_del_proyecto(raiz)
+    usuarios = usuarios_del_proyecto(raiz, claves)
+    return list(dict.fromkeys(pares_del_proyecto(raiz, claves, usuarios) + [(u, c) for c in claves for u in usuarios]))
+
+
 def claves_del_proyecto(raiz: Path, sin_tests: bool = False, con_env: bool = False) -> list[str]:
     """Contraseñas que da el proyecto (código, README...), en el orden en que aparecen; sin_tests las deja fuera de los tests."""
     conocidas: dict[str, None] = {}
@@ -3078,9 +3084,8 @@ def interfaz_dicha_sin_ver(raiz: Path, resumen: str, vistas: list[str]) -> str:
         return ""
     visto = f"solo capturaste {', '.join(dict.fromkeys(vistas))}" if vistas else "no capturaste ninguna pantalla"
     return ("tu resumen da la interfaz por verificada, pero el programa pide iniciar sesión y " + visto + ": no viste ninguna "
-            "pantalla de dentro. Inicia sesión con un usuario de prueba y captura al menos el panel y una pantalla de trabajo "
-            "(ver_pantalla conserva las cookies si la página que inicia sesión se abre por enlace; si no, comprueba con "
-            "un test que recorra las rutas), o di en el resumen qué NO se ha visto.")
+            "pantalla de dentro. Captura con ver_pantalla, por su dirección, al menos el panel y una pantalla de trabajo (si piden "
+            "entrar, entra sola con la cuenta de ejemplo del proyecto), o di en el resumen qué NO se ha visto.")
 
 
 # ---------------------------------------------------------------- entrada
@@ -3176,6 +3181,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         fecha_utc_en_navegador(raiz, [*jss, *htmls], inf)
         telefono_laxo(raiz, [*jss, *htmls, *pys], inf)
         librerias_cdn(raiz, htmls, inf)
+        paginas_sin_formato(raiz, base, inf)
         directas = [h for h in sueltas if not fuente_vite(h)]
         if directas and inf.ejecutar:
             navegador(raiz, directas, inf)
