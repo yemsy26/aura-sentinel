@@ -87,6 +87,22 @@ PAGINAS = {
     # «Agrega al menos un producto» escrito en la propia pantalla antes de guardar: no es la respuesta del servidor
     "texto_fijo": '<h1>Nueva venta</h1><p>Agrega al menos un producto para continuar.</p><form method="post" action="/ventas/nueva">' + CLIENTE
                   + '<select name="producto_id">' + OPC + '</select><button type="submit">Guardar venta</button></form>',
+    # un punto de venta con una tarjeta por producto: «Agregar» (la agotada, desactivada) y «Cobrar», que envía con fetch (m4311, tienda02)
+    "tarjetas": '<h1>Punto de venta</h1><div><b>Tuerca</b><button disabled>Agregar</button></div><div><b>Tornillo</b><button onclick="meter(5)">Agregar</button></div>'
+                '<ul id="lista"></ul><button id="b" disabled onclick="cobrar()">Cobrar</button>'
+                '<script>var items=[];function meter(p){items.push(p);document.getElementById("b").disabled=false;}'
+                'function cobrar(){fetch("/ventas/nueva",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"items="+items.join(",")});}</script>',
+    # las tarjetas con un buscador que las filtra según se escribe
+    "tarjetas_buscador": '<h1>Punto de venta</h1><input type="text" placeholder="Buscar producto..." oninput="for(const d of document.querySelectorAll(&#39;div&#39;))d.style.display=this.value?&#39;none&#39;:&#39;&#39;">'
+                         '<div><b>Tornillo</b><button onclick="meter(5)">Agregar</button></div><button id="b" disabled onclick="cobrar()">Cobrar</button>'
+                         '<script>var items=[];function meter(p){items.push(p);document.getElementById("b").disabled=false;}'
+                         'function cobrar(){fetch("/ventas/nueva",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"items="+items.join(",")});}</script>',
+    # un botón «Agregar cliente» no es la tarjeta de un producto
+    "sin_tarjetas": '<h1>Punto de venta</h1><button onclick="fetch(&#39;/ventas/nueva&#39;,{method:&#39;POST&#39;,body:&#39;x=1&#39;})">Agregar cliente</button><button>Cobrar</button>',
+    # los productos llegan al script con las comillas escapadas: JSON.parse falla, la función de guardar no existe y no se envía nada (m4311, tienda00)
+    "json_roto": '<h1>Nueva venta</h1><select id="p" name="producto_id">' + OPC + '</select><input type="number" name="cantidad" value="1">'
+                 '<button type="button" onclick="guardar()">Guardar venta</button>'
+                 '<script>const productos=JSON.parse("[{&#34;id&#34;:5}]");function guardar(){fetch("/ventas/nueva",{method:"POST",body:productos[0].id});}</script>',
     # el desplegable queda vacío y el script lo cuenta con console.error, sin lanzar nada (m4150_neg1: JSON roto en un atributo)
     "consola_rota": '<h1>Nueva venta</h1><form method="post" action="/ventas/nueva">' + CLIENTE + '<select name="producto_0_id" class="prod-select"></select>'
                     '<button type="submit">Finalizar Venta</button></form><script>console.error("Error parsing productos: SyntaxError");</script>',
@@ -273,6 +289,11 @@ class Web(BaseHTTPRequestHandler):
             return self.responder(200, MENU + "<p>Error al registrar venta: IntegrityError NOT NULL constraint failed</p>" + PAGINAS[MODO.split("+")[0]])
         if MODO.endswith("+sinstock"):  # un rechazo con razón: la prueba no sabe cuánto hay
             return self.responder(200, MENU + "<p>Error: stock insuficiente</p>" + PAGINAS[MODO.split("+")[0]])
+        if MODO.endswith("+invalidos"):  # la pantalla manda «id:precio» y el servidor lee «id:cantidad» (m4311, tienda99)
+            return self.responder(200, MENU + "<p>No hay productos válidos en la venta.</p>" + PAGINAS[MODO.split("+")[0]])
+        if MODO.endswith("+vaciado"):  # vendió, y la pantalla vuelve con el carrito vacío
+            VENTAS.append(datos)
+            return self.responder(200, MENU + "<p>Tu carrito está vacío</p>" + PAGINAS[MODO.split("+")[0]])
         if MODO.endswith("+rechazo"):  # dice algo, pero no guarda: ¿es un rechazo con razón? No se sabe
             return self.responder(200, MENU + "<p>Hubo un problema con la venta.</p>" + PAGINAS[MODO.split("+")[0]])
         if MODO.endswith("+silencio"):  # lo que hizo m4148_neg3: 200 con la misma pantalla, sin guardar y sin decir nada
@@ -314,6 +335,39 @@ class VentaEnPantalla(unittest.TestCase):
         r = self.recorrer("ok")
         self.assertEqual(r["errores"], [])
         self.assertEqual((r["venta"]["errores"], r["venta"]["guardadas"]), ([], 1))
+
+    def test_tarjetas_de_producto(self):
+        for pagina in ("tarjetas", "tarjetas_buscador"):
+            with self.subTest(pagina):
+                v = self.recorrer(pagina)["venta"]
+                self.assertEqual((v["errores"], v["guardadas"], v["estados"]), ([], 1, [("/ventas/nueva", "guardada")]))
+
+    def test_tarjetas_que_no_se_ven_vender_no_se_acusan(self):
+        r = self.recorrer("tarjetas+silencio")
+        self.assertEqual((r["venta"]["errores"], r["venta"]["guardadas"], r["venta"]["estados"]), ([], 0, [("/ventas/nueva", "tarjetas")]))
+        self.assertIn("no vio que la venta quedara registrada", r["venta_motivo"])
+
+    def test_tarjetas_con_el_servidor_que_falla(self):
+        r = self.recorrer("tarjetas+500")
+        self.assertEqual((r["venta"]["errores"], r["venta"]["guardadas"]), ([], 0))
+        self.assertEqual([e["estado"] for e in r["errores"]], [500])
+
+    def test_agregar_cliente_no_es_una_tarjeta(self):
+        v = self.recorrer("sin_tarjetas")["venta"]
+        self.assertEqual((v["errores"], v["estados"]), ([], [("/ventas/nueva", "sin_desplegable")]))
+
+    def test_no_se_envia_nada_porque_el_script_falla(self):
+        [e] = self.recorrer("json_roto")["venta"]["errores"]
+        self.assertEqual((e["pagina"], e["tipo"]), ("/ventas/nueva", "sin_envio"))
+        self.assertIn("JSON", e["js"])
+
+    def test_el_servidor_no_entiende_las_lineas(self):
+        [e] = self.recorrer("ok+invalidos")["venta"]["errores"]
+        self.assertEqual((e["tipo"], e["mensaje"]), ("mensaje", "No hay productos válidos"))
+
+    def test_vendio_y_el_carrito_quedo_vacio(self):
+        v = self.recorrer("ok+vaciado")["venta"]
+        self.assertEqual((v["errores"], v["guardadas"]), ([], 1))
 
     def test_el_desplegable_vacio_por_un_error_de_javascript(self):
         [e] = self.recorrer("js_roto")["venta"]["errores"]
@@ -584,6 +638,12 @@ class MensajesDeVerificar(unittest.TestCase):
         self.assertIn("en la pantalla de venta /ventas/nueva, el desplegable de productos queda vacío", m)
         self.assertIn("«productosData is not defined»", m)
         self.assertIn("nadie puede vender desde esta pantalla", m)
+
+    def test_no_se_envia_nada_por_un_error_de_javascript(self):
+        [m] = self.errores({"errores": [{"pagina": "/ventas/nueva", "tipo": "sin_envio", "js": "Unexpected token", "mensaje": "", "modulo": False}]})
+        self.assertIn("no se envía nada al servidor", m)
+        self.assertIn("«Unexpected token»", m)
+        self.assertIn("{{ datos|tojson }}", m)
 
     def test_la_venta_se_envia_por_get(self):
         [m] = self.errores({"errores": [{"pagina": "/ventas/nueva", "tipo": "por_get", "js": "",

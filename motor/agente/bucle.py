@@ -139,7 +139,7 @@ class Agente:
         self.inicio_tarea = 0
         self._rutas_avisadas: set[str] = set()
         self._interfaz_avisada = False
-        self._entorno_avisado = False
+        self._entorno_avisado = self._sin_probar_avisado = False
         self._cifras_avisadas: set[str] = set()  # contradicciones de pruebas ya devueltas al modelo (una vez cada una)
         self.revisiones = 0
         self.sin_revisor = False  # el revisor no contestó en esta tarea: el cierre lo dice
@@ -456,7 +456,7 @@ class Agente:
             self.requeridos |= nuevos  # 'continúa' conserva los de la tarea en curso
         else:
             self.requeridos = nuevos
-            self._entorno_avisado = False
+            self._entorno_avisado = self._sin_probar_avisado = False
         if max_pasos is None and en_curso.seguimiento(self.ctx.tarea) != "":
             en_curso.guardar(self.h.dir_agente, self.ctx.tarea, self.ctx.anadidos, self.requeridos, self.ctx.lecciones)
         por_aprobar = self.revisar_plan and max_pasos is None and self.responder is not None and not sigue
@@ -695,6 +695,13 @@ class Agente:
             return None
         return v.get("hechos", {}).get("pruebas") or {}
 
+    def _sin_probar(self) -> list[str]:
+        """Lo que la última verificación, si está al día, no pudo probar: la venta, un rol, lo de dentro de la web."""
+        v = self.h.verificacion
+        if v["paso"] < self.h.paso_escritura or v["paso"] < self.inicio_tarea:
+            return []
+        return v.get("hechos", {}).get("sin_probar") or []
+
     def _estado_del_cierre(self, resumen: str) -> str:
         """Delante del resumen del modelo: lo que el motor midió y sigue sin resolver (o que todo lo medido está bien).
         El modelo cuenta; el motor comprueba (cierre_honesto.py)."""
@@ -712,6 +719,7 @@ class Agente:
                 pendientes.append(f"verificar deja {v['errores']} error(es) sin resolver: " + " | ".join(pendientes_de_verificar(v["informe"])))
             else:
                 bien.append("verificar sin errores")
+            pendientes += [f"el motor no pudo probar {x}" for x in self._sin_probar()[:4]]
             pruebas = self._hechos_de_pruebas()
             if pruebas:
                 if pruebas.get("fallan"):
@@ -905,6 +913,13 @@ class Agente:
             return ("RECHAZADO: " + "; ".join(pend) + ". Es del ENTORNO, no del código: corre las pruebas con un Python que "
                     "cumpla lo declarado. " + self.h.receta_python() + " Si no puedes, vuelve a llamar a terminar y quedará "
                     "como pendiente en el informe.")
+        if escribio and not self._sin_probar_avisado and (sin := self._sin_probar()):
+            self._sin_probar_avisado = True  # una sola vez: si de verdad no se puede probar, la segunda pasa con pendientes
+            self._log("SIN PROBAR: " + " | ".join(sin))
+            return ("RECHAZADO: verificar no pudo probar " + "; ni ".join(sin[:4]) + ". No lo des por bueno: haz tú ese recorrido "
+                    "como lo haría esa persona, empezando por lo que hace falta antes (dar de alta un producto, entrar con esa "
+                    "cuenta), y arregla lo que lo impida. Si ya lo comprobaste y funciona, vuelve a llamar a terminar diciendo "
+                    "cómo lo probaste; quedará anotado como pendiente de comprobar.")
         if not escribio and self._es_revision() and (rutas := [r for r in rutas_inventadas(self.h.raiz, resumen)
                                                               if r not in self._rutas_avisadas]):
             self._rutas_avisadas.update(rutas)  # una sola vez: si de verdad las propones como nuevas, la segunda pasa

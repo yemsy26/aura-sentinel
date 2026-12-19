@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from agente import recorrido_web
 from agente.herramientas import Herramientas
 from agente.recorrido_web import _forma, recorrer
 from agente.verificacion import canal_navegador, claves_del_proyecto, pares_del_proyecto, usuarios_del_proyecto
@@ -287,6 +288,22 @@ class ConNavegador(unittest.TestCase):
         self.assertTrue(r["entrar_js"])
         self.assertIsNone(r["navegador"])
         self.assertEqual(r["errores"], [])
+
+    def test_si_la_pagina_se_rompe_a_medias_se_queda_lo_visto_y_lo_dice(self):
+        listar, veces = recorrido_web._listar, []
+
+        def falla_al_final(pag, tipo):
+            veces.append(tipo)
+            if len(veces) > 1:
+                raise RuntimeError("Execution context was destroyed")
+            return listar(pag, tipo)
+
+        with mock.patch.object(recorrido_web, "_listar", side_effect=falla_al_final):
+            r = recorrer(self.dir / "app.py", sys.executable, [("ana@tienda.com", "pan123")], abrir_navegador=canal_navegador)
+        if r["navegador"] is None:
+            self.skipTest("sin navegador")
+        self.assertEqual(r["navegador"]["cortado"], "RuntimeError")
+        self.assertFalse(r["navegador"]["sin_entrar"])  # que se corte no es «nadie puede entrar»
 
     def navegar(self, web: str) -> dict:
         (self.dir / "app.py").write_text(web, encoding="utf-8")

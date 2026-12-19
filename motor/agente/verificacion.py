@@ -30,6 +30,7 @@ from pathlib import Path
 from . import ecosistemas
 from .borrados import aviso, peligrosos
 from .cierre_honesto import ULTIMOS_HECHOS, contar_pruebas
+from .datos_sin_alta import datos_sin_alta
 from .esquemas import ESQUEMAS
 from .idiomas import verificar_idiomas
 from .invariantes import documentos_sin_guardia
@@ -1045,7 +1046,7 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
     copia = Path(tempfile.mkdtemp(prefix="agente_web_")) / "p"
     try:
         shutil.copytree(raiz, copia, ignore=shutil.ignore_patterns(*COPIA_FUERA))
-        r = recorrer(copia / entrada.relative_to(raiz), python, accesos, abrir_navegador=canal_navegador)
+        r = recorrer(copia / entrada.relative_to(raiz), python, accesos, abrir_navegador=canal_navegador, raiz=copia)
     finally:
         shutil.rmtree(copia.parent, ignore_errors=True)
     if r is None:
@@ -1157,6 +1158,7 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
                            "su propia sección (crear, vender...). Revisa cómo se carga el usuario en cada petición (¿el rol "
                            "llega bien al construirlo?) y que el administrador tenga el rol que piden esas rutas.")
     emp = r.get("empleado") or {}
+    cuentas = r.get("cuentas") or {}
     if emp.get("costo"):
         inf.errores.append(f"{rel}: un empleado (creado con rol de empleado desde la pantalla de usuarios) ve el costo de un producto "
                            f"(el precio de compra 7.77 que puso la prueba) en {', '.join(emp['costo'][:4])}. El costo es del "
@@ -1219,6 +1221,12 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
                                f"creados (error de JavaScript al cargar: «{e['js']}»): nadie puede vender desde esta pantalla. Mira la consola "
                                "del navegador: ¿la lista de productos que usa el script llega bien a la página (datos mal envueltos, una "
                                "variable sin definir)?" + (modulo if e.get("modulo") else ""))
+        elif e["tipo"] == "sin_envio":
+            inf.errores.append(f"{rel}: en la pantalla de venta {e['pagina']}, tras elegir un producto y pulsar guardar no se envía nada al "
+                               f"servidor y el script de la página falla (error de JavaScript: «{e['js']}»): nadie puede vender desde esta "
+                               "pantalla. ¿Los datos que la plantilla mete en el script llegan bien? En Jinja, JSON.parse('{{ datos }}') se rompe en "
+                               "cuanto hay un producto (las comillas salen como &#34;): usa {{ datos|tojson }}."
+                               + (modulo if e.get("modulo") else ""))
         elif e["tipo"] == "js_roto":
             inf.errores.append(f"{rel}: la pantalla de venta {e['pagina']} tiene un error de JavaScript («{e['js']}») y ningún desplegable de "
                                "productos: lo que el script debía pintar no aparece y es probable que no se pueda armar la venta desde ahí "
@@ -1236,7 +1244,8 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
         else:
             inf.errores.append(f"{rel}: en la pantalla de venta {e['pagina']}, tras elegir un producto y una cantidad y pulsar guardar, la "
                                f"web responde «{e['mensaje']}»: la venta no se guarda desde la pantalla. ¿El campo con las líneas va fuera "
-                               "del <form> (un formulario solo envía sus propios campos), o el JavaScript no lo rellena antes de enviar?")
+                               "del <form> (un formulario solo envía sus propios campos), el JavaScript no lo rellena antes de enviar, o manda las "
+                               "líneas en otro formato del que lee el servidor?")
     neg = r.get("negocio") or {}
     for ruta in neg.get("informe_cero", [])[:2]:
         inf.avisos.append(f"{rel}: el informe {ruta} enseña todos sus importes en 0 aunque hay ventas ({neg['ventas'][1]} en "
@@ -1285,7 +1294,21 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
                  else f"{r['paginas']} páginas y {r['formularios']} formularios enviados")
         inf.ok.append(f"{rel}: usé la web de verdad: {hecho}" + (f" entrando como {r['usuario']}" if r["usuario"] else "")
                       + (" y como un empleado creado desde la pantalla de usuarios (no ve el costo ni las secciones de gestión)"
-                         if emp.get("entro") else "") + ", sin errores")
+                         if emp.get("entro") else "")
+                      + (f"; también abrí sus páginas como {', '.join(f'{u} ({rol})' for u, rol in cuentas['entraron'])}"
+                         if cuentas.get("entraron") else "") + ", sin errores")
+    # Lo que la prueba no pudo hacer se dice, y terminar no lo da por comprobado: callado parecía que todo estaba bien (m4311).
+    sin_probar = [f"la venta: {r['venta_motivo']}"] if r.get("venta_motivo") else []
+    sin_probar += cuentas.get("sin_entrar", [])
+    if nav and nav.get("cortado"):
+        sin_probar.append(f"todas las secciones de la web: la prueba con el navegador se cortó ({nav['cortado']})")
+    for que in reversed(sin_probar):
+        inf.aviso_arriba(f"{rel}: SIN PROBAR {que}. Esta prueba no sabe si funciona: compruébalo tú con esa cuenta (test_client o "
+                         "ver_pantalla) y, si algo lo impide, arréglalo.")
+    if nav and nav.get("cambio_clave"):  # su aviso ya está arriba
+        sin_probar.append(f"lo de dentro de la web: al entrar como {nav['usuario']} pide cambiar la contraseña")
+    if sin_probar:
+        inf.hechos.setdefault("sin_probar", []).extend(sin_probar)
     return True
 
 
@@ -3142,6 +3165,8 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         elif sintaxis_ok:  # con errores de sintaxis no tiene sentido ejecutar
             tests_python(raiz, pys, python, inf)
             ejecutar_python(raiz, pys, python, inf, segundos)
+    if pys or jss:
+        datos_sin_alta(raiz, base, inf)
     if htmls or jss:
         inf.tipos.append("web")
         sueltas = [h for h in htmls if not es_plantilla(h, raiz)]

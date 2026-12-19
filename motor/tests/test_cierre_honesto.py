@@ -160,6 +160,23 @@ class EnElBucle(base.Temporal):
         a = self._tras_verificar(1, "ERRORES (corrígelos todos):\n- Tests FALLAN", FALLA)
         self.assertNotIn("no coincide", a._puede_terminar(0, 5, "39 tests pasan y 1 falla: queda pendiente."))
 
+    def test_lo_que_el_motor_no_pudo_probar_para_el_cierre_una_vez(self):  # m4311: la panadería en la que no se podía vender
+        a = self._tras_verificar(0, "OK:", OK40)
+        a.h.verificacion["hechos"]["sin_probar"] = ["la venta: no hay productos"]
+        r = a._puede_terminar(0, 5, "Sistema listo.")
+        self.assertTrue(r.startswith("RECHAZADO: verificar no pudo probar la venta: no hay productos"), r)
+        self.assertNotIn("no pudo probar", a._puede_terminar(1, 6, "Sistema listo.") or "")
+        e = a._estado_del_cierre("Sistema listo.")
+        self.assertIn("TERMINADO CON PENDIENTES", e)
+        self.assertIn("el motor no pudo probar la venta: no hay productos", e)
+
+    def test_lo_no_probado_de_una_verificacion_vieja_no_cuenta(self):
+        a = self._tras_verificar(0, "OK:", OK40)
+        a.h.verificacion["hechos"]["sin_probar"] = ["la venta: x"]
+        self.assertEqual(a._sin_probar(), ["la venta: x"])
+        a.h.paso_escritura = 9
+        self.assertEqual(a._sin_probar(), [])
+
     def test_verificacion_vieja_no_se_usa_para_contradecir(self):
         a = self._tras_verificar(0, "", OK40)
         a.h.paso_escritura = 9  # se escribió después de verificar
