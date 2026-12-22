@@ -231,6 +231,18 @@ class TestVerPantalla(Base):
         self.assertIn("acepta un .html", self.h.ver_pantalla("datos.txt"))
         self.assertIn("No existe", self.h.ver_pantalla("falta.html"))
 
+    def test_una_plantilla_suelta_no_se_juzga(self):
+        """m4314: login.html abierta sin el servidor se daba por SIN FORMATO, y servida se veía bien."""
+        for i, html in enumerate(('{% extends "base.html" %}<div class="caja">Entrar</div>',
+                                  '<link rel="stylesheet" href="{{ url_for(\'static\', filename=\'a.css\') }}"><p class="caja">Hola</p>')):
+            self.escribir(f"templates/p{i}.html", html)
+            with mock.patch.object(pantalla, "capturar_web") as captura:
+                r = self.h.ver_pantalla(f"templates/p{i}.html")
+            captura.assert_not_called()
+            self.assertIn("es una plantilla del servidor", r)
+            self.assertNotIn("VISUAL", r)
+        self.assertIsNone(pantalla.PLANTILLA_SUELTA.search("<p>{{ session.nombre }} {{ total }}</p>"))  # Vue: se pinta en el navegador
+
     def test_juicio_del_modelo_con_vision(self):
         self.escribir("index.html", "<p>hola</p>")
 

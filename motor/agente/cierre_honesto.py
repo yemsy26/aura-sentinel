@@ -21,6 +21,20 @@ TODOS_PASAN = re.compile(rf"(?i)\btod[oa]s\s+(?:l[oa]s\s+)?{_PRUEBAS}\s+(?:\w+\s
 MENCIONA_FALLO = re.compile(r"(?i)\b(?:fall\w+|fail\w*|errores?|roto|rota|pendiente\w*|sin\s+resolver|no\s+pasa\w*)\b")
 
 
+# «Está listo para producción», «todo funciona correctamente»: lo que el usuario se queda de un resumen largo (m4317)
+DICE_LISTO = re.compile(
+    r"(?i)(?<!no )(?<!no est[áa] )(?<!no est[áa]n )(?<!aún no )\b(?:"
+    r"list[oa]s?\s+(?:ya\s+)?para\s+(?:(?:el|la|su|ser)\s+)?(?:us(?:o|ar\w*|ad[oa]s?)|producci[óo]n|abrir|vender|entreg\w+|funcionar|trabajar|ma[ñn]ana)\b"
+    r"|(?:todo|el\s+(?:sistema|programa))\s+(?:ya\s+)?(?:funciona|est[áa])\s+(?:correctamente|perfectamente|bien)\b"
+    r"|100\s?%\s+(?:funcional|operativ[oa])\b)[^.|\n]*")
+
+
+def desmentir_listo(resumen: str) -> str:
+    """Con pendientes medidos, cada «está listo» del resumen lleva al lado que el motor no lo confirma: el usuario lee el
+    final, no la cabecera."""
+    return DICE_LISTO.sub(lambda m: m[0].rstrip() + " [el motor NO lo confirma: quedan los pendientes de arriba]", resumen)
+
+
 def contar_pruebas(salida: str) -> dict:
     """{"pasan": n, "fallan": n} con lo que dice pytest o unittest al final de su salida; vacío si no se entiende."""
     cola = "\n".join(salida.splitlines()[-12:])
@@ -65,8 +79,8 @@ def contradicciones_de_pruebas(resumen: str, hechos: dict | None) -> list[str]:
     return fuera
 
 
-def pendientes_de_verificar(informe: str, tope: int = 3) -> list[str]:
-    """La primera línea de los primeros errores de la sección ERRORES del informe de verificar (Informe.texto)."""
+def errores_del_informe(informe: str) -> list[tuple[str, str]]:
+    """Cada error de la sección ERRORES del informe de verificar (Informe.texto): su primera línea y las que la siguen."""
     items, dentro = [], False
     for linea in informe.splitlines():
         if linea.startswith("ERRORES ("):
@@ -74,14 +88,24 @@ def pendientes_de_verificar(informe: str, tope: int = 3) -> list[str]:
         elif dentro and re.match(r"(?:AVISOS \(|OK:|PREEXISTENTES \(|NO EJECUTADO|\[\.\.\.|\S.*\(\d+; no son)", linea):
             break
         elif dentro and linea.startswith("- "):
-            items.append(re.sub(r"\s+", " ", linea[2:])[:200])
-    return items[:tope]
+            items.append((linea[2:], []))
+        elif items and dentro and linea.strip():
+            items[-1][1].append(linea.rstrip())
+    return [(primera, "\n".join(resto)) for primera, resto in items]
+
+
+def pendientes_de_verificar(informe: str, tope: int = 3, largo: int = 200) -> list[str]:
+    """La primera línea de los primeros errores."""
+    return [re.sub(r"\s+", " ", primera)[:largo] for primera, _ in errores_del_informe(informe)[:tope]]
+
+
+CON_PENDIENTES = "[ESTADO: TERMINADO CON PENDIENTES."
 
 
 def bloque_de_estado(pendientes: list[str], comprobado: list[str]) -> str:
     """Lo primero que lee el usuario: terminado, o terminado con lo que el motor sabe que sigue sin resolver."""
     if pendientes:
-        return ("[ESTADO: TERMINADO CON PENDIENTES. Esto lo midió el motor y NO está resuelto, diga lo que diga el resumen:\n"
+        return (CON_PENDIENTES + " Esto lo midió el motor y NO está resuelto, diga lo que diga el resumen:\n"
                 + "\n".join(f"- {p}" for p in pendientes) + "]\n")
     if any(re.search(r"pruebas? pas", c) for c in comprobado):  # «verificar sin errores» solo no merece una línea en cada cierre
         return "[ESTADO: TERMINADO. Comprobado por el motor: " + "; ".join(comprobado) + ".]\n"

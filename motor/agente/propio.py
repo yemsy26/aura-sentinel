@@ -9,10 +9,12 @@ import glob
 import json
 import os
 import re
+import sqlite3
 import time
 from pathlib import Path
 
 from .en_curso import sello
+from .filas_base import contar_filas, copiar_bases, es_base, filas_perdidas
 
 ARCHIVO = "previos.json"  # estado del motor (estado_motor.ESTADO)
 PODAR = {".git", "node_modules", ".venv", "venv", "target"}  # se anota la carpeta, no lo de dentro
@@ -72,15 +74,19 @@ class Previos:
         self.rutas: set[str] | None = None
         self.ids: set[int] = set()
         self.desde = 0.0
+        self.filas: dict[str, dict[str, int]] = {}  # de las bases de datos que ya estaban (filas_base.py)
+        self.copias = ""  # la carpeta con esas bases tal como estaban
 
     def tomar(self) -> None:
-        rutas, ids, desde = set(), set(), time.time()
+        rutas, ids, desde, bases = set(), set(), time.time(), []
         for carpeta, sub, archivos in os.walk(self.raiz):
             if Path(carpeta) == self.raiz:
                 sub[:] = [s for s in sub if s != ".agente"]
             for nombre in [*sub, *archivos]:
                 p = Path(carpeta, nombre)
                 rutas.add(_clave(p, self.raiz))
+                if es_base(rel := p.relative_to(self.raiz).as_posix()):
+                    bases.append(rel)
                 try:
                     ids.add(os.lstat(p).st_ino)
                 except OSError:
@@ -90,8 +96,13 @@ class Previos:
                 rutas = None
                 break
         self.rutas, self.ids, self.desde = rutas, ids - {0}, desde
+        self.filas = {} if rutas is None else contar_filas(self.raiz, bases)
+        try:
+            self.copias = copiar_bases(self.raiz, self.filas, self.archivo.parent)
+        except (OSError, ValueError, sqlite3.Error):  # sin sitio o sin permiso: la tarea sigue, y el aviso dirá que no hay copia
+            self.copias = ""
         datos = {"sello": sello(self.archivo.parent), "raiz": str(self.raiz), "desde": desde, "ids": sorted(self.ids),
-                 "rutas": None if rutas is None else sorted(rutas)}
+                 "rutas": None if rutas is None else sorted(rutas), "filas": self.filas, "copias": self.copias}
         try:
             self.archivo.parent.mkdir(exist_ok=True)
             self.archivo.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
@@ -106,8 +117,14 @@ class Previos:
             datos = json.loads(self.archivo.read_text(encoding="utf-8"))
             if datos["sello"] == sello(self.archivo.parent) and datos["rutas"] is not None:
                 self.rutas, self.ids, self.desde = set(datos["rutas"]), set(datos["ids"]), float(datos["desde"])
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                self.filas = {b: {t: int(n) for t, n in f.items()} for b, f in datos.get("filas", {}).items()}
+                self.copias = str(datos.get("copias", ""))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             pass
+
+    def perdidas(self, cambios: dict[str, dict[str, int]]) -> dict[str, dict[str, str]]:
+        """Los datos que estaban al empezar la tarea y ya no están (filas_base.py)."""
+        return filas_perdidas(self.raiz, self.filas, cambios, self.copias)
 
     def estaba(self, p: Path) -> bool:
         """p (dentro del proyecto) o una carpeta podada que lo contiene ya estaban."""

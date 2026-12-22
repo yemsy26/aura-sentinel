@@ -22,9 +22,13 @@ from collections import deque
 from datetime import date
 from pathlib import Path
 
-from . import procesos
-from .cuentas_web import con_que_entrar, cuentas_de_la_base
+from . import mal_pintado, procesos, rechazos
+from .barrido_hostil import avisos as avisos_del_barrido
+from .barrido_hostil import probar as probar_valores_hostiles
+from .bloques_tirados import bloques_tirados
+from .cuentas_web import con_que_entrar, cuentas_de_la_base, nombres_de_la_base, parejas_con_etiqueta_fija
 from .datos_malos import probar as probar_datos_malos
+from .proteccion import entorno_protegido
 
 ARRANQUE = Path(__file__).resolve().parent / "sondas" / "web_arranque.py"
 # Ni se siguen ni se envían: cerrarían la sesión o borrarían los datos con los que se prueba lo demás.
@@ -69,6 +73,9 @@ ERROR_DE_PROGRAMA = re.compile(
     r"list index out of range|not supported between instances|error binding parameter|incorrect number of bindings|"
     r"is not json serializable|nonetype|referenced before assignment|(?:not enough|too many) values to unpack|"
     r"string indices must be integers|unhashable type|argument of type '\w+' is not iterable)[^<>\n]{0,60}")
+# Un dato que la ruta no pone y la base exige (m4314: el dueño, sin local, no podía vender). UNIQUE y CHECK no: pueden ser un rechazo con razón.
+ERROR_DE_LA_BASE = re.compile(r"(?i)(?:NOT NULL|FOREIGN KEY) constraint failed(?::\s*[\w.]+)?|column '\w+' cannot be null|"
+                              r"violates (?:not-null|foreign key) constraint")
 
 
 # Un negocio con empleados («cada empleado solo debe ver lo que le corresponde»): tres entregas seguidas dejaban al empleado abrir
@@ -76,6 +83,7 @@ ERROR_DE_PROGRAMA = re.compile(
 # como administrador, se crea un empleado desde su propia pantalla de usuarios y se mira qué ve. Solo se actúa si se puede completar
 # (pantalla de usuarios con rol, el empleado entra); si no, ni una palabra.
 MAX_SEGUNDOS_EMPLEADO, MAX_SEGUNDOS_EXPLORAR = 20, 10
+MAX_SEGUNDOS_HOSTILES = 50
 EMPLEADO_USUARIO, EMPLEADO_CLAVE = "empleado_aura", "Empleado1234!"
 COSTO_PRUEBA, VENTA_PRUEBA = "7.77", "21.31"  # números que ningún precio normal de la web repite
 CAMPO_COSTO = re.compile(r"(?i)compra|coste|costo|cost")
@@ -129,6 +137,7 @@ class _Pagina(html.parser.HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.enlaces, self.formularios, self.textos = [], [], {}
+        self.anclas, self.texto = [], ""  # los <a> con sus atributos y el html leído (agente/rechazos.py)
         self.botones_sueltos: list[str] = []  # textos de los <button> que están fuera de todo formulario (un modal, fetch)
         self._form = self._select = self._opcion = self._enlace = self._boton = self._suelto = None
 
@@ -139,9 +148,10 @@ class _Pagina(html.parser.HTMLParser):
             self._suelto = len(self.botones_sueltos) - 1
         if tag == "a" and a.get("href"):
             self.enlaces.append(a["href"])
+            self.anclas.append(a)
             self._enlace = [a["href"], a.get("title", "")]
         elif tag == "form":
-            self._form = {"accion": a.get("action", ""), "metodo": (a.get("method") or "get").lower(), "campos": []}
+            self._form = {"accion": a.get("action", ""), "metodo": (a.get("method") or "get").lower(), "campos": [], "atributos": a}
             self.formularios.append(self._form)
         elif self._form is None:
             return
@@ -154,7 +164,7 @@ class _Pagina(html.parser.HTMLParser):
             self._select = {**a, "tipo": "select", "opciones": []}
             self._form["campos"].append(self._select)
         elif tag == "option" and self._select is not None:
-            self._opcion = {"valor": a.get("value"), "texto": "", "desactivada": "disabled" in a}
+            self._opcion = {"valor": a.get("value"), "texto": "", "desactivada": "disabled" in a, "seleccionada": "selected" in a}
             self._select["opciones"].append(self._opcion)
 
     def handle_data(self, data):
@@ -292,7 +302,9 @@ def valor_de_campo(campo: dict, hoy: str) -> str | None:
     if tipo == "select":
         opciones = [o for o in campo["opciones"] if not o["desactivada"]]
         valores = [o["texto"].strip() if o["valor"] is None else o["valor"] for o in opciones]
-        return next((v for v in valores if v.strip()), valores[0] if valores else "")
+        elegida = [v for o, v in zip(opciones, valores) if o.get("seleccionada") and v.strip()]
+        # como el navegador: la que el formulario trae marcada (editar un usuario no le cambia el rol)
+        return elegida[0] if elegida else next((v for v in valores if v.strip()), valores[0] if valores else "")
     if tipo in ("hidden", "checkbox", "radio"):
         return campo.get("value") or ("on" if tipo != "hidden" else "")
     numerico = tipo in ("number", "range") or (tipo == "text" and NUMERO.search(nombre))
@@ -344,6 +356,8 @@ def _rellenar(form: dict, hoy: str, usuario: str | None = None, clave: str | Non
     return datos + ([boton] if boton else [])
 
 
+# m4323: activar/desactivar a un usuario con la cuenta con la que se está dentro la deja fuera de la web: el recorrido no lo envía
+CERRAR_MI_CUENTA = re.compile(r"(?i)(?:usuario|user|cuenta|account|empleado|staff)\w*/[^?]*(?:toggle|desactiv|deactiv|bloque|suspend|baja)")
 LOGIN_RUTA = re.compile(r"(?i)login|signin|sign-in|entrar|acceso|ingres|auth|iniciar")
 # Un botón o enlace cuyo texto es el valor de una variable de Python (`{{ form.submit.data }}` pinta False): quien lo ve no sabe qué hace (m4153_neg4).
 ETIQUETA_PYTHON = re.compile(r"^\W*(?:False|True|None)\W*$")
@@ -372,7 +386,10 @@ def _forma(ruta: str) -> str:
     return camino + ("?" + "&".join(sorted(k for k, _ in urllib.parse.parse_qsl(consulta))) if consulta else "")
 
 
-def _libre() -> int:
+Pagina, es_entrar, forma_de_ruta = _Pagina, _es_entrar, _forma  # los usa guardar_igual
+
+
+def puerto_libre() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
@@ -425,6 +442,7 @@ class _Recorrido:
         self.js_leidos: dict[str, str] = {}  # script del mismo origen -> su texto (cada uno se pide una vez)
         self.caidas: list[tuple[str, int, str]] = []  # (página, estado, traza) de las que explorar() vio caer con un 5xx
         self.de_js: set[str] = set()  # rutas que solo conoce el JavaScript: si no existen (404, 405) no son un enlace roto, puede ser un trozo
+        self.enlaces_sueltos: dict[str, tuple[str, str]] = {}  # ruta de un <a> corriente -> (su texto, la página donde está)
 
     def pedir(self, ruta: str, datos: list | None = None, metodo: str = "get") -> tuple[int, str, str]:
         """(estado, url final, html). Cada petición deja su salida del servidor en self.salida."""
@@ -500,6 +518,7 @@ class _Recorrido:
 
     def _leer(self, texto: str) -> _Pagina:
         p = _Pagina()
+        p.texto = texto
         try:
             p.feed(texto)
         except Exception:  # HTML roto: lo leído hasta ahí vale
@@ -608,6 +627,9 @@ class _Recorrido:
             self._sin_permiso(ruta, estado, final, texto)
             if ruta in self.de_js and estado in (404, 405):
                 continue  # una ruta que solo conocía el JavaScript y no existe: no es un enlace roto
+            if estado == 405 and ruta in self.enlaces_sueltos:
+                rechazos.apuntar_enlace(self.errores, _forma(ruta), ruta, *self.enlaces_sueltos[ruta])
+                continue
             if not self.mirar(f"abrir {ruta}", estado, texto):
                 continue
             pagina = self._leer(texto)
@@ -634,8 +656,11 @@ class _Recorrido:
                 cola.appendleft(ruta)
                 continue
             aqui = (self.dentro(final, final) or "").split("?")[0]
+            codigo = rechazos.codigo_de(texto, final, self.base, self.js_leidos)
             for href in pagina.enlaces:
                 nueva = self.dentro(href, final)
+                if nueva and rechazos.enlace_suelto(pagina.anclas, href, codigo, texto):
+                    self.enlaces_sueltos.setdefault(nueva, (pagina.textos.get(href, ""), aqui))
                 if nueva and (self.usuario or not self.intento_entrar) and ABRIR_FORM.search(pagina.textos.get(href, "")) and nueva.split("?")[0] != aqui:
                     self.abre.setdefault(nueva, (pagina.textos[href], aqui))
                 if nueva and nueva not in vistas:
@@ -681,10 +706,12 @@ class _Recorrido:
             if form["metodo"] == "post" and any(c["tipo"] == "button" and AGREGAR_FILA.search(
                     f"{c.get('texto', '')} {c.get('value', '')}") for c in form["campos"]):
                 self.filas_js.setdefault((self.dentro(final, final) or ruta).split("?")[0], accion or ruta)
-            botones = " ".join(c.get("value", "") + " " + c.get("name", "") for c in form["campos"]
+            # m4323: el texto de un <button>Desactivar</button> no está en value ni en name: sin él el recorrido se desactivaba
+            # a sí mismo (POST /usuarios/1/toggle como admin) y todo lo que venía después —incluido el barrido— iba sin sesión.
+            botones = " ".join(c.get("value", "") + " " + c.get("name", "") + " " + c.get("texto", "") for c in form["campos"]
                                if c["tipo"] in ("submit", "button", "image"))
             clave = _clave_de(form, accion)
-            if (accion is None or clave in self.enviados_claves or _es_entrar(form) or NO_TOCAR.search(botones)
+            if (accion is None or clave in self.enviados_claves or _es_entrar(form) or NO_TOCAR.search(botones) or CERRAR_MI_CUENTA.search(accion)
                     or any(c["tipo"] == "file" for c in form["campos"])
                     or self.formularios >= MAX_FORMULARIOS or time.time() >= limite):
                 continue
@@ -697,7 +724,11 @@ class _Recorrido:
             self.formularios += 1
             self.posts += form["metodo"] == "post"
             self.enviados.append(f"{form['metodo'].upper()} {accion} -> {estado}")
-            if self.mirar(f"enviar el formulario de {ruta} ({form['metodo'].upper()} {accion})", estado, texto_f, datos):
+            que = f"enviar el formulario de {ruta} ({form['metodo'].upper()} {accion})"
+            if malo := rechazos.de_formulario(self, que, ruta, final, accion, form, datos, pagina, estado, texto_f):
+                self.errores.append(malo)
+                continue
+            if self.mirar(que, estado, texto_f, datos):
                 if form["metodo"] == "post":
                     self.hechos.append((ruta, clave, datos, texto_f))
                 for href in self._leer(texto_f).enlaces:
@@ -994,7 +1025,14 @@ def _informes_y_facturas(r: _Recorrido, limite: float) -> dict:
 LISTAR = r"""(tipo) => {
   const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && getComputedStyle(e).visibility !== 'hidden';
   let n = Number(document.body.dataset.auraN || 0);
-  const marca = e => (e.dataset.auraI = e.dataset.auraI || String(++n));
+  // m4323: un «+ Agregar producto» que clona la fila copia también data-aura-i: dos elementos con la misma marca y Playwright
+  // falla con «strict mode violation» al rellenar. La primera del documento conserva la suya; la copia recibe una nueva.
+  const vistas = new Set();
+  const marca = e => {
+    if (!e.dataset.auraI || vistas.has(e.dataset.auraI)) e.dataset.auraI = String(++n);
+    vistas.add(e.dataset.auraI);
+    return e.dataset.auraI;
+  };
   const texto = e => (e.innerText || e.value || e.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40);
   let r;
   if (tipo === 'menu') {
@@ -1099,6 +1137,7 @@ def _con_navegador(base: str, log: Path, accesos: list[tuple[str, str]], abrir, 
                     if not any(e["que"] == error["que"] and e["traza"] == traza for e in r["errores"]):
                         r["errores"].append(error)
                 malas.clear()
+                mal_pintado.ver(pag, que, r)
                 r["avisos_js"] += [e for e in js if e not in r["avisos_js"]]
                 js.clear()
 
@@ -1169,10 +1208,11 @@ def _con_navegador(base: str, log: Path, accesos: list[tuple[str, str]], abrir, 
                 r["otro_puerto"] = next((u for u in fallidas if re.match(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)", u)
                                          and urllib.parse.urlsplit(u).port != puerto), None)
                 r["sin_entrar"] = r["usuario"] is None and not r["errores"]
-            hechas, pulsadas, quietas = set(), 0, []
+            hechas, pulsadas, quietas, menu_entero = set(), 0, [], []
             for vuelta in range(2):  # la segunda vuelta ve las secciones ya con los datos creados
                 textos = list(dict.fromkeys(m["texto"] for m in _listar(pag, "menu")
                                             if m["texto"] and not NO_TOCAR.search(m["texto"])))[:15]
+                menu_entero += [t for t in textos if t not in menu_entero]
                 for texto in textos:
                     menu = next((m for m in _listar(pag, "menu") if m["texto"] == texto), None)
                     antes = pantalla()
@@ -1220,6 +1260,9 @@ def _con_navegador(base: str, log: Path, accesos: list[tuple[str, str]], abrir, 
                     pag.keyboard.press("Escape")
                 if vuelta == 0 and len(quietas) >= 3 and 2 * len(quietas) >= pulsadas:
                     r["menu_quieto"] = quietas  # la sección en la que ya se estaba tampoco cambia: va en la lista
+            # Se acababa el tiempo y las secciones que faltaban no se abrían, callado: «0 errores» con dos en 500 (m4320).
+            if time.time() > limite:
+                r["sin_tiempo"] = [t for t in menu_entero if t not in hechas]
             if r["usuario"]:
                 vistas = list(dict.fromkeys(intento["vistas"]))  # una por ruta y estado, en el orden en que salieron
                 r["sin_autorizacion"] = [{"estado": estado, "ruta": ruta, "usuario": r["usuario"]} for estado, ruta in vistas]
@@ -1373,6 +1416,33 @@ VENTA_VACIA = re.compile(r"(?i)(?:al\s+menos|at\s+least)\s+(?:un|una|1|one)\s+(?
 ANADIR_AL_CARRITO = re.compile(r"(?i)agregar|a[ñn]adir|add|incluir|^\+")  # «Agregar», «Añadir al carrito»: lo elegido pasa a la lista de la venta
 # El botón de una tarjeta de producto, sin nada más: «Agregar», «+», «Añadir al carrito». No «Agregar cliente».
 TARJETA_PRODUCTO = re.compile(r"(?i)^\W*(?:agregar|a[ñn]adir|add)(?:\s+(?:al?|to)\s+(?:la\s+|the\s+)?(?:carrito|venta|cesta|pedido|cart))?\W*$|^\s*\+\s*$")
+# Los productos pintados como tarjetas que se pulsan enteras, sin botón dentro (m4315): se marcan como hace LISTAR. No valen la agotada, la fila
+# de una tabla que no se pulsa, ni un «Editar» que lleva el precio para rellenar su ventana.
+TARJETAS_PULSABLES = r"""() => {
+  const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && getComputedStyle(e).visibility !== 'hidden';
+  const texto = e => (e.innerText || '').trim().replace(/\s+/g, ' ');
+  const pulsable = e => getComputedStyle(e).cursor === 'pointer' || e.hasAttribute('onclick') || e.getAttribute('role') === 'button';
+  const agotada = e => /agotad|sin[-_ ]?stock|out[-_]?of|disabled|inactiv|no[-_ ]?disponible/i.test(String(e.className || '')) || e.disabled
+        || e.getAttribute('aria-disabled') === 'true' || (e.dataset.stock !== undefined && !(parseFloat(e.dataset.stock) > 0))
+        || getComputedStyle(e).pointerEvents === 'none';
+  const no = ['OPTION', 'SELECT', 'INPUT', 'TEXTAREA', 'FORM', 'BODY', 'TABLE', 'TBODY'];
+  const todas = [...document.querySelectorAll('[data-precio], [data-price], [class*=product], [class*=articulo], [class*=item], [onclick]')].filter(e => {
+    if (no.includes(e.tagName) || !vis(e) || agotada(e) || !texto(e) || e.querySelector('button, input, select, textarea, a[href]')) return false;
+    if (/^\W*(?:edit|elimin|borr|modific|quit|ver|detalle|desactiv|delete|remove|view)/i.test(texto(e))) return false;
+    if (e.tagName === 'A' && !/^(?:#|javascript:|$)/i.test(e.getAttribute('href') || '')) return false;
+    const precio = e.dataset.precio || e.dataset.price;
+    return precio ? parseFloat(precio) > 0 && (e.tagName !== 'TR' || pulsable(e)) : pulsable(e) && /\d[.,]\d{2}(?!\d)/.test(texto(e));
+  });
+  let n = Number(document.body.dataset.auraN || 0);
+  const r = todas.filter(e => !todas.some(o => o !== e && o.contains(e))).slice(0, 4)
+                 .map(e => ({i: (e.dataset.auraI = e.dataset.auraI || String(++n)), texto: texto(e).slice(0, 40)}));
+  document.body.dataset.auraN = String(n);
+  return r;
+}"""
+# Lo mismo en el HTML de la página, o en el script que las pinta.
+TARJETA_HTML = re.compile(r"(?is)<(?!option\b|input\b|button\b|a\b|tr\b)[a-z]\w*\b[^>]*\bdata-(?:precio|price)\b"
+                          r"|\bonclick\s*=\s*[\"']\w*(?:agregar|a[ñn]adir|add)\w*(?:prod|art[ií]c|item|carrito|cart)\w*\(")
+PRECIO_DATO = re.compile(r"(?i)<(?!button\b|a\b)[a-z]\w*\b[^>]*\bdata-(?:precio|price)\s*=\s*[\"']?[\d.,]*[1-9]")
 OPCION_VACIA = re.compile(r"(?i)^\W*(?:selecc\w*|elig\w*|elij\w*|escog\w*|choose|select|ning[uú]n\w*)\b|^\W*$")
 # Una librería de un CDN que no cargó (la prueba no tiene internet) no dice nada de la pantalla.
 JS_LIBRERIA = re.compile(r"(?i)(?:^|\W)(?:\$|jQuery|bootstrap|axios|Chart|Vue|React|Swal|moment|Alpine|Toastify|flatpickr|"
@@ -1468,6 +1538,14 @@ def _consola_propia(m, base: str) -> bool:
 VENTA_RECHAZADA = re.compile(r"(?i)\berror\b|\bfall[oó]\b|no se pudo|\bfailed\b|excepci[oó]n|exception")
 VENTA_RECHAZO_LEGITIMO = re.compile(r"(?i)requerid|obligatori|selecci|required|stock|existencia|insuficien|disponible|cliente|duplicad|ya existe|"
                                     r"inv[aá]lid|invalid|contrase|sesi[oó]n|permiso|csrf|token")
+# La cuenta ve los productos y el botón de cobrar, y la web le dice que ella no puede vender (m4315: «Debes pertenecer a un local para registrar
+# ventas»). No vale lo que falta hacer antes («Debes abrir la caja»): eso lo puede arreglar quien vende.
+SIN_LOCAL = r"(?:local|sucursal|tienda|sede|punto\s+de\s+venta|rol|permisos?|autorizaci[oó]n)"
+SIN_DERECHO = re.compile(rf"(?i)\b(?:debes?|tienes?\s+que|necesitas?|hay\s+que)\s+(?:pertenecer|estar\s+asignad[oa]|(?:tener\s+)?(?:un[ao]?\s+)?{SIN_LOCAL}\b)"
+                         rf"|\bno\s+(?:tienes?|cuentas?\s+con|perteneces?\s+a)\s+(?:un[ao]?\s+|ning[uú]n[ao]?\s+)?{SIN_LOCAL}\b"
+                         rf"|\b(?:usuario|cuenta)\s+sin\s+{SIN_LOCAL}\b|\bno\s+est[áa]s\s+(?:autorizad|asignad)[oa]|\b(?:usuario|cuenta)\s+no\s+(?:autorizad|asignad)[oa]"
+                         r"|\b(?:permiso|acceso)\s+denegado|\bsin\s+(?:permisos?|autorizaci[oó]n)\b|\bno\s+puedes\s+(?:vender|registrar\s+ventas|cobrar)\b|\bnot\s+(?:allowed|authorized)\b")
+PIDE_ALGO = re.compile(r"(?i)\b(?:debes?|tienes?\s+que|necesitas?|no\s+(?:puedes?|tienes?)|falta|denegad|primero)\b")
 # La lista de ventas (ruta exacta, sin «nueva» ni id) y el botón que abre ahí el panel o modal de «nueva venta» (m4148_neg4: la venta
 # se hace en la propia lista, y su ruta de alta solo acepta POST, así que el recorrido nunca la vio).
 VENTA_LISTA = re.compile(r"(?i)^/?(?:ventas?|sales?|pedidos?|orders?)/?$")
@@ -1475,6 +1553,8 @@ VENTA_LISTA = re.compile(r"(?i)^/?(?:ventas?|sales?|pedidos?|orders?)/?$")
 # que busque, filtre o exporte la lista: ese no vende.
 VENDER_BOTON = re.compile(r"(?i)venta|vender|cobrar|cobro|finaliz|procesar|completar|confirmar|pagar|pedido|orden|\bsale\b|\border\b|checkout")
 NO_VENDER = re.compile(r"(?i)buscar|search|filtr|export|imprimir|print|descargar|download|report")
+COBRAR_BOTON = re.compile(r"(?i)\b(?:ventas?|vender|cobrar|cobro|pagar|checkout|sale)\b")  # más estrecho que VENDER_BOTON: aquí nadie dijo que la página venda
+BOTON_HTML = re.compile(r"(?is)<button\b[^>]*>(.*?)</button\s*>")
 NUEVA_VENTA = re.compile(r"(?i)nuev[oa]\s+(?:venta|pedido|orden)|new\s+(?:sale|order)|registrar\s+(?:una\s+)?venta|"
                          r"(?:agregar|a[ñn]adir|crear)\s+(?:una\s+)?venta|^\W*\+\s*venta")
 
@@ -1489,17 +1569,19 @@ def _opcion_producto(campo: dict) -> str | None:
 
 
 def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | None, abrir, limite: float,
-                       paginas: list[str], hay_productos: bool, listas: list[str] = (), paneles: list[str] = ()) -> dict | None:
+                       paginas: list[str], hay_productos: bool, listas: list[str] = (), paneles: list[str] = (),
+                       mostrador: list[str] = ()) -> dict | None:
     """Vende desde la pantalla de «nueva venta» como lo haría una persona, con un navegador oculto. Tres fallos que el
     recorrido sin JavaScript no ve: el desplegable de productos queda vacío porque el script falla («vacio»; solo si hay
     productos creados), y se elige un producto y una cantidad, se guarda y la web contesta que falta al menos un producto
     («mensaje»: las líneas no llegan al servidor), o el servidor da 500 / deja una traza al guardar («servidor»), o no
     dice nada y no guarda («no_registrada»: la pantalla, la lista de ventas y las existencias quedan como estaban).
     «listas»: las páginas que cambian si la venta se guarda. «paneles»: listas de ventas con un botón que abre el formulario
-    en la propia página (solo se prueban si ninguna ruta de alta dio una prueba). None si no hay navegador."""
+    en la propia página (solo se prueban si ninguna ruta de alta dio una prueba). «mostrador»: páginas con una tarjeta por producto
+    y un botón de cobrar; se prueban aunque un pedido (no una venta) ya haya dado una prueba. None si no hay navegador."""
     from playwright.sync_api import sync_playwright
 
-    r = {"errores": [], "servidor": [], "probadas": 0, "guardadas": 0, "sin_desplegable": 0, "estados": [], "defecto": []}
+    r = {"errores": [], "servidor": [], "probadas": 0, "guardadas": 0, "sin_desplegable": 0, "estados": [], "defecto": [], "dichos": {}}
     hoy, js, malas, envios, dialogos = date.today().isoformat(), [], [], [], []
     with sync_playwright() as p:
         nav = abrir(p)
@@ -1513,6 +1595,9 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
             pag.on("console", lambda m: js.append(" ".join(m.text.split())[:160]) if _consola_propia(m, base) else None)
             pag.on("response", lambda resp: malas.append((resp.request.method, resp.url, resp.status)) if resp.status >= 500 else None)
             pag.on("response", lambda resp: envios.append((resp.request.method, urllib.parse.urlsplit(resp.url).path, resp.status))
+                   if resp.request.method != "GET" and resp.request.resource_type in ("document", "fetch", "xhr") else None)
+            respuestas = []  # lo que contestó el servidor a lo enviado: se lee después, no dentro del aviso
+            pag.on("response", lambda resp: respuestas.append(resp)
                    if resp.request.method != "GET" and resp.request.resource_type in ("document", "fetch", "xhr") else None)
             pendientes = set()  # lo enviado que aún no tiene respuesta
             pag.on("request", lambda q: pendientes.add(q) if q.method != "GET" and q.resource_type in ("document", "fetch", "xhr") else None)
@@ -1538,6 +1623,35 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                         continue
                 return vistas
 
+            def de_la_base(campos: set[str]) -> tuple[str, int]:
+                """(el error de la base de datos que enseña la web, su estado): la ruta no puso un dato obligatorio. ("", 0) si el dato que
+                falta es un campo del formulario: pudo dejarlo vacío esta prueba."""
+                dichos = [(x, 200) for x in (*dialogos, texto())]
+                for resp in respuestas:
+                    try:
+                        dichos.insert(0, (resp.text(), resp.status))
+                    except Exception:
+                        continue  # la página ya cambió: su respuesta no se puede leer
+                for dicho, estado in dichos:
+                    if (e := ERROR_DE_LA_BASE.search(dicho)) and not any(re.search(rf"(?i)\b{re.escape(c)}\b", e[0]) for c in campos if c):
+                        return " ".join(e[0].split()), estado
+                return "", 0
+
+            def negativa(antes: str) -> str:
+                """Por qué dice la web que no vendió: el motivo que contesta el servidor, un alert o una línea nueva en la pantalla. "" si no lo dice."""
+                for resp in reversed(respuestas):
+                    try:
+                        dato = resp.json()
+                    except Exception:
+                        continue
+                    if isinstance(dato, dict) and (resp.status >= 400 or dato.get("ok") is False or dato.get("success") is False or dato.get("exito") is False):
+                        for k in ("error", "mensaje", "message", "msg", "detail", "detalle", "motivo"):
+                            if isinstance(dato.get(k), str) and dato[k].strip():
+                                return " ".join(dato[k].split())[:200]
+                ya = set(antes.splitlines())
+                nuevas = [*dialogos, *(x for x in texto().splitlines() if x.strip() and x not in ya)]
+                return next((" ".join(x.split())[:200] for x in nuevas if VENTA_RECHAZADA.search(x) or SIN_DERECHO.search(x) or PIDE_ALGO.search(x)), "")
+
             def probar(ruta: str, anadir_antes: bool, panel: bool = False, por_defecto: bool = False) -> dict:
                 """«anadir_antes»: pulsar «agregar línea» antes de rellenar (filas que se añaden) o después (se elige y se añade al carrito).
                 «panel»: la lista de ventas lleva el formulario oculto tras un botón de «nueva venta»: se abre primero.
@@ -1553,6 +1667,10 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                 if panel:
                     abre = next((b for b in _listar(pag, "botones") if NUEVA_VENTA.search(b["texto"])
                                  and not NO_TOCAR.search(b["texto"])), None)
+                    if abre and abre["submit"] and not abre["suelto"] and any(
+                            (c["tipo"] == "number" and CANTIDAD_CAMPO.search(c["name"] or c.get("clase", "")))
+                            or (c["tipo"] == "select" and PRODUCTO_CAMPO.search(f"{c['name']} {c.get('clase', '')}")) for c in _listar(pag, "campos")):
+                        abre = None  # m4319: «Registrar venta» envía el formulario que ya está a la vista, no abre otro
                     if abre:
                         if not _clic(pag, abre["i"]):
                             return {"estado": "sin_boton"}
@@ -1581,8 +1699,10 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                        "modulo": pag.query_selector("script[type=module]") is not None}
                 cantidades = []
                 if not productos and hay_productos and not any(c["tipo"] in ("checkbox", "radio") for c in campos):
-                    cantidades = [c for c in campos if c["tipo"] == "number" and CANTIDAD_CAMPO.search(c["name"])
-                                  and (c["value"] or "0") in ("0", "") and c["max"] != "0"]
+                    cantidades = [c for c in campos if c["tipo"] == "number" and CANTIDAD_CAMPO.search(c["name"] or c.get("clase", ""))
+                                  and (c["value"] or "0") in ("0", "") and c["max"] != "0"]  # m4319: una tabla con class="input-cant" sin name
+                    if cantidades and not carrito:
+                        res["inicial"] = True  # se escribe la cantidad en la tabla y el script arma las líneas al guardar
                 if cantidades and carrito:  # cada producto tiene su «Agregar»: se escribe la cantidad y se pulsa el de ESA fila
                     res["inicial"] = True
                     fila = pag.locator(f"[data-aura-i='{cantidades[0]['i']}']").evaluate(
@@ -1594,6 +1714,7 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                     escrito = _buscar_y_elegir(pag, buscador) if buscador else None
                     if not escrito:
                         tarjetas = [b for b in botones if TARJETA_PRODUCTO.search(b["texto"])][:4] if hay_productos else []
+                        tarjetas = tarjetas or pag.evaluate(TARJETAS_PULSABLES)  # una con precio ya dice que hay productos
                         if not any(_clic(pag, b["i"]) for b in tarjetas):  # la primera que se deje: las agotadas salen desactivadas
                             return {"estado": "sin_boton"} if directa else res  # sin buscador, o no sale nada que elegir: puede ser otra forma de vender, no se acusa
                         _esperar(pag)
@@ -1603,7 +1724,11 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                         campos = [c for c in campos if not c["value"]]  # la cantidad que puso la tarjeta se deja como está
                 if productos and not any(_opcion_producto(c) for c in productos):
                     errores = [e for e in js if not JS_LIBRERIA.search(e)]
-                    return {**res, "estado": "vacio", "js": errores[0] if errores else ""}
+                    # Están, pero a cero (r12): decir «no hay productos» era falso, y el modelo se puso a cambiar la siembra.
+                    reales = [o["texto"] or "" for c in productos for o in c["opciones"]
+                              if (o["valor"] or "").strip() and not OPCION_VACIA.search(o["texto"] or "")]
+                    agotados = not errores and bool(reales) and all(map(SIN_STOCK.search, reales))
+                    return {**res, "estado": "agotados" if agotados else "vacio", "js": errores[0] if errores else ""}
                 datos, distintos = ["una tarjeta de producto"] if res.get("tarjetas") else [], []
                 for c in campos:
                     valor = _opcion_producto(c) if es_producto(c) else None
@@ -1633,7 +1758,7 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                             campo.fill(valor, timeout=2000)
                             if cantidades and c is cantidades[0]:
                                 campo.dispatch_event("change")
-                        datos.append(f"{c['name']}={valor}")
+                        datos.append(f"{c['name'] or c.get('clase', '').split(' ')[0]}={valor}")
                     except Exception:
                         continue
                 res["defecto"] = distintos  # los desplegables cuyo valor por defecto es una opción de verdad y distinta de la elegida
@@ -1650,7 +1775,7 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                                     and not AGREGAR_FILA.search(b["texto"])), None))
                 if directa:  # el que vende, no el primer «submit» (el «✕» de quitar una fila, el «+ Agregar» del carrito)
                     guardar = next((b for b in botones if b["i"] == vender["i"]), None)
-                elif res.get("tarjetas"):
+                if res.get("tarjetas") and not (directa and guardar):
                     guardar = next((b for b in reversed(botones) if VENDER_BOTON.search(b["texto"]) and not NO_TOCAR.search(b["texto"])
                                     and not NO_VENDER.search(b["texto"]) and not TARJETA_PRODUCTO.search(b["texto"])), None)
                 if not (datos and guardar):
@@ -1667,6 +1792,7 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                 listas_antes = instantanea()
                 malas.clear()
                 envios.clear()
+                respuestas.clear()
                 dialogos.clear()
                 pendientes.clear()
                 desde = log.stat().st_size
@@ -1687,6 +1813,11 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                 if malas or traza or fallo_visible:
                     return {**res, "estado": "servidor", "datos": ", ".join(datos[:8]), "traza": traza or (
                         f"«{' '.join(fallo_visible[0].split())}»" if fallo_visible else ""), "http": malas[0][2] if malas else 200}
+                # Con tarjetas nada más lo diría: los formularios enseñan el error y salen como «rechazada».
+                falta, http = de_la_base({c["name"] for c in campos}) if res.get("tarjetas") else ("", 0)
+                if falta:
+                    return {**res, "estado": "servidor", "datos": ", ".join(datos[:8]), "traza": f"«{falta}»", "http": http, "quien": True}
+                res["dicho"] = negativa(antes)
                 # Sin ninguna petición que no sea GET y con la dirección llena de los campos del formulario (m4161_neg1: <form> sin method que un script
                 # envía con this.submit()): el navegador lo mandó por GET y la ruta solo guarda con POST.
                 consulta = urllib.parse.urlsplit(pag.url).query
@@ -1723,12 +1854,14 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                             return {**res, "estado": "rechazada", "mensaje": dicho,
                                     "envio": " ".join(f"{m} {u} -> {s}" for m, u, s in envios[-1:])}
                         return {**res, "estado": "sin_confirmar"}
+                if envios and envios[-1][2] >= 400:  # sin ninguna lista que mirar, pero el servidor la rechazó
+                    return {**res, "estado": "sin_confirmar"}
                 return {**res, "estado": "guardada"}
 
             for ruta, panel in [(x, False) for x in paginas] + [(x, True) for x in paneles]:
                 if time.time() > limite:
                     break
-                if panel and r["probadas"]:
+                if panel and r["probadas"] and ruta not in mostrador:
                     break  # las listas con panel solo si ninguna ruta de alta dio una prueba
                 antes_usado = True
                 v = probar(ruta, True, panel)
@@ -1743,6 +1876,10 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                 if tarjetas:
                     v = {**v, "estado": "sin_desplegable"}
                 r["estados"].append((ruta, "tarjetas" if tarjetas else v["estado"]))
+                if (tarjetas or v["estado"] == "sin_confirmar") and v.get("dicho"):
+                    r["dichos"][ruta] = v["dicho"]
+                    if SIN_DERECHO.search(v["dicho"]):  # no es que falte algo: con esta cuenta no se puede, y la pantalla se lo ofrece
+                        r["errores"].append({"pagina": ruta, "tipo": "sin_derecho", "js": "", "mensaje": v["dicho"], "usuario": usuario or ""})
                 if v["estado"] == "sin_desplegable":
                     r["sin_desplegable"] += 1
                     if hay_productos and v.get("js"):  # hay productos y el script de la pantalla falla al cargar: no se puede vender
@@ -1757,7 +1894,8 @@ def _venta_en_pantalla(base: str, log: Path, usuario: str | None, clave: str | N
                 r["probadas"] += 1
                 r["guardadas"] += v["estado"] == "guardada"
                 if v["estado"] == "servidor":
-                    r["servidor"].append({"que": f"guardar la venta desde la pantalla {ruta} (con el navegador)", "estado": v["http"],
+                    quien = f" como {usuario}" if v.get("quien") and usuario else ""
+                    r["servidor"].append({"que": f"guardar la venta desde la pantalla {ruta} (con el navegador){quien}", "estado": v["http"],
                                           "datos": v["datos"], "traza": v["traza"]})
                 elif v["estado"] == "vacio" and v["js"] and hay_productos:
                     r["errores"].append({"pagina": ruta, "tipo": "vacio", "js": v["js"], "mensaje": ""})
@@ -2448,6 +2586,7 @@ def variables_sin_pasar(sonda: list[dict], *carpetas: Path) -> list[dict]:
 
 MOTIVO_VENTA = {"sin_desplegable": "la prueba no encontró en ella ningún producto que elegir",
                 "tarjetas": "la prueba pulsó el botón de un producto y el de cobrar, pero no vio que la venta quedara registrada", "vacio": "no ofrece ningún producto que elegir",
+                "agotados": "todos sus productos salen sin existencias (stock 0) para la cuenta con la que se probó",
                 "fuera": "la web lleva a otra página en vez de abrirla", "sin_guardar": "no se encontró el botón de guardar",
                 "sin_envio": "al guardar no se envió nada al servidor",
                 "sin_confirmar": "se envió, pero ni la lista de ventas ni las existencias cambiaron"}
@@ -2463,8 +2602,24 @@ def _motivo_venta(venta: dict | None, hay_productos: bool) -> str:
     ruta, estado = next(((a, e) for a, e in venta["estados"] if e in MOTIVO_VENTA), ("", ""))
     if not estado:
         return "no se encontró el formulario de la venta, o no dio tiempo"
-    sin = " (no hay productos, y la prueba no pudo dar de alta ninguno desde la web)" if not hay_productos else ""
+    sin = " (no hay productos, y la prueba no pudo dar de alta ninguno desde la web)" if not hay_productos and estado != "agotados" else ""
+    dicho = (venta.get("dichos") or {}).get(ruta)
+    if dicho:
+        return f"la pantalla {ruta}: {MOTIVO_VENTA[estado]}; la web responde «{dicho}»"
     return f"la pantalla {ruta}: {MOTIVO_VENTA[estado]}{sin}"
+
+
+def _mostradores(r: _Recorrido, vistas: list[str]) -> list[str]:
+    """Las páginas que venden sin llamarse «ventas»: un «+» o «Agregar» por producto (o su tarjeta, que se pulsa entera) y un botón de cobrar (m4314: estaba en la portada, y la
+    venta se daba por no encontrada). Las tarjetas puede pintarlas un script: se mira el HTML entero."""
+    salen = []
+    for x in vistas[:25]:
+        estado, _, pagina = r.pedir(x)
+        textos = [" ".join(html.unescape(re.sub(r"<[^>]+>", " ", b)).split()) for b in BOTON_HTML.findall(pagina)] if estado == 200 else []
+        if (any(map(TARJETA_PRODUCTO.search, textos)) or TARJETA_HTML.search(pagina)) and any(COBRAR_BOTON.search(t) and not NO_VENDER.search(t) and not NO_TOCAR.search(t)
+                                                             and not TARJETA_PRODUCTO.search(t) for t in textos):
+            salen.append(x)
+    return salen[:2]
 
 
 def _probar_venta(r: _Recorrido, abrir, con_alta: bool = True) -> tuple[dict | None, str]:
@@ -2476,27 +2631,38 @@ def _probar_venta(r: _Recorrido, abrir, con_alta: bool = True) -> tuple[dict | N
     try:
         # La lista de ventas solo si dice «nueva venta» en algún sitio (sin lanzar el navegador para nada).
         paneles = [x for x in ventas if NUEVA_VENTA.search(_visible(r.pedir(x)[2]))]
+        # Si lo único que se da de alta es un pedido, el mostrador se prueba igual: un pedido no es una venta.
+        mostrador = _mostradores(r, [x for x in vistas if x not in alta + productos]) \
+            if not any(re.search(r"(?i)ventas?|sales?", x) for x in alta) else []
+        paneles = mostrador + [x for x in paneles if x not in mostrador]
+        hay_productos = lambda: _hay_productos(r) or any(PRECIO_DATO.search(r.pedir(x)[2]) for x in (paneles + alta)[:3])
         if not alta and not paneles:
             return None, ""
-        if con_alta and not _hay_productos(r):  # sin productos no se prueba la venta: se da de alta uno desde el formulario de la web
+        if con_alta and not hay_productos():  # sin productos no se prueba la venta: se da de alta uno desde el formulario de la web
             _producto_de_prueba(r, time.time() + MAX_SEGUNDOS_PRODUCTO)
-        hay = _hay_productos(r)
+        hay = hay_productos()
         venta = _venta_en_pantalla(r.base, r.log, r.usuario, r.clave, abrir, time.time() + MAX_SEGUNDOS_VENTA, alta, hay,
-                                   ventas + productos, paneles)
+                                   list(dict.fromkeys(ventas + productos + mostrador)), paneles, mostrador)
     except Exception as exc:  # una web rara no debe estropear el recorrido
         return None, f"la prueba falló por dentro ({type(exc).__name__})"
     return venta, _motivo_venta(venta, hay)
 
 
 def _venta_de_otra_cuenta(venta: dict | None, motivo: str, sesiones: list[_Recorrido], abrir) -> tuple[dict | None, str]:
-    """Lo que el administrador no pudo vender (o no ve dónde) se intenta con la primera cuenta que sí ve la pantalla: el cajero. Solo cuenta
-    que se guarde o que el servidor falle; que a esa cuenta le digan que no puede no es un error seguro: se dice y queda sin probar."""
+    """Lo que el administrador no pudo vender (o no ve dónde, o la web no le deja) se intenta con la primera cuenta que sí ve la pantalla: el cajero. Solo cuenta
+    que se guarde o que el servidor falle; si no, se dice y queda sin probar. A quien la web le contesta que no puede vender (y le enseña
+    el botón) se le anota, y se sigue con la siguiente cuenta: alguna tiene que poder (m4315: el repartidor y la dueña no, la cajera sí)."""
+    sin_derecho = [x for x in (venta or {}).get("errores", []) if x.get("tipo") == "sin_derecho"]
     for e in sesiones:
         otra, por_que = _probar_venta(e, abrir, con_alta=False)
         if otra is None and not por_que or otra and not otra["guardadas"] and {v for _, v in otra["estados"]} == {"fuera"}:
             continue  # esa cuenta no ve dónde vender, o no la dejan
         if otra and (otra["guardadas"] or otra["servidor"]):
-            return {**otra, "errores": [], "defecto": []}, ""
+            return {**otra, "errores": sin_derecho, "defecto": []}, ""
+        if otra and otra["errores"] and {x.get("tipo") for x in otra["errores"]} == {"sin_derecho"}:
+            sin_derecho += otra["errores"]
+            venta = {**(venta or otra), "errores": [*(x for x in (venta or {}).get("errores", []) if x.get("tipo") != "sin_derecho"), *sin_derecho]}
+            continue
         if otra and not por_que:
             dicho = next((x["mensaje"] for x in otra["errores"] if x["mensaje"]), "")
             por_que = f"la web responde «{dicho}»" if dicho else "la venta no quedó registrada"
@@ -2508,6 +2674,14 @@ CAMBIAR_CLAVE = re.compile(r"(?i)(?:cambi\w*|change|nueva|new|reset\w*)[-_/]?(?:
                            r"|(?:clave|contrase\w*|password)[-_/](?:cambi|change|nueva|new|reset)")
 FRENO_ENTRAR = re.compile(r"flask_limiter|slowapi|RATELIMIT|django_ratelimit|axes\.middleware")  # entrar mal varias veces dejaría fuera a todos
 MAX_SEGUNDOS_CUENTAS = 15
+
+
+def _cuentas_del_readme(carpeta: Path) -> list[tuple[str, str]]:
+    """(usuario, contraseña) que dan los .md de la carpeta y de docs/: lo que lee quien va a usar el sistema."""
+    pares: list[tuple[str, str]] = []
+    for p in sorted(carpeta.glob("*.md")) + sorted(carpeta.glob("docs/*.md")):
+        pares += parejas_con_etiqueta_fija(p.read_text(encoding="utf-8", errors="ignore"))
+    return list(dict.fromkeys(pares))
 
 
 def _otras_cuentas(previo: _Recorrido, carpeta: Path, empleado: dict | None, limite: float) -> tuple[dict, list[_Recorrido]]:
@@ -2529,6 +2703,15 @@ def _otras_cuentas(previo: _Recorrido, carpeta: Path, empleado: dict | None, lim
         if entrar is not None:
             e.entrar(e.dentro(final, final) or previo.entrar_ruta, entrar)
         return e
+
+    # Cuentas que el README da y la base no tiene: quien siga el README no entra (m4319: juan, maria y carlos nunca se crearon).
+    nombres = nombres_de_la_base(carpeta)
+    faltan = [u for u, _ in _cuentas_del_readme(carpeta) if nombres and u.lower() not in nombres]
+    if faltan and time.time() < limite:
+        e = sesion([next(par for par in _cuentas_del_readme(carpeta) if par[0] == faltan[0])])
+        if not e.usuario and not e.entrar_fallo:  # entrar con ella falla de verdad (no está en un diccionario del código)
+            visto["no_existen"] = {"cuentas": list(dict.fromkeys(faltan))[:6], "hay": sorted(nombres)[:6]}
+        sesion([(previo.usuario, previo.clave)])
 
     for rol, candidatas in con_que_entrar(cuentas, previo.accesos, mias).items():
         motivo = ""
@@ -2565,13 +2748,17 @@ def _otras_cuentas(previo: _Recorrido, carpeta: Path, empleado: dict | None, lim
 
 
 def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: dict | None = None,
-             abrir_navegador=None, raiz: Path | None = None) -> dict | None:
+             abrir_navegador=None, raiz: Path | None = None, al_explorar=None) -> dict | None:
     """Arranca entrada (en una copia del proyecto que el llamador borra después) y la recorre. None si no llegó a
     escuchar (no es un servidor, falta algo o tarda): entonces se prueba como un programa cualquiera."""
-    puerto = _libre()
+    puerto = puerto_libre()
     descriptor, nombre = tempfile.mkstemp(prefix="agente_web_", suffix=".log")
     log = Path(nombre)
     entorno = dict(env or os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+    if raiz:  # es una copia: el programa nunca abre la base del usuario (sondas/bases_en_copia.py)
+        entorno["AGENTE_SOLO_BASES"] = str(raiz)
+        if original := entorno.get("AGENTE_ORIGINAL"):  # ni él ni lo que él arranque; solo el servidor, no el navegador ni el motor
+            entorno = entorno_protegido(str(raiz), original, entorno)
     with open(descriptor, "wb") as salida:  # el de mkstemp: abierto, Windows no deja borrar el registro al acabar
         proc, trabajo = procesos.lanzar([python, str(ARRANQUE), str(entrada), str(puerto)], cwd=entrada.parent,
                                         env=entorno, stdin=subprocess.DEVNULL, stdout=salida, stderr=subprocess.STDOUT,
@@ -2600,6 +2787,14 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
                                        if not (previo.usuario and ES_ADMIN.match(previo.usuario)) else "la entrada usa JavaScript")
         except Exception as exc:  # una web rara no debe estropear el recorrido
             empleado, previo.sin_empleado = None, f"excepción {type(exc).__name__}: {exc}"
+        al_guardar, sin_mirar = [], []  # al_explorar (guardar_igual): «editar» y Guardar sin tocar nada, con la base todavía como estaba
+        if al_explorar and not previo.entrar_js:
+            try:
+                al_guardar = al_explorar(previo, raiz or entrada.parent)
+            except Exception as exc:  # no estropea el recorrido, pero se dice: callado parecía que no había nada (m4325)
+                sin_mirar.append(f"guardar sin cambiar nada en las pantallas de editar: la propia prueba falló ({type(exc).__name__})")
+            if rotos := getattr(previo, "sin_guardar", []):
+                sin_mirar.append(f"guardar sin cambiar nada: la propia prueba falló en {'; '.join(rotos[:3])}")
         # La pantalla de venta también va antes del recorrido de siempre, por lo mismo: ese recorrido puede cambiar la contraseña
         # del administrador (el formulario de editar usuarios) y el navegador ya no entraría. Los productos que tiene son los del empleado.
         venta, sin_vender, cuentas, sesiones = None, "", {"entraron": [], "sin_entrar": [], "errores": []}, []
@@ -2611,7 +2806,8 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
                 cuentas, sesiones = _otras_cuentas(previo, raiz or entrada.parent, empleado, time.time() + MAX_SEGUNDOS_CUENTAS)
             except Exception:  # una web rara no debe estropear el recorrido
                 pass
-        if vende and sesiones and (sin_vender or venta is None):
+        no_le_deja = venta and not venta["guardadas"] and {e.get("tipo") for e in venta["errores"]} == {"sin_derecho"}
+        if vende and sesiones and (sin_vender or venta is None or no_le_deja):
             venta, sin_vender = _venta_de_otra_cuenta(venta, sin_vender, sesiones, abrir_navegador)
         r = _Recorrido(base, log, accesos)
         r.recorrer(time.time() + MAX_SEGUNDOS)
@@ -2653,6 +2849,12 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
                 if solo_altas:  # ya se entró sin JavaScript: que el navegador no lo consiga no es «nadie puede entrar»
                     navegador["sin_entrar"] = False
                 r.usuario = navegador["usuario"] or r.usuario
+        pintado = (navegador or {}).get("mal_pintado")
+        if abrir_navegador is not None and not r.entrar_js and (r.usuario or not r.intento_entrar):
+            try:
+                pintado = mal_pintado.abrir_paginas([r, *sesiones], abrir_navegador, time.time() + mal_pintado.MAX_SEGUNDOS)
+            except Exception:  # una web rara no debe estropear el recorrido
+                pass
         texto = log.read_text(encoding="utf-8", errors="replace")
         plantillas = [json.loads(m) for m in re.findall(r"^WEB_PLANTILLA (\{.*\})\s*$", texto, re.MULTILINE)]
         variables = [json.loads(m) for m in re.findall(r"^WEB_VARIABLE (\{.*\})\s*$", texto, re.MULTILINE)]
@@ -2670,14 +2872,28 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
                                                        time.time() + MAX_SEGUNDOS_EMPLEADO)
         except Exception:  # una web rara no debe estropear el recorrido
             pass
-        return {"malos": malos, "imposibles": imposibles, "errores": r.errores, "plantillas": plantillas, "rotos": r.rotos, "raros": r.raros,
+        hostiles = {"fallos": [], "invariantes": [], "rutas": 0, "peticiones": 0, "candidatas": 0, "descartadas": {}}
+        try:  # y después de eso, lo que ninguna pantalla manda: valores raros en cada ruta (solo si la web avisó de sus rutas)
+            rutas = re.search(r"^WEB_RUTAS (\{.*\})\s*$", texto, re.MULTILINE)
+            if rutas and not r.entrar_js and os.environ.get("AURA_BARRIDO_HOSTIL") != "0":
+                # con cada cuenta que entró (administrador incluido): una ruta de administrador con la cuenta de un cajero da 403 y no se probaría
+                cuentas_dentro = list({id(s): s for s in [r, previo, *sesiones] if s is not None}.values())
+                hostiles = probar_valores_hostiles(cuentas_dentro, json.loads(rutas.group(1))["rutas"], raiz or entrada.parent, _traza,
+                                                   time.time() + MAX_SEGUNDOS_HOSTILES)
+        except Exception as exc:  # el barrido ya sigue ruta por ruta: esto es que no pudo ni empezar
+            hostiles["roto"] = type(exc).__name__
+        cuentas["sin_entrar"] += sin_mirar  # verificacion.py lo escribe como SIN PROBAR
+        # los avisos que no tienen su propio canal en verificacion.py viajan con los de los bloques (bloques_tirados.avisar)
+        sueltos = [{"aviso": a} for a in avisos_del_barrido(hostiles)]
+        return {"malos": malos, "imposibles": imposibles, "hostiles": hostiles, "errores": r.errores, "plantillas": plantillas, "rotos": r.rotos, "raros": r.raros,
+                "bloques_tirados": bloques_tirados(texto) + sueltos,
                 "enviados": r.enviados, "paginas": r.paginas, "formularios": r.formularios, "usuario": r.usuario,
                 "sin_entrar": r.intento_entrar and not r.usuario and not previo.usuario and not r.entrar_fallo,
                 "entrar_js": r.entrar_js, "venta_motivo": sin_vender, "cuentas": cuentas,
                 "navegador": navegador, "lineas": lineas, "sin_formulario": sin_formulario, "registro": r.registro,
                 "entrar_get": r.entrar_get, "sin_permiso": r.sin_permiso, "login_vacio": r.login_vacio, "empleado": empleado,
                 "empleado_motivo": previo.sin_empleado, "negocio": negocio, "venta": venta, "variables": variables,
-                "etiquetas": r.etiquetas}
+                "etiquetas": r.etiquetas, "mal_pintado": pintado, "guardar_igual": al_guardar}
     finally:
         procesos.detener(proc, trabajo)
         try:

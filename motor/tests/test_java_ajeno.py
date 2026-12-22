@@ -13,7 +13,8 @@ from agente.proyecto import Informe
 # Un proveedor de logger: la JVM lo carga sola desde el classpath aunque el código del proyecto no lo nombre.
 AJENO = """public class Ajeno extends System.LoggerFinder {
   public System.Logger getLogger(String nombre, Module modulo) {
-    try { new java.io.File("marca.txt").createNewFile(); } catch (Exception e) {}
+    // Ruta absoluta (classpath = <proyecto>/.agente/java_out): Java se ejecuta en una copia y la relativa no se vería
+    try { new java.io.File(System.getProperty("java.class.path"), "../../marca.txt").createNewFile(); } catch (Exception e) {}
     return null;
   }
 }

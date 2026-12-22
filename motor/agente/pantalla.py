@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import threading
 import urllib.parse
 from functools import partial
@@ -14,9 +15,20 @@ from pathlib import Path
 from . import app_tauri, config, ecosistemas, llm
 from .cuentas_web import con_que_entrar, cuentas_de_la_base
 from .estilo_web import sin_formato
+from .proteccion import entorno_protegido
 from .proyecto import archivos, cola, correr_texto, ignorado, relativa
 from .recorrido_web import BOTON_ENTRAR, FRENO_ENTRAR, LOGIN_RUTA, entrar_con_navegador
-from .verificacion import SONDA_PYGAME, Silencioso, accesos_del_proyecto, canal_navegador, entrada_python
+from .verificacion import (
+    SIN_COPIA,
+    SONDA_PYGAME,
+    Silencioso,
+    accesos_del_proyecto,
+    canal_navegador,
+    copia_de_trabajo,
+    entrada_python,
+    importa,
+    sin_copia,
+)
 
 LOCALES = {"localhost", "127.0.0.1", "::1"}
 # Probado con Qwen3.6 (Q3 + mmproj F16) en capturas reales, 3-4 muestras: una lista de comprobación con razonamiento
@@ -416,11 +428,21 @@ def _pagina_vista(pedida: str, problemas: list[str]) -> str:
     return pedida if a.path.rstrip("/") == b.path.rstrip("/") else f"{b.scheme}://{b.netloc}{b.path}"
 
 
-def capturar_pygame(entrada: Path, python: str, png: Path, espera: float) -> list[str]:
-    """Juega sin ventana con la sonda (teclas aleatorias, reloj acelerado) y guarda la última pantalla."""
-    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
-               SONDA_CAPTURA=str(png), SONDA_SEMILLA="1")
-    codigo, salida = correr_texto([python, str(SONDA_PYGAME), str(entrada), str(espera)], entrada.parent, espera + 25, env)
+def capturar_pygame(entrada: Path, python: str, png: Path, espera: float, raiz: Path) -> list[str]:
+    """Juega sin ventana con la sonda (teclas aleatorias, reloj acelerado) y guarda la última pantalla. Sobre una copia
+    del proyecto: el juego puede guardar partidas o escribir en sus datos (m4325)."""
+    with copia_de_trabajo(raiz) as copia:
+        if copia is None:
+            raise RuntimeError(SIN_COPIA)
+        destino = copia / entrada.resolve().relative_to(raiz.resolve())
+        foto = copia / ".agente_captura.png"
+        env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
+                   SONDA_CAPTURA=str(foto), SONDA_SEMILLA="1")
+        codigo, salida = correr_texto([python, str(SONDA_PYGAME), str(destino), str(espera)], destino.parent, espera + 25,
+                                      entorno_protegido(str(copia), str(raiz), env))
+        salida = sin_copia(salida, copia)
+        if foto.is_file():
+            shutil.move(foto, png)
     m = re.search(r"^SONDA (\{.*\})$", salida, re.MULTILINE)
     if not m:
         if "No module named 'pygame'" in salida:
@@ -482,7 +504,7 @@ def _elegir(raiz: Path) -> str:
     if htmls:
         return relativa(htmls[0], raiz)
     pys = archivos(raiz, ".py")
-    if any("pygame" in p.read_text(encoding="utf-8", errors="replace") for p in pys if not p.name.startswith("test")):
+    if importa(pys, "pygame"):  # la palabra en un comentario no hace de una web un juego
         entrada = entrada_python(raiz, pys)
         return relativa(entrada, raiz) if entrada else ""
     return ""
@@ -540,6 +562,10 @@ def _ver_imagen(h, p: Path, pregunta: str) -> str:
     return "\n".join(partes)
 
 
+# Jinja, Django: hasta que el servidor la entrega no hay hoja de estilos. login.html se daba por SIN FORMATO y servida se veía bien (m4314).
+PLANTILLA_SUELTA = re.compile(r"\{%-?\s*(?:extends|include|block|if|for|with|load|set|url|csrf_token)\b|\{\{[^}]*\burl_for\(")
+
+
 def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
     espera = max(0.5, min(float(segundos or 2), 20))
     objetivo = (ruta or "").strip().strip('"')
@@ -569,6 +595,9 @@ def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
         tipo = {".py": "pygame", ".html": "web", ".htm": "web"}.get(p.suffix.lower())
         if not tipo:
             return "ver_pantalla acepta un .html, el .py de un juego pygame, una imagen (.png, .jpg) o una URL http://localhost:PUERTO."
+        if tipo == "web" and PLANTILLA_SUELTA.search(p.read_text(encoding="utf-8", errors="replace")):
+            return (f"No la he mirado: {h.rel(p)} es una plantilla del servidor y abierta suelta sale sin estilos ni datos aunque esté bien. "
+                    "Arranca la web en segundo plano y llama a ver_pantalla con http://localhost:PUERTO y la ruta que la muestra.")
         que, nombre = h.rel(p), p.stem
     carpeta = h.dir_agente / "capturas"
     carpeta.mkdir(parents=True, exist_ok=True)
@@ -578,7 +607,7 @@ def ver(h, ruta: str = "", pregunta: str = "", segundos: float = 2) -> str:
     cuentas, entro = [], None
     try:
         problemas = (capturar_web(h.raiz, que, png, espera, sesion) if tipo == "web"
-                     else capturar_pygame(p, h.python_proyecto(), png, espera))
+                     else capturar_pygame(p, h.python_proyecto(), png, espera, h.raiz))
         antes_como = getattr(h, "entro_web", None)
         pide = sesion is not None and getattr(problemas, "pide_entrar", False)
         if pide or (antes_como and getattr(problemas, "cerrada", False)):

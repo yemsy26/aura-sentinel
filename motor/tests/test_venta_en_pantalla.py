@@ -101,6 +101,21 @@ PAGINAS = {
                 '<ul id="lista"></ul><button id="b" disabled onclick="cobrar()">Cobrar</button>'
                 '<script>var items=[];function meter(p){items.push(p);document.getElementById("b").disabled=false;}'
                 'function cobrar(){fetch("/ventas/nueva",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"items="+items.join(",")});}</script>',
+    # el mostrador de la portada: un «+» por producto, el carrito y «Cobrar», que enseña lo que conteste la web (m4314)
+    # Cada producto es una tarjeta que se pulsa entera, sin botón dentro; la primera está agotada (m4315).
+    "mostrador_tarjetas": '<div id="rejilla"><div class="pv-card agotado" data-id="4" data-precio="1.20" data-stock="0">Pan 1.20</div>'
+                 '<div class="pv-card" data-id="5" data-precio="21.31" data-stock="8"><span>Tornillo</span> <b>21.31</b></div></div>'
+                 '<button id="cobrar" disabled>Cobrar</button><p id="m"></p><script>var items=[];'
+                 'document.getElementById("rejilla").addEventListener("click",e=>{const t=e.target.closest("[data-id]");if(!t||t.dataset.stock==="0")return;'
+                 'items.push(t.dataset.id);document.getElementById("cobrar").disabled=false;});'
+                 'document.getElementById("cobrar").addEventListener("click",async()=>{const r=await fetch("/ventas/nueva",{method:"POST",'
+                 'headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"items="+items.join(",")});'
+                 'document.getElementById("m").textContent=r.ok?"Venta registrada":await r.text();});</script>',
+    "mostrador": '<div><b>Pan</b><button disabled>+</button></div><div><b>Tornillo</b><button onclick="meter(5)">+</button></div><ul id="lista"></ul>'
+                 '<input type="text" name="cliente"><button onclick="cobrar()">Cobrar</button><p id="m"></p><script>var items=[];function meter(p){items.push(p);}'
+                 'async function cobrar(){const r=await fetch("/ventas/nueva",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},'
+                 'body:"items="+items.join(",")});document.getElementById("m").textContent=r.ok?"Venta registrada":await r.text();}</script>',
+    "mostrador_no": '<div><b>Tornillo</b><button>+</button></div><button>Guardar cambios</button>',
     # las tarjetas con un buscador que las filtra según se escribe
     "tarjetas_buscador": '<h1>Punto de venta</h1><input type="text" placeholder="Buscar producto..." oninput="for(const d of document.querySelectorAll(&#39;div&#39;))d.style.display=this.value?&#39;none&#39;:&#39;&#39;">'
                          '<div><b>Tornillo</b><button onclick="meter(5)">Agregar</button></div><button id="b" disabled onclick="cobrar()">Cobrar</button>'
@@ -151,6 +166,13 @@ PAGINAS = {
                    '<input type="number" id="cant_0" value="0" min="0" max="10" onchange="actualizar()"></td></tr></table>'
                    '<button type="submit">Registrar venta</button></form><div id="ocultos"></div><script>function actualizar(){'
                    'var c=document.getElementById("cant_0").value;document.getElementById("ocultos").innerHTML=c>0?\'<input type="hidden" name="items" value="5|\'+c+\'">\':"";}</script>',
+    # la tabla de la panadería m4319: la cantidad solo con clase (sin name ni id) y el script llena un oculto dentro del form al escribir y al enviar
+    "tabla_clase": '<h1>Nueva venta</h1><form id="formVenta" method="post" action="/ventas/nueva">' + CLIENTE + '<input type="hidden" name="items" id="ventaItems">'
+                   '<table><tr><td>Tornillo</td><td><input type="number" class="input-cant" data-id="5" min="0" max="10" step="0.5" value="0"></td></tr></table>'
+                   '<button type="submit">Registrar venta</button></form><script>function poner(){var c=document.querySelector(".input-cant").value;'
+                   'document.getElementById("ventaItems").value=c>0?"5|"+c:"";}document.querySelector(".input-cant").addEventListener("input",poner);'
+                   'document.getElementById("formVenta").addEventListener("submit",function(e){poner();if(!document.getElementById("ventaItems").value)'
+                   '{e.preventDefault();alert("Agrega al menos un producto a la venta.");}});</script>',
     # cada producto con su cantidad y su «Agregar», y el primero agotado: hay que escribir la cantidad y pulsar el de esa fila (m4312)
     "tabla_agregar": TABLA_AGREGAR % "carro.push(id+'|'+c);",
     # la misma tabla, pero «Agregar» no guarda nada: la venta no se puede hacer
@@ -250,7 +272,7 @@ class Web(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(consulta).get("q", [""])[0].lower()
             return self.responder(200, '[{"id": 5, "nombre": "Producto Aura"}]' if q and q in "producto aura" else "[]")
         if self.path == "/":
-            return self.responder(200, "<h1>Inicio</h1>" + MENU)
+            return self.responder(200, "<h1>Inicio</h1>" + MENU + (PAGINAS[MODO.split("+")[0]] if MODO.startswith("mostrador") else ""))
         if self.path == "/productos":
             lista = "<p>Tornillo, precio 21.31</p>" if PRECIO == "si" else "<p>Producto Aura, precio 21.31</p>" if CREADOS else "<p>No hay productos.</p>"
             nuevo = '<a href="/productos/nuevo">Nuevo producto</a>' if PRECIO.startswith("alta") else ""
@@ -264,7 +286,7 @@ class Web(BaseHTTPRequestHandler):
                 return self.responder(200, "<h1>Ventas</h1>" + MENU + f"<p>{len(VENTAS)} ventas</p>" + PAGINAS[MODO.split("+")[0]])
             return self.responder(200, "<h1>Ventas</h1>" + MENU + f"<p>{len(VENTAS)} ventas</p>" + ((PANEL_FETCH if MODO.endswith("+silencio") else PAGINAS["panel"]) if MODO.startswith("panel") else ""))
         if self.path == "/ventas/nueva":
-            if MODO.startswith("panel") or DIRECTA:
+            if MODO.startswith(("panel", "mostrador")) or DIRECTA:
                 return self.responder(405, "Method Not Allowed")
             return self.responder(200, MENU + PAGINAS[MODO.split("+")[0]])
         self.responder(404, "no")
@@ -276,6 +298,8 @@ class Web(BaseHTTPRequestHandler):
             return self.responder(302, "", [("Location", "/productos")])
         if MODO.endswith("+lento"):  # un equipo cargado: la respuesta tarda más que la espera fija tras pulsar
             __import__("time").sleep(1.5)
+        if "+nulo_" in MODO:  # la ruta no pone un dato que la base exige
+            return self.responder(400, 'NOT NULL constraint failed: ventas.%s' % MODO.split("+nulo_")[1])
         if "+vacio" in MODO and not (datos.get("cliente_id") or [""])[0]:  # lo que hace la web cuando el cliente llega vacío
             como = MODO.split("+vacio")[1]
             if como == "500":
@@ -300,6 +324,10 @@ class Web(BaseHTTPRequestHandler):
                 return self.responder(500, "Internal Server Error")
         if MODO.endswith("+error"):  # el servidor captura la excepción, la enseña y no guarda
             return self.responder(200, MENU + "<p>Error al registrar venta: IntegrityError NOT NULL constraint failed</p>" + PAGINAS[MODO.split("+")[0]])
+        if MODO.endswith("+local"):  # la cuenta ve el botón, pero no puede vender
+            return self.responder(400, "Debes pertenecer a un local para registrar ventas.")
+        if MODO.endswith("+caja"):  # falta algo que quien vende puede hacer
+            return self.responder(400, "Debes abrir la caja antes de vender.")
         if MODO.endswith("+sinstock"):  # un rechazo con razón: la prueba no sabe cuánto hay
             return self.responder(200, MENU + "<p>Error: stock insuficiente</p>" + PAGINAS[MODO.split("+")[0]])
         if MODO.endswith("+invalidos"):  # la pantalla manda «id:precio» y el servidor lee «id:cantidad» (m4311, tienda99)
@@ -365,6 +393,45 @@ class VentaEnPantalla(unittest.TestCase):
         self.assertEqual((r["venta"]["errores"], r["venta"]["guardadas"]), ([], 0))
         self.assertEqual([e["estado"] for e in r["errores"]], [500])
 
+    def test_los_productos_que_son_tarjetas_sin_boton_se_pulsan(self):
+        for precio in ("si", "no"):  # la tarjeta con precio ya dice que hay productos, aunque ninguna lista los enseñe
+            v = self.recorrer("mostrador_tarjetas", precio, menu=MENU_PANEL)["venta"]
+            self.assertEqual((v["errores"], v["guardadas"], v["estados"]), ([], 1, [("/", "guardada")]), precio)
+
+    def test_las_tarjetas_en_la_propia_lista_de_ventas_se_pulsan(self):
+        v = self.recorrer("mostrador_tarjetas", "no", menu=MENU_PANEL, directa=True)["venta"]
+        self.assertEqual((v["errores"], v["estados"]), ([], [("/", "guardada"), ("/ventas", "guardada")]))
+
+    def test_quien_ve_el_boton_y_no_puede_vender_es_un_error_con_lo_que_dice_la_web(self):
+        for modo in ("mostrador+local", "mostrador_tarjetas+local"):
+            r = self.recorrer(modo, menu=MENU_PANEL)
+            [e] = r["venta"]["errores"]
+            self.assertEqual((e["pagina"], e["tipo"], e["mensaje"]), ("/", "sin_derecho", "Debes pertenecer a un local para registrar ventas."), modo)
+
+    def test_lo_que_falta_hacer_antes_se_cita_y_no_se_acusa(self):
+        for modo, dice in (("mostrador+caja", "Debes abrir la caja"), ("mostrador_tarjetas+sinstock", "stock insuficiente")):
+            r = self.recorrer(modo, menu=MENU_PANEL)
+            self.assertEqual(r["venta"]["errores"], [], modo)
+            if "caja" in modo:
+                self.assertIn(dice, r["venta_motivo"], modo)
+
+    def test_el_mostrador_de_la_portada_vende(self):
+        v = self.recorrer("mostrador", menu=MENU_PANEL)["venta"]
+        self.assertEqual((v["errores"], v["guardadas"], v["estados"]), ([], 1, [("/", "guardada")]))
+
+    def test_el_dato_que_la_base_exige_y_la_ruta_no_pone_se_acusa(self):
+        r = self.recorrer("mostrador+nulo_local_id", menu=MENU_PANEL)
+        self.assertEqual((r["venta"]["errores"], r["venta"]["guardadas"]), ([], 0))
+        [e] = r["errores"]
+        self.assertEqual((e["estado"], "pantalla / " in e["que"], "NOT NULL constraint failed: ventas.local_id" in e["traza"]), (400, True, True))
+
+    def test_una_portada_con_mas_que_no_cobra_no_es_un_mostrador(self):
+        self.assertIsNone(self.recorrer("mostrador_no", menu=MENU_PANEL)["venta"])
+
+    def test_el_dato_que_falta_y_es_un_campo_de_la_pantalla_no_se_acusa(self):
+        r = self.recorrer("mostrador+nulo_cliente", menu=MENU_PANEL)
+        self.assertEqual((r["errores"], r["venta"]["errores"], r["venta"]["estados"]), ([], [], [("/", "tarjetas")]))
+
     def test_agregar_cliente_no_es_una_tarjeta(self):
         v = self.recorrer("sin_tarjetas")["venta"]
         self.assertEqual((v["errores"], v["estados"]), ([], [("/ventas/nueva", "sin_desplegable")]))
@@ -397,6 +464,18 @@ class VentaEnPantalla(unittest.TestCase):
 
     def test_un_404_de_un_script_no_es_el_fallo_de_la_pantalla(self):
         self.assertEqual(self.recorrer("red_404")["venta"]["errores"], [])
+
+    def test_los_productos_a_cero_no_son_no_tener_productos(self):
+        a_cero = PRODUCTOS_OPC.replace("Tornillo", "Tornillo (stock: 0)")
+        with mock.patch.object(sys.modules[__name__], "PRODUCTOS_OPC", a_cero):
+            v = self.recorrer("ok")["venta"]
+        self.assertEqual((v["errores"], v["estados"]), ([], [("/ventas/nueva", "agotados")]))
+
+    def test_con_uno_desactivado_que_si_tiene_no_se_dice_que_todos_estan_a_cero(self):
+        mezcla = PRODUCTOS_OPC.replace('value="5">Tornillo', 'value="5" disabled>Tornillo (stock: 20)') + '<option value="6">Tuerca (stock: 0)</option>'
+        with mock.patch.object(sys.modules[__name__], "PRODUCTOS_OPC", mezcla):
+            v = self.recorrer("ok")["venta"]
+        self.assertEqual(v["estados"], [("/ventas/nueva", "vacio")])
 
     def test_sin_productos_creados_no_se_dice_nada(self):
         self.assertEqual(self.recorrer("js_roto", precio="no")["venta"]["errores"], [])
@@ -450,6 +529,14 @@ class VentaEnPantalla(unittest.TestCase):
 
     def test_la_tabla_de_cantidades_que_funciona_se_vende(self):
         v = self.recorrer("tabla_ok")["venta"]
+        self.assertEqual((v["errores"], v["guardadas"]), ([], 1))
+
+    def test_la_tabla_con_cantidades_por_clase_se_vende(self):
+        v = self.recorrer("tabla_clase")["venta"]
+        self.assertEqual((v["errores"], v["guardadas"]), ([], 1))
+
+    def test_la_tabla_con_cantidades_por_clase_en_la_propia_lista_se_vende(self):
+        v = self.recorrer("tabla_clase", menu=MENU_PANEL, directa=True)["venta"]  # «Registrar venta» no es un botón para abrir la venta
         self.assertEqual((v["errores"], v["guardadas"]), ([], 1))
 
     def test_la_tabla_de_cantidades_con_los_campos_ocultos_fuera_del_form(self):
@@ -721,6 +808,9 @@ class MensajesDeVerificar(unittest.TestCase):
         self.assertIn("campo obligatorio que la plantilla no pinta", m)
 
     def test_la_venta_rechazada_con_un_error(self):
+        [m] = self.errores({"errores": [{"pagina": "/", "tipo": "sin_derecho", "js": "", "mensaje": "Debes pertenecer a un local", "usuario": "admin"}]})
+        self.assertIn("«admin» ve los productos y el botón de cobrar", m)
+        self.assertIn("«Debes pertenecer a un local»", m)
         [m] = self.errores({"errores": [{"pagina": "/ventas", "tipo": "rechazada", "js": "", "mensaje": "Error de conexión"}]})
         self.assertIn("la web responde «Error de conexión» y la venta no se registra", m)
         self.assertIn("ni la lista de ventas ni las existencias cambian", m)

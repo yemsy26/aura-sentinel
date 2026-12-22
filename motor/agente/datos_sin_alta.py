@@ -12,9 +12,11 @@ from __future__ import annotations
 import ast
 import re
 import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .pedido_web import entre_parentesis
 from .proyecto import archivos, relativa
 
 INSERTA = re.compile(r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO)\s+[\"'`\[]?(\w+)?", re.IGNORECASE)
@@ -155,22 +157,12 @@ def _leer_python(raiz: Path, rutas: list[Path]) -> dict[str, Tabla] | None:
     return tablas
 
 
-def _cuerpo(texto: str, desde: int) -> str:
-    """Lo que va dentro del paréntesis que se abre justo antes de `desde`."""
-    nivel = 1
-    for i in range(desde, min(len(texto), desde + 8000)):
-        nivel += {"(": 1, ")": -1}.get(texto[i], 0)
-        if not nivel:
-            return texto[desde:i]
-    return texto[desde:desde + 8000]
-
-
 def _leer_sql(raiz: Path, textos: dict[Path, str], tablas: dict[str, Tabla]) -> None:
     for p, texto in textos.items():
         for m in CREA_TABLA.finditer(texto):
             nombre = m.group(1).lower()
             t = tablas.setdefault(nombre, Tabla(nombre, f"{relativa(p, raiz)}:{texto.count(chr(10), 0, m.start()) + 1}"))
-            cuerpo = _cuerpo(texto, m.end())
+            cuerpo = entre_parentesis(texto, m.end())
             for r in REFERENCIA.finditer(cuerpo):
                 destino = r.group(1).lower()
                 # «producto_id INTEGER NOT NULL REFERENCES productos(id)» o «FOREIGN KEY (producto_id) REFERENCES productos(id)»
@@ -184,9 +176,8 @@ def _leer_sql(raiz: Path, textos: dict[Path, str], tablas: dict[str, Tabla]) -> 
         t.leida = t.leida or any(lee.search(x) for x in textos.values())
 
 
-def _filas(raiz: Path, tablas: set[str]) -> dict[str, int]:
-    """Filas que ya trae cada tabla en las bases SQLite del proyecto."""
-    res: dict[str, int] = {}
+def bases_sqlite(raiz: Path) -> Iterator[sqlite3.Connection]:
+    """Las bases SQLite del proyecto, abiertas solo para leer y sin dejar nada al lado."""
     for p in archivos(raiz, ".db", ".sqlite", ".sqlite3"):
         try:
             wal = p.with_name(p.name + "-wal")  # sin él, immutable: leer una base en modo WAL deja archivos al lado
@@ -195,13 +186,21 @@ def _filas(raiz: Path, tablas: set[str]) -> dict[str, int]:
         except sqlite3.Error:
             continue
         try:
+            yield con
+        finally:
+            con.close()
+
+
+def _filas(raiz: Path, tablas: set[str]) -> dict[str, int]:
+    """Filas que ya trae cada tabla en las bases SQLite del proyecto."""
+    res: dict[str, int] = {}
+    for con in bases_sqlite(raiz):
+        try:
             hay = {n.lower(): n for (n,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for t in tablas & set(hay):
                 res[t] = max(res.get(t, 0), con.execute(f'SELECT COUNT(*) FROM "{hay[t]}"').fetchone()[0])
         except sqlite3.Error:
             pass
-        finally:
-            con.close()
     return res
 
 

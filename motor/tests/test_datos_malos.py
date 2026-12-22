@@ -20,12 +20,15 @@ MODO = Path(__file__).with_name("modo.txt").read_text()
 ENVIOS = Path(__file__).with_name("envios.txt")
 BLOQUEO = []
 PAGINAS = {
-    "/": '<a href="/pedidos">Pedidos</a> <a href="/cierres">Cierres</a> <a href="/notas">Notas</a>',
+    "/": '<a href="/pedidos">Pedidos</a> <a href="/cierres">Cierres</a> <a href="/notas">Notas</a> <a href="/citas">Citas</a>',
     "/pedidos": '<form method="post" action="/pedidos"><input name="cliente" required><input name="cantidad" required>'
                 '<input name="nota"><button>Guardar</button></form>',
     "/cierres": '<form method="post" action="/cierres"><input type="number" name="efectivo" required value="10" step="0.01">'
                 '<input type="number" name="tarjeta" required value="6.65" step="0.01"><input type="number" name="contado_en_caja" required step="0.01">'
                 '<button>Cerrar</button></form>',
+    "/citas": '<form method="post" action="/citas"><select name="cliente"' + (" required" if "obligatorio" in MODO else "") + '>'
+              '<option value="">-- Selecciona --</option><option value="3">Ana</option></select>'
+              '<select name="tipo"><option value="corte">Corte</option></select><button>Reservar</button></form>',
     "/notas": '<form method="post" action="/notas"><input name="texto" required><button>Anotar</button></form>',
 }
 
@@ -51,6 +54,13 @@ def cierres(d):
     return "<p>Caja cerrada</p>"
 
 
+def citas(d):
+    if not d["cliente"] and "elegir" not in MODO:
+        return "<p>Falta el cliente</p>"
+    int(d["cliente"])
+    return "<p>Cita guardada</p>"
+
+
 def notas(d):
     return "<p>Nota guardada</p>" + ('<p>Selecciona una sucursal para continuar</p>' if "sucursal" in MODO else "")
 
@@ -73,7 +83,7 @@ class Web(BaseHTTPRequestHandler):
             if BLOQUEO:
                 raise RuntimeError("sqlite3.OperationalError: database is locked")
             d = dict(urllib.parse.parse_qsl(cuerpo, keep_blank_values=True))
-            self.responder(200, {"/pedidos": pedidos, "/cierres": cierres, "/notas": notas}[self.path](d))
+            self.responder(200, {"/pedidos": pedidos, "/cierres": cierres, "/notas": notas, "/citas": citas}[self.path](d))
         except Exception:
             traceback.print_exc()
             self.responder(500, "error")
@@ -100,6 +110,8 @@ class TestDatosMalos(unittest.TestCase):
         r = self.recorre()
         self.assertEqual((r["errores"], r["malos"], r["imposibles"]), ([], [], []))
         self.assertIn("cantidad=abc", self.envios())  # se ha probado de verdad
+        self.assertIn("/citas?cliente=&tipo=corte", self.envios())
+        self.assertNotIn("tipo=\n", self.envios())  # ese desplegable no deja no elegir nada
 
     def test_letras_donde_va_un_numero(self):
         r = self.recorre("letras")
@@ -113,6 +125,18 @@ class TestDatosMalos(unittest.TestCase):
         (malo,) = self.recorre("vacio")["malos"]
         self.assertIn("rellenando solo lo obligatorio", malo["que"])
         self.assertEqual(malo["estado"], 500)
+
+    def test_una_lista_sin_elegir(self):
+        (malo,) = self.recorre("elegir")["malos"]
+        self.assertIn("formulario de /citas", malo["que"])
+        self.assertIn("sin elegir nada en cliente", malo["que"])
+        self.assertIn("invalid literal for int()", malo["traza"])
+        self.assertFalse(malo["forzado"])
+
+    def test_si_es_obligatoria_se_distingue_porque_la_pantalla_lo_impide(self):
+        (malo,) = self.recorre("elegir obligatorio")["malos"]
+        self.assertIn("sin elegir nada en cliente", malo["que"])
+        self.assertTrue(malo["forzado"])
 
     def test_el_cierre_que_cuadra(self):
         (malo,) = self.recorre("cierre")["malos"]

@@ -21,22 +21,43 @@ import tempfile
 import threading
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
 from pathlib import Path
 
-from . import ecosistemas
+from . import ecosistemas, mal_pintado
 from .acabado import acabado
+from .barrido_hostil import sin_probar as barrido_sin_probar
+from .bloques_jinja import bloque_mal, js_sin_jinja
+from .bloques_tirados import avisar as avisar_bloques
 from .borrados import aviso, peligrosos
 from .cierre_honesto import ULTIMOS_HECHOS, contar_pruebas
+from .cuentas_web import CAMPOS, NO_ES_CLAVE, parejas_con_etiqueta_fija, valor_etiquetado
 from .datos_sin_alta import datos_sin_alta
 from .esquemas import ESQUEMAS
 from .estilo_web import paginas_sin_formato
+from .filas_de_prueba import correr_vigilando
+from .guardar_igual import probar as guardar_sin_cambios
 from .idiomas import verificar_idiomas
 from .invariantes import documentos_sin_guardia
-from .proyecto import IGNORAR, Informe, archivos, carpeta_vacia, cola, correr_texto, ignorado, normalizar, relativa
+from .pedido_web import CIFRAS, CORTOS, PEDIDO, VALIDA_APARTE, datos_del_pedido
+from .proteccion import entorno_protegido
+from .proyecto import (
+    IGNORAR,
+    SALIDAS,
+    Informe,
+    archivos,
+    carpeta_vacia,
+    cola,
+    correr_texto,
+    ignorado,
+    no_copiar,
+    normalizar,
+    relativa,
+)
 from .recorrido_web import (
     campos_sin_formulario,
     plantillas_sin_sustituir,
@@ -48,6 +69,7 @@ from .recorrido_web import (
 )
 from .restricciones import de_disco as restricciones_al_empezar
 from .seguridad import modo_depuracion, pruebas_borran_la_base, seguridad_web
+from .siembra_repetida import problemas as siembra_repetida
 from .ui_miente import ui_que_miente
 from .version_python import comprobar as version_python_pedida
 
@@ -60,6 +82,139 @@ SIN_ANALISIS = "No busqué código sin usar: el análisis no pudo ejecutarse o t
 _LEIDOS: dict[Path, tuple[tuple[int, int], list]] = {}  # borrados_fuera: lo hallado en cada .py mientras no cambie
 SONDA_PYGAME = Path(__file__).resolve().parent / "sondas" / "pygame_sonda.py"
 SONDA_TK = Path(__file__).resolve().parent / "sondas" / "tk_sonda.py"
+
+# El código del usuario nunca se ejecuta en su carpeta: una consola que vaciaba inventario.db la vació al verificar (m4325).
+COPIA_FUERA = (".venv", "venv", "node_modules", ".git", "__pycache__", ".agente", "dist", "build", "target", ".pytest_cache")
+SIN_COPIA = "No he ejecutado el programa: no pude copiar el proyecto, y en tu carpeta no se ejecuta."
+NO_ENCONTRADO = re.compile(r"FileNotFound|NoSuchFile|NotADirectoryError|No such file or directory|unable to open database|"
+                           r"ModuleNotFoundError")
+SALE_DE_SU_CARPETA = re.compile(r"""['"]\.\.(?:[\\/]|['"])|\.parent\.parent|os\.pardir|parents\[[1-9]\]|"""
+                                r"""dirname\(\s*(?:os\.path\.)?dirname\(""")
+
+
+@contextmanager
+def copia_de_trabajo(raiz: Path, fuera: tuple[str, ...] = COPIA_FUERA) -> Iterator[Path | None]:
+    """Una copia del proyecto donde ejecutar su código, que se borra al salir. None si no se pudo copiar."""
+    base = Path(tempfile.mkdtemp(prefix="agente_copia_")).resolve()
+    try:
+        copia = base / (raiz.resolve().name or "p")  # el mismo nombre: hay programas que se importan a sí mismos por él
+        try:
+            shutil.copytree(raiz, copia, ignore=no_copiar(raiz, fuera))
+        except OSError:
+            copia = None
+        yield copia
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def sin_copia(salida: str, copia: Path) -> str:
+    """La salida de un programa ejecutado en la copia, con las rutas como si fueran del proyecto."""
+    for ruta, barra in ((str(copia).replace("\\", "\\\\"), "\\\\"), (str(copia), os.sep), (copia.as_posix(), "/")):
+        salida = salida.replace(ruta + barra, "").replace(ruta, ".")
+    return salida
+
+
+def sin_copia_en(dato, copia: Path):
+    """sin_copia en todas las cadenas de lo que devolvió el recorrido (trazas y respuestas traen la ruta de la copia)."""
+    if isinstance(dato, dict):
+        return {k: sin_copia_en(v, copia) for k, v in dato.items()}
+    if isinstance(dato, list):
+        return [sin_copia_en(v, copia) for v in dato]
+    return sin_copia(dato, copia) if isinstance(dato, str) else dato
+
+
+def falta_por_la_copia(salida: str, raiz: Path, fuentes: list[Path]) -> bool:
+    """¿Falló porque busca algo de fuera de su carpeta (o de dist/build/target), que en la copia no está? No es un fallo suyo."""
+    if not NO_ENCONTRADO.search(salida):
+        return False
+    sale = (any(re.search(rf"""['"\\/]{d}[\\/]""", salida) and (raiz / d).is_dir() for d in SALIDAS)
+            or any(SALE_DE_SU_CARPETA.search(p.read_text(encoding="utf-8", errors="replace")) for p in fuentes if p.is_file()))
+    return sale and esta_en_tu_disco(salida, raiz, fuentes)
+
+
+BUSCA_MODULO = re.compile(r"No module named '([\w.]+)'")
+BUSCA_ARCHIVO = re.compile(r"""(?:FileNotFoundError|NotADirectoryError): \[(?:Errno|WinError) \d+\][^'"\n]*(['"])(.+)\1|"""
+                           r"""(?:FileNotFoundException|NoSuchFileException): (.+?)(?: \([^()\n]*\))?[ \t\r]*$""", re.MULTILINE)
+TOPE_CARPETAS = 3000  # al buscar un módulo alrededor del proyecto
+
+
+def esta_en_tu_disco(salida: str, raiz: Path, fuentes: list[Path]) -> bool:
+    """¿Lo que no encontró en la copia sí está en tu disco? Ante la duda (no se sabe qué buscaba), sí: no se acusa sin saberlo.
+    Subir de carpeta («..», parent.parent) es de lo más corriente: un módulo o un archivo que no existe en ningún sitio sigue
+    siendo un fallo del programa, y se callaba como «no puedo comprobar»."""
+    if modulos := BUSCA_MODULO.findall(salida):
+        return _hay_modulo(modulos[-1].replace(".", "/"), raiz)
+    hallados = BUSCA_ARCHIVO.findall(salida)
+    if not hallados:
+        return True
+    _, python, java = hallados[-1]
+    buscado = Path(python.replace("\\\\", "\\") or java)
+    if not buscado.is_absolute():
+        return any(_existe(base / buscado) for base in {raiz, *(p.parent for p in fuentes)})
+    sitios = [buscado]
+    temporal = Path(tempfile.gettempdir()).resolve()
+    if buscado.is_relative_to(temporal) and len(partes := buscado.relative_to(temporal).parts) > 1:
+        # Salió de la copia: <temp>/agente_copia_x/<proyecto>/… o, por «..», sus hermanas y lo de más arriba
+        sitios += [raiz.parent.joinpath(*partes[1:]), raiz.parent.parent.joinpath(*partes)]
+        sitios += [raiz.joinpath(*partes[2:])] if partes[1] == raiz.name else []
+    return any(_existe(s) for s in sitios)
+
+
+def _existe(sitio: Path) -> bool:
+    try:
+        return sitio.exists()
+    except OSError:  # una carpeta de fuera sin permiso: el programa tampoco la lee
+        return False
+
+
+def _modulo_en(carpeta: Path, ruta: str) -> bool:
+    try:
+        return (carpeta / f"{ruta}.py").is_file() or (carpeta / ruta).is_dir() or any(carpeta.glob(f"{ruta}*.pyd"))
+    except OSError:
+        return False
+
+
+def _hay_modulo(ruta: str, raiz: Path) -> bool:
+    """¿Hay un módulo así alrededor del proyecto, o en una salida de compilar suya, que la copia no lleva? Se miran las dos
+    carpetas de encima y hasta dos niveles bajo ellas; si son demasiadas para mirarlas todas, se supone que sí."""
+    nivel = list(dict.fromkeys((raiz.parent, raiz.parent.parent)))
+    vistas = {raiz, *nivel}
+    for hondo in range(3):
+        siguiente = []
+        for aqui in nivel:
+            if _modulo_en(aqui, ruta):
+                return True
+            if hondo == 2:
+                continue
+            try:
+                with os.scandir(aqui) as entradas:
+                    hijas = [Path(e.path) for e in entradas if e.is_dir() and e.name not in IGNORAR | {"AppData"}
+                             and not e.name.startswith(".")]
+            except OSError:
+                continue
+            siguiente += [h for h in hijas if h not in vistas]
+            vistas.update(hijas)
+            if len(vistas) > TOPE_CARPETAS:
+                return True
+        nivel = siguiente
+    return any(any((raiz / d).rglob(f"{ruta}.py")) or any((raiz / d).rglob(f"{ruta}*.pyd")) for d in SALIDAS)
+
+
+def importa(rutas: list[Path], *modulos: str) -> bool:
+    """¿Algún .py del programa (no las pruebas) importa uno de esos módulos? Por el árbol: la palabra en un comentario no cuenta."""
+    for p in rutas:
+        if p.name.startswith("test"):
+            continue
+        try:
+            arbol = ast.parse(p.read_text(encoding="utf-8-sig", errors="replace"))
+        except (SyntaxError, ValueError):
+            continue
+        for n in ast.walk(arbol):
+            nombres = ([a.name for a in n.names] if isinstance(n, ast.Import)
+                       else [n.module or ""] if isinstance(n, ast.ImportFrom) and not n.level else [])
+            if any(x.split(".")[0] in modulos for x in nombres):
+                return True
+    return False
 
 
 # Atributos que leen las librerías (pygame Rect/Sprite, tkinter, unittest...), no el propio código: no son "código muerto".
@@ -80,13 +235,16 @@ TEXTO_RUFF = {"F841": "variable asignada y NUNCA usada (¿lógica sin terminar?)
               "B018": "expresión sin efecto", "F632": "comparación 'is' con literal"}
 
 
-
-
 def _traza_limpia(tb: str) -> str:
     """Traceback sin marcas ~~~^^^ ni marcos internos: archivo/línea del proyecto + la excepción final."""
     lineas = [l for l in tb.splitlines() if l.strip() and not re.fullmatch(r"\s*[~^\s]+", l)
               and "<frozen" not in l and "runpy" not in l and "pygame_sonda" not in l and "tk_sonda" not in l]
     return "\n    ".join(l.rstrip() for l in lineas[-10:])
+
+
+def _sin_comprobar(que: str, detalle: str) -> str:
+    return (f"{que}: no puedo comprobar si funciona. En la copia donde se ejecuta no encuentra algo que está fuera de la carpeta "
+            f"del proyecto (o en dist, build o target):\n    {detalle}")
 
 
 def _resumen_fallo(salida: str, n: int = 18) -> str:
@@ -166,6 +324,15 @@ def lint_python(raiz: Path, rutas: list[Path], inf: Informe, rapido: bool = Fals
             inf.avisos.append(detalle)
 
 
+def _de_orm(nodo: ast.Assign | ast.AnnAssign) -> bool:
+    """`precio = db.Column(…)`, `lineas = db.relationship(…)`, `nombre: Mapped[str]`, `activo = models.BooleanField(…)`."""
+    if isinstance(nodo, ast.AnnAssign) and re.match(r"(?:\w+\.)*(?:Mapped|WriteOnlyMapped|DynamicMapped)\b", ast.unparse(nodo.annotation)):
+        return True
+    return isinstance(nodo.value, ast.Call) and bool(re.search(
+        r"(?:^|\.)(?:Column|column_property|relationship|mapped_column|backref|deferred|synonym|association_proxy|\w*Field|ForeignKey)$",
+        ast.unparse(nodo.value.func)))
+
+
 def codigo_muerto(raiz: Path, rutas: list[Path], inf: Informe, solo: Path | None = None, tope: int = 12,
                   previos: set[str] | None = None) -> None:
     """solo = carpeta verificada: el análisis mira todo el proyecto (los usos pueden estar fuera de ella) pero solo
@@ -193,6 +360,8 @@ def codigo_muerto(raiz: Path, rutas: list[Path], inf: Informe, solo: Path | None
         for nodo in ast.walk(arbol):
             if isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and nodo.decorator_list:
                 lineas |= {nodo.lineno} | {d.lineno for d in nodo.decorator_list}
+            if isinstance(nodo, ast.ClassDef):  # las columnas y relaciones las usa el ORM, aunque nadie las nombre
+                lineas |= {x.lineno for x in nodo.body if isinstance(x, (ast.Assign, ast.AnnAssign)) and _de_orm(x)}
         decorados[str(r.resolve()).lower()] = lineas
     n = 0
     for linea in salida.splitlines():
@@ -318,12 +487,6 @@ def datos_rotos_pisados(raiz: Path, rutas: list[Path], inf: Informe) -> None:
                                    "archivo antes (os.replace(ruta, str(ruta) + '.roto')) o relanza el error con `raise`.")
 
 
-CIFRAS = ("precio", "cantidad", "existencia", "stock", "monto", "costo", "price", "quantity", "amount")
-CORTOS = {"cantidad": r"(?<![a-z])cant(?![a-z])|(?<![a-z])cant_", "quantity": r"(?<![a-z])qty(?![a-z])"}
-# Un CHECK solo cuenta si compara con un número: `CHECK(rol IN ('dueño', …))` apagaba el detector entero (panadería, m4313).
-VALIDA_APARTE = re.compile(r"\b(?:CheckConstraint|CHECK)\s*\([^;]{0,200}?(?:[<>]=?\s*\d|\bBETWEEN\s+\d)|@validates\b|\bNumberRange\b|\b[gl]e\s*=|\bgt\s*=|\bmin_value\b")
-
-
 def _cifras_validadas(arboles: list[ast.Module]) -> set[str]:
     """Datos que algún `if` compara con 0 o 1 (o pasan por max(0, x)). Un filtro de consulta (existencia > 0) no valida nada."""
     textos = []
@@ -346,48 +509,13 @@ def _cifras_validadas(arboles: list[ast.Module]) -> set[str]:
 
 FORMULARIO = re.compile(r"request\.(form|args|values)\b")  # el cuerpo JSON ya trae números tipados: no se marca (test_numeros_sin_atrapar)
 FORMULARIO_ENTERO = re.compile(r"request\.form\.(?:items|values)\(")
-PEDIDO = re.compile(r"request\.(form|args|values|json|data|files|get_json|get_data)\b")
-
-
-# lo que se lee de la base con un id del pedido ya no es lo que escribió el usuario (m4312: prod["stock"] de un SELECT)
-DE_LA_BASE = re.compile(r"\.(?:execute|fetchone|fetchall|query|filter|filter_by|get_or_404|scalars?)\b|\bsession\.get\(|\.objects\."
-                        # o por una función propia que recibe la conexión: obtener_producto(conn, item["producto_id"])
-                        r"|^\w[\w.]*\((?:conn?|conexion|db|bd|cur|cursor|session|sesion)\b")
-
-
-def _del_pedido(f: ast.AST) -> dict[str, str]:
-    """{variable: expresión} de lo que sale de `request`, también tras json.loads(...), `data["items"]` o `for item in items`."""
-    sucio: dict[str, str] = {}
-    for _ in range(4):
-        antes = len(sucio)
-        for n in ast.walk(f):
-            if isinstance(n, ast.Assign):
-                destino, valor = n.targets, n.value
-            elif isinstance(n, (ast.For, ast.AsyncFor)):
-                destino, valor = [n.target], n.iter
-            else:
-                continue
-            texto = ast.unparse(valor)
-            if DE_LA_BASE.search(texto):
-                continue
-            origen = texto if PEDIDO.search(texto) else next((f"{x.id} {sucio[x.id]}" for x in ast.walk(valor)
-                                                              if isinstance(x, ast.Name) and x.id in sucio), "")
-            if not origen:
-                continue
-            for t in destino:
-                for x in ast.walk(t):
-                    if isinstance(x, ast.Name):
-                        sucio.setdefault(x.id, origen)
-        if len(sucio) == antes:
-            break
-    return sucio
 
 
 def _cifras_del_pedido(f: ast.AST) -> dict[str, int]:
     """{dato: línea} de los campos de `request` con nombre de precio o cantidad, en una función que convierte a número."""
     if not any(isinstance(n, ast.Call) and re.search(r"int\b|float|Decimal", _nombre_llamado(n)) for n in ast.walk(f)):
         return {}
-    del_pedido = set(_del_pedido(f))
+    del_pedido = set(datos_del_pedido(f))
     ajustes = {id(x) for n in ast.walk(f) if isinstance(n, ast.Assign)
                and all(re.search(r"cambio|ajuste|delta|diferencia", ast.unparse(t)) for t in n.targets) for x in ast.walk(n.value)}
     leidas = {}
@@ -451,7 +579,7 @@ def _de_la_terminal(f: ast.AST, web: bool = False) -> list[tuple[int, str]]:
                 if isinstance(nombre, ast.Name) and fuente.search(ast.unparse(valor)):
                     del_usuario[nombre.id] = ast.unparse(valor)
     if web:
-        del_usuario.update(_del_pedido(f))
+        del_usuario.update(datos_del_pedido(f))
     destino = {id(x): n.targets[0].id for n in ast.walk(f) if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                for x in ast.walk(n.value)}
     halladas = []
@@ -666,7 +794,7 @@ def _convierte_sin_red(f: ast.AST) -> list[tuple[int, str]]:
     """[(línea, conversión)] de int()/float() sobre un precio o cantidad del formulario que nada protege."""
     if any(_nombre_llamado(n) in ("isdigit", "isdecimal", "isnumeric") for n in ast.walk(f) if isinstance(n, ast.Call)):
         return []
-    del_pedido = _del_pedido(f)
+    del_pedido = datos_del_pedido(f)
     protegidas = set()
     for t in (n for n in ast.walk(f) if isinstance(n, ast.Try)):
         for h in t.handlers:
@@ -872,6 +1000,10 @@ def _es_de_pruebas(p: Path, raiz: Path) -> bool:
     return bool(re.search(r"(?i)(check|prueba|spec|tests?)", p.stem)) or "test" in "/".join(p.relative_to(raiz).parts[:-1]).lower()
 
 
+# dist y build se copian: alguna prueba puede necesitarlos.
+FUERA_DE_PRUEBAS = (".venv", "venv", "env", "node_modules", ".git", "__pycache__", ".agente", "target", ".pytest_cache")
+
+
 def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> None:
     # test.py y tests.py también, si definen pruebas: el nombre que eligió Aura en una entrega con 17 pruebas, que así nunca se
     # corrieron. Un test.py que solo lanza test_app.py (m4133_neg3, p3_neg3) no es una prueba: pytest lo importaría y fallaría.
@@ -909,12 +1041,33 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
     if sin_llamar:
         return  # correrlas aquí es correrlas sobre el proyecto real
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", PYTHONUTF8="1", MPLBACKEND="Agg")
-    codigo, _ = correr_texto([python, "-c", "import pytest"], raiz, 30, env)
     # pytest solo recoge test_*.py y *_test.py: un test.py hay que dárselo por su nombre (y entonces, todos).
     suelto = [relativa(t, raiz) for t in tests] if any(t.name in NOMBRES_DE_PRUEBAS_SUELTOS for t in tests) else []
-    cmd = ([python, "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider", *suelto] if codigo == 0
-           else [python, "-m", "unittest", "discover", "-p", "test*.py"])
-    codigo, salida = correr_texto(cmd, raiz, 180, env)
+
+    def protegido(orden: list[str], donde: Path, segundos: float, entorno: dict) -> tuple:
+        res = correr_texto(orden, donde, segundos, entorno_protegido(str(donde), str(raiz), entorno))
+        shutil.rmtree(Path(donde) / "_bases_ajenas", ignore_errors=True)  # no es del proyecto: que no se cuente como suya
+        return res
+
+    with copia_de_trabajo(raiz, FUERA_DE_PRUEBAS) as copia:
+        if copia is None:
+            inf.avisos.append(SIN_COPIA)
+            return
+        codigo, _ = protegido([python, "-c", "import pytest"], copia, 30, env)
+        cmd = ([python, "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider", *suelto] if codigo == 0
+               else [python, "-m", "unittest", "discover", "-p", "test*.py"])
+        codigo, salida, escritas, _ = correr_vigilando(copia, cmd, 180, env, FUERA_DE_PRUEBAS, protegido)
+        salida = sin_copia(salida, copia)
+    if escritas is not None:
+        hechos["base_vigilada"] = bool(escritas) or codigo == 0
+    if escritas:
+        inf.errores.append(f"Las pruebas escriben en la base del programa ({'; '.join(escritas[:4])}). "
+                           "Las corrí sobre una copia, así que tus datos no cambiaron, pero cada vez que alguien las ejecute "
+                           "los ensuciará. Haz que las pruebas usen una base aparte: cambia la ruta de la base por una temporal "
+                           "ANTES de crear la app, y comprueba que el programa lee esa ruta y no una fija.")
+    if codigo not in (0, None) and falta_por_la_copia(salida, raiz, rutas):
+        inf.avisos.append(_sin_comprobar("Las pruebas", _resumen_fallo(salida)))
+        return
     if codigo is not None:
         hechos["corridas"] = True
         hechos.update(contar_pruebas(salida))
@@ -970,18 +1123,23 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
     if entrada is None:
         return
     fuente = entrada.read_text(encoding="utf-8", errors="replace")
-    usa_pygame = any("pygame" in p.read_text(encoding="utf-8", errors="replace") for p in rutas
-                     if not p.name.startswith("test"))
     rel = relativa(entrada, raiz)
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-    if usa_pygame:
+    if importa(rutas, "pygame"):  # por el import: con la palabra en un comentario, una web iba tres veces a la sonda (m4325)
         if "pygame" not in inf.tipos:
             inf.tipos.append("pygame")
         tramo = max(2.0, segundos / 3)
         total = {"frames": 0, "juego": 0, "pantallas": 0}
-        for semilla in (1, 2, 3):  # tres partidas distintas pero reproducibles
-            codigo, salida = correr_texto([python, str(SONDA_PYGAME), str(entrada), str(tramo)], entrada.parent, tramo + 25,
-                                     dict(env, SONDA_SEMILLA=str(semilla)))
+        for semilla in (1, 2, 3):  # tres partidas distintas pero reproducibles, cada una desde cero
+            with copia_de_trabajo(raiz) as copia:
+                if copia is None:
+                    inf.avisos.append(SIN_COPIA)
+                    return
+                destino = copia / entrada.relative_to(raiz)
+                codigo, salida = correr_texto(
+                    [python, str(SONDA_PYGAME), str(destino), str(tramo)], destino.parent, tramo + 25,
+                    entorno_protegido(str(copia), str(raiz), dict(env, SONDA_SEMILLA=str(semilla))))
+                salida = sin_copia(salida, copia)
             m = re.search(r"^SONDA (\{.*\})$", salida, re.MULTILINE)
             if codigo is None or not m:
                 if "No module named 'pygame'" in salida:
@@ -990,10 +1148,15 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
                 elif codigo is None:
                     inf.errores.append(f"{rel}: el juego NO se cierra al recibir QUIT (o se bloquea). Maneja pygame.QUIT "
                                        "en el bucle de eventos.")
+                elif falta_por_la_copia(salida, raiz, rutas):
+                    inf.avisos.append(_sin_comprobar(rel, cola(salida)))
                 else:
                     inf.errores.append(f"{rel}: falló al arrancar:\n    {cola(salida)}")
                 return
             d = json.loads(m.group(1))
+            if d["error"] and falta_por_la_copia(d["error"], raiz, rutas):
+                inf.avisos.append(_sin_comprobar(rel, _traza_limpia(d["error"])))
+                return
             if d["error"]:
                 inf.errores.append(f"{rel}: EXCEPCIÓN en la partida simulada nº {semilla} (tras {d['segundos_de_juego']} s "
                                    f"de juego con teclas aleatorias):\n    " + _traza_limpia(d["error"]))
@@ -1020,8 +1183,7 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
         inf.ok.append(f"3 partidas simuladas: {total['juego']} s de juego ({total['frames']} frames, teclas aleatorias "
                       f"reproducibles), {total['pantallas']} pantallas distintas, sin excepciones")
         return
-    if any(re.search(r"^\s*(?:import tkinter|from tkinter|import customtkinter|from customtkinter)\b",
-                     p.read_text(encoding="utf-8", errors="replace"), re.MULTILINE) for p in rutas if not p.name.startswith("test")):
+    if importa(rutas, "tkinter", "customtkinter"):  # también «import os, tkinter», que antes se ejecutaba como consola
         lanzado = entrada_bat(raiz)
         probar_tk(raiz, lanzado[1] if lanzado else entrada, python, inf, segundos, lanzado[0] if lanzado else None)
         return
@@ -1032,12 +1194,23 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
     if any(WEB_PY.search(p.read_text(encoding="utf-8", errors="replace")) for p in rutas if not p.name.startswith("test")):
         web, lanzado = True, entrada_bat(raiz)
         if probar_web(raiz, lanzado[1] if lanzado else entrada, python, inf):
+            if SIN_COPIA not in inf.avisos:
+                inf.errores += siembra_repetida(raiz, lanzado[1] if lanzado else entrada, python, COPIA_FUERA)
             return
-    codigo, salida = correr_texto([python, str(entrada)], entrada.parent, segundos, env)
+    with copia_de_trabajo(raiz) as copia:  # aunque la web no escuche o se caiga en la copia: nunca en la carpeta del usuario
+        if copia is None:
+            inf.avisos.append(SIN_COPIA)
+            return
+        destino = copia / entrada.relative_to(raiz)
+        codigo, salida = correr_texto([python, str(destino)], destino.parent, segundos,
+                                      entorno_protegido(str(copia), str(raiz), env))
+        salida = sin_copia(salida, copia)
     if codigo is None:
         inf.ok.append(f"{rel} sigue en ejecución tras {segundos} s (servidor o bucle): arrancó sin errores")
     elif "EOFError" in salida:
         inf.avisos.append(f"{rel} pide datos con input(): pruébalo con tests o con 'echo datos| python {entrada.name}'.")
+    elif codigo != 0 and falta_por_la_copia(salida, raiz, rutas):
+        inf.avisos.append(_sin_comprobar(rel, cola(salida)))
     elif codigo != 0:
         inf.errores.append(f"{rel} termina con error (exit {codigo}):\n    {cola(salida)}")
     elif not (web and WEB_PY.search(fuente) and (lanzado is None or lanzado[1] == entrada)
@@ -1051,25 +1224,57 @@ POR_ESTADO = {0: "nada (el servidor se cayó)", 404: "404: esa ruta no existe", 
               200: "200 (parece que fue bien), pero la página enseña un error de programa"}
 
 
+def _ya_dicho(inf: Informe) -> set[tuple[str, int]]:
+    """Las líneas en las que el análisis estático ya dice que un dato que no es número tira la ruta."""
+    lineas = set()
+    for e in inf.errores:
+        if m := re.match(r"(.+?):(\d+): .*convierte un dato del formulario sin atrapar.*?\(líneas ([\d, ]+)\)", e, re.DOTALL):
+            lineas |= {(m[1].replace("\\", "/"), int(n)) for n in [m[2], *m[3].split(",")]}
+    return lineas
+
+
+def _por_sitio(formularios: list[dict], hostiles: list[dict], dichas: set[tuple[str, int]]) -> list[list[dict]]:
+    """Los fallos agrupados por el archivo:línea y el error en que acaba su traza: un float() sin atrapar salía 16 veces
+    (m4325). Sin línea, cada uno por su lado; lo que el análisis estático ya dijo de esa línea no se repite."""
+    grupos: dict[tuple, list[dict]] = {}
+    for n, e in enumerate([*formularios, *hostiles]):
+        marcos = re.findall(r'File "([^"\n]+)", line (\d+)', e["traza"])
+        if not marcos:
+            grupos[("", n)] = [e]
+            continue
+        archivo, linea = marcos[-1][0].replace("\\", "/"), int(marcos[-1][1])
+        error = re.sub(r"'[^'\n]*'|\"[^\"\n]*\"", "''", e["traza"].strip().splitlines()[-1])  # sin el valor que se mandó
+        if (archivo, linea) in dichas and re.match(r"(?:\w+\.)*(?:ValueError|InvalidOperation)\b", error) and not e.get("bloquea"):
+            continue
+        grupos.setdefault((archivo, linea, error), []).append(e)
+    return list(grupos.values())
+
+
 def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
     """Recorre la web de verdad sobre una copia (recorrido_web.py). False si no llegó a escuchar: entonces se prueba
     como un programa más."""
     accesos = accesos_del_proyecto(raiz)
-    copia = Path(tempfile.mkdtemp(prefix="agente_web_")) / "p"
-    try:
-        shutil.copytree(raiz, copia, ignore=shutil.ignore_patterns(*COPIA_FUERA))
-        r = recorrer(copia / entrada.relative_to(raiz), python, accesos, abrir_navegador=canal_navegador, raiz=copia)
-    finally:
-        shutil.rmtree(copia.parent, ignore_errors=True)
+    with copia_de_trabajo(raiz) as copia:
+        if copia is None:
+            inf.avisos.append(SIN_COPIA)
+            return True  # nada más que probar: sin copia no se ejecuta
+        r = recorrer(copia / entrada.relative_to(raiz), python, accesos, abrir_navegador=canal_navegador, raiz=copia,
+                     al_explorar=guardar_sin_cambios, env=entorno_protegido(str(copia), str(raiz)))
     if r is None:
         return False
+    r = sin_copia_en(r, copia)
     rel = relativa(entrada, raiz)
     nav, antes = r["navegador"], len(inf.errores)
     for p in r["plantillas"][:4]:
         pista = (" En Jinja se escribe {{ '%.2f' % x }} o {{ '{:.2f}'.format(x) }}, no {{ x:.2f }}."
                  if "got ':'" in p["error"] else "")
+        if mal := next((m for h in archivos(raiz, ".html", ".htm", ".jinja", ".j2")
+                        if h.as_posix().endswith("/templates/" + p["plantilla"])
+                        and (m := bloque_mal(h.read_text(encoding="utf-8", errors="replace")))), None):
+            pista += f" Causa: {mal[1]}"
         inf.errores.append(f"la plantilla {p['plantilla']} no compila (línea {p['linea']}: {p['error']}): toda página que "
                            f"la use da error 500.{pista}")
+    avisar_bloques(r.get("bloques_tirados") or [], inf, rel)  # pantallas sin su contenido (m4325)
     for p in plantillas_sin_sustituir(entrada.parent, raiz)[:2]:
         inf.aviso_arriba(f"la plantilla {p['plantilla']} (línea {p['linea']}) enseña «{p['texto']}» tal cual: Jinja no lo sustituye (es sintaxis "
                           "de Python o de JavaScript) y quien abre la página ve el marcador escrito, no el valor. En una plantilla Jinja se escribe "
@@ -1130,17 +1335,50 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
         inf.avisos.append(f"{rel}: un {donde[0]} dice «{texto}»{otros}: la plantilla pinta el valor de una variable de Python en vez de un texto, "
                           "y quien lo ve no sabe qué hace. Suele ser {{ form.submit.data }} (el valor del campo, False hasta que se envía): "
                           "usa {{ form.submit.label.text }} o escribe el texto del botón.")
-    for e in r["errores"][:4]:
+    # las caídas primero; los rechazos de un botón o formulario traen su explicación (agente/rechazos.py)
+    for e in [x for x in r["errores"] if "pista" not in x][:4] + [x for x in r["errores"] if "pista" in x][:4]:
         traza = e["traza"].replace(str(copia) + os.sep, "").replace("\n", "\n    ")
-        inf.errores.append(f"{rel}: al {e['que']}" + (f" con {e['datos']}" if e["datos"] else "") +
-                           f", la web responde {POR_ESTADO.get(e['estado'], e['estado'])}" + (f":\n    {traza}" if traza else "."))
-    for e in (r.get("malos") or [])[:3]:  # con datos buenos funciona: el recorrido de siempre no lo veía (m4313)
-        traza = e["traza"].replace(str(copia) + os.sep, "").replace("\n", "\n    ")
-        inf.errores.append(f"{rel}: al {e['que']} (datos: {e['datos']}), la web responde {POR_ESTADO.get(e['estado'], e['estado'])}"
-                           + (" y deja la base de datos bloqueada: después ya no se puede guardar nada" if e["bloquea"] else "")
-                           + (". Con esos datos tiene que guardarse" if "que cuadra" in e["que"] else
-                              ". A quien se equivoca hay que decirle qué está mal, no enseñarle un error")
+        inf.errores.append(f"{rel}: al {e['que']}" + (f" con {e['datos']}" if e["datos"] else "") + (f", {e['pista']}." if "pista" in e else
+                           f", la web responde {POR_ESTADO.get(e['estado'], e['estado'])}" + (f":\n    {traza}" if traza else ".")))
+    for e in [e for e in r.get("malos") or [] if e.get("forzado")][:2]:
+        inf.avisos.append(f"{rel}: al {e['que']}, que es obligatorio, la web responde {POR_ESTADO.get(e['estado'], e['estado'])}: la pantalla no lo deja enviar, "
+                          "pero el servidor se fía de ella" + (f" ({e['traza'].strip().splitlines()[-1]})" if e["traza"] else "")
+                          + ". Compruébalo también en la ruta, ANTES de convertirlo con int(), y contesta con un mensaje.")
+    # Los formularios con datos flojos (con datos buenos funciona: el recorrido de siempre no lo veía, m4313) y los valores que
+    # ninguna pantalla manda (m4321): un mensaje por fallo, no uno por vía y por ruta.
+    flojos, raros = [e for e in r.get("malos") or [] if not e.get("forzado")], (r.get("hostiles") or {}).get("fallos", [])
+    grupos = _por_sitio(flojos, raros, _ya_dicho(inf))
+    callados = sum(map(len, grupos)) < len(flojos) + len(raros)  # fallan líneas ya señaladas arriba: no es «sin errores»
+    for fallos in grupos[:9]:
+        g = fallos[0]
+        traza = g["traza"].replace("\n", "\n    ")
+        rutas = list(dict.fromkeys(x for e in fallos for x in (e.get("rutas") or re.findall(r"\((POST [^)]*)\)", e["que"]))))
+        otras = rutas[1:]
+        tambien = f" (lo mismo en {', '.join(otras[:6])}{f' y {len(otras) - 6} más' if len(otras) > 6 else ''})" if otras else ""
+        bloquea = " y deja la base de datos bloqueada: después ya no se puede guardar nada" if any(e.get("bloquea") for e in fallos) else ""
+        if "que" in g:  # de un formulario
+            inf.errores.append(f"{rel}: al {g['que']} (datos: {g['datos']}), la web responde {POR_ESTADO.get(g['estado'], g['estado'])}"
+                               + bloquea + tambien
+                               + (". Con esos datos tiene que guardarse" if "que cuadra" in g["que"] else
+                                  ". A quien se equivoca hay que decirle qué está mal, no enseñarle un error")
+                               + (f":\n    {traza}" if traza else "."))
+            continue
+        if g.get("bloquea"):  # un error a mitad de guardar dejó la transacción abierta y ya no se puede guardar nada (m4323)
+            inf.errores.append(f"{rel}: al probar la web con valores raros, {g['ejemplo']}. Una ruta que falla a mitad de guardar deja la conexión con la "
+                               "transacción abierta: después ninguna otra ruta puede guardar nada hasta reiniciar la web. Abre la base en cada petición y "
+                               "ciérrala siempre (`with sqlite3.connect(...) as con:` o `try/finally` con `con.close()`, o `teardown_appcontext`), y "
+                               "captura el error (`sqlite3.IntegrityError`) para avisar al usuario en vez de dejar que caiga.")
+            continue
+        normal = "valores corrientes" in g["ejemplo"] or "dejó el recorrido" in g["ejemplo"]  # ya cae sin ningún valor raro (m4322)
+        inf.errores.append(f"{rel}: al probar la web con {'los datos que dejó el recorrido' if normal else 'valores raros'}, {g['ejemplo']}, la web responde "
+                           f"{POR_ESTADO.get(g['estado'], g['estado'])}" + tambien
+                           + (". Con datos normales tiene que abrir y funcionar" if normal else
+                              ". A quien se equivoca o prueba un valor raro hay que decirle qué está mal (400 con un mensaje, o un 404), no enseñarle un error")
                            + (f":\n    {traza}" if traza else "."))
+    for i in (r.get("hostiles") or {}).get("invariantes", [])[:3]:
+        col, _, que = i["columna"].partition("|")
+        inf.errores.append(f"{rel}: al probar valores raros, {i['ejemplo']}, la base de datos guarda {'un número enorme' if que == 'enorme' else 'un negativo'} en {col}: "
+                           "con cantidades o dinero eso es imposible. Rechaza ese valor en la ruta, antes de guardar, y contesta con un mensaje.")
     for x in (r.get("imposibles") or [])[:2]:
         inf.avisos.append(f"{rel}: al guardar el formulario de {x['ruta']} como administrador, la web contesta «{x['pide']}», pero esa página no "
                           "tiene ningún campo para elegirlo: el administrador no puede terminar. Añade el desplegable al formulario.")
@@ -1170,6 +1408,8 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
         inf.errores.append(f"{rel}: el enlace «{s['texto']}» de {s['desde']} no abre ningún formulario: {s['a']} vuelve a "
                            f"{s['desde']}, también con datos ya creados. Nadie puede hacer eso desde la web: {s['a']} "
                            "tiene que enseñar su formulario (GET) y guardarlo (POST).")
+    for frase in r.get("guardar_igual", []):
+        inf.errores.append(f"{rel}: {frase}")
     if r.get("login_vacio"):
         inf.errores.append(f"{rel}: la web manda a {r['login_vacio']} para entrar, pero esa página sale vacía (sin formulario, "
                            "campos, botones ni enlaces): nadie puede entrar. Mira que la plantilla de entrar rellene el bloque "
@@ -1181,6 +1421,11 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
                            "llega bien al construirlo?) y que el administrador tenga el rol que piden esas rutas.")
     emp = r.get("empleado") or {}
     cuentas = r.get("cuentas") or {}
+    if no := cuentas.get("no_existen"):
+        inf.errores.append(f"{rel}: el README da para entrar las cuentas {', '.join(no['cuentas'])}, pero no existen en la base que "
+                           f"usa la web (solo hay {', '.join(no['hay'])}) y la prueba no pudo entrar con {no['cuentas'][0]}: quien "
+                           "siga el README no puede entrar con esos roles. Créalas al arrancar si no existen (con su rol, su local "
+                           "si lo tiene y la contraseña con hash) o quítalas del README y de tu respuesta.")
     if emp.get("costo"):
         inf.errores.append(f"{rel}: un empleado (creado con rol de empleado desde la pantalla de usuarios) ve el costo de un producto "
                            f"(el precio de compra 7.77 que puso la prueba) en {', '.join(emp['costo'][:4])}. El costo es del "
@@ -1258,6 +1503,11 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
             inf.errores.append(f"{rel}: en la pantalla de venta {e['pagina']}, tras elegir un producto y una cantidad y pulsar guardar, la web "
                                f"responde «{e['mensaje']}» y la venta no se registra (ni la lista de ventas ni las existencias cambian). "
                                "Quien vende no puede vender desde esta pantalla: busca ese error en el código que guarda la venta.")
+        elif e["tipo"] == "sin_derecho":
+            quien = f"«{e['usuario']}»" if e.get("usuario") else "quien entra"
+            inf.errores.append(f"{rel}: en la pantalla de venta {e['pagina']}, {quien} ve los productos y el botón de cobrar, pero al cobrar la web responde "
+                               f"«{e['mensaje']}»: no puede vender. O la pantalla le deja elegir lo que le falta (el local, por ejemplo) y la venta se guarda, o esa "
+                               "cuenta nace ya con ello; y si de verdad no debe vender, que no vea el botón. Vende una vez entrando con esa cuenta.")
         elif e["tipo"] == "defecto":
             inf.errores.append(f"{rel}: en la pantalla de venta {e['pagina']}, la venta se registra eligiendo otra opción, pero con {e['defecto']} tal como "
                                f"viene (lo que hace quien no toca el desplegable) la web responde «{e['mensaje']}» y no se registra. ¿Un id vacío llega a "
@@ -1277,6 +1527,7 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
     for ruta in neg.get("facturas_vacias", [])[:2]:
         inf.avisos.append(f"{rel}: hay ventas ({neg['ventas'][1]} en {neg['ventas'][0]}), pero la lista de facturas {ruta} está vacía y "
                           "no hay ningún botón para generarlas: ¿se crea la factura y no se guarda (falta el commit) o no se crea?")
+    mal_pintado.contar(rel, r.get("mal_pintado"), inf, raiz)
     if nav and nav.get("login_invisible"):
         etiqueta, ident, clases, como = nav["login_invisible"]
         quien = etiqueta + (f"#{ident}" if ident else "") + "".join("." + c for c in clases.split())
@@ -1311,7 +1562,7 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
         inf.avisos.append(f"{rel}: NO CONCLUYENTE: al entrar como {nav['usuario']} la web pide cambiar la contraseña antes de "
                           "seguir, y esta prueba no la cambia: lo de dentro (menús, formularios) no se pudo recorrer, así que "
                           "no se sabe si funciona. Pruébalo tú, o con una prueba que cambie la contraseña y siga.")
-    elif len(inf.errores) == antes:
+    elif len(inf.errores) == antes and not callados:
         hecho = (f"{nav['secciones']} secciones y {nav['formularios']} formularios guardados con el navegador" if nav
                  else f"{r['paginas']} páginas y {r['formularios']} formularios enviados")
         inf.ok.append(f"{rel}: usé la web de verdad: {hecho}" + (f" entrando como {r['usuario']}" if r["usuario"] else "")
@@ -1324,9 +1575,15 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
     sin_probar += cuentas.get("sin_entrar", [])
     if nav and nav.get("cortado"):
         sin_probar.append(f"todas las secciones de la web: la prueba con el navegador se cortó ({nav['cortado']})")
+    elif nav and nav.get("sin_tiempo"):
+        sin_probar.append(f"las secciones {', '.join(f'«{t}»' for t in nav['sin_tiempo'][:8])}: se acabó el tiempo de la "
+                          "prueba con el navegador antes de abrirlas")
+    if barrido := barrido_sin_probar(r.get("hostiles") or {}):
+        sin_probar.append(barrido)
     for que in reversed(sin_probar):
-        inf.aviso_arriba(f"{rel}: SIN PROBAR {que}. Esta prueba no sabe si funciona: compruébalo tú con esa cuenta (test_client o "
-                         "ver_pantalla) y, si algo lo impide, arréglalo.")
+        inf.aviso_arriba(f"{rel}: SIN PROBAR {que}. Esta prueba no sabe si funciona, y puede que no sea un fallo: compruébalo tú con esa "
+                         "cuenta (test_client o ver_pantalla) y arregla solo lo que falle de verdad; no metas datos ni cambies el programa "
+                         "solo para contentar a esta prueba.")
     if nav and nav.get("cambio_clave"):  # su aviso ya está arriba
         sin_probar.append(f"lo de dentro de la web: al entrar como {nav['usuario']} pide cambiar la contraseña")
     if sin_probar:
@@ -1367,7 +1624,6 @@ def servidor_ausente(raiz: Path, entrada: Path, lanzado: tuple[Path, Path] | Non
 # Una peluquería en tkinter terminó con verificar en verde y fallaba nada más entrar (ttk.Notebook.add de un frame
 # nieto): la app solo se ejecutaba hasta su bucle de eventos. La sonda la usa sin enseñar ventanas, sobre una copia.
 FASE_TK = {"arranque": "abrir la ventana", "entrar": "entrar (usuario y contraseña)", "pestanas": "cambiar de pestaña"}
-COPIA_FUERA = (".venv", "venv", "node_modules", ".git", "__pycache__", ".agente", "dist", "build", "target", ".pytest_cache")
 
 
 # Una peluquería terminó con run.bat lanzando «python -m app»: app.py solo definía funciones y la ventana se abría en
@@ -1413,17 +1669,16 @@ def entrada_bat(raiz: Path) -> tuple[Path, Path] | None:
 def _sonda_tk(raiz: Path, entrada: Path, python: str, tramo: int, claves: list[str], usuarios: list[str],
               excluir: list[str]) -> tuple[int | None, str, dict | None]:
     """Una pasada de la sonda sobre una copia nueva del proyecto: (código, salida, lo que imprime la sonda)."""
-    copia = Path(tempfile.mkdtemp(prefix="agente_tk_")) / "p"
-    try:
-        shutil.copytree(raiz, copia, ignore=shutil.ignore_patterns(*COPIA_FUERA))
-        (copia.parent / "salida").mkdir()  # lo que la app «guarda» con un diálogo
+    with copia_de_trabajo(raiz) as copia:
+        if copia is None:
+            return None, SIN_COPIA, None
+        dialogos = copia / ".agente_dialogos"  # lo que la app «guarda» con un diálogo: dentro, que es donde puede escribir
+        dialogos.mkdir()
         env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", SONDA_CLAVES=json.dumps(claves),
-                   SONDA_USUARIOS=json.dumps(usuarios), SONDA_EXCLUIR=json.dumps(excluir),
-                   SONDA_SALIDA=str(copia.parent / "salida"))
+                   SONDA_USUARIOS=json.dumps(usuarios), SONDA_EXCLUIR=json.dumps(excluir), SONDA_SALIDA=str(dialogos))
         destino = copia / entrada.relative_to(raiz)
-        codigo, salida = correr_texto([python, str(SONDA_TK), str(destino), str(tramo)], destino.parent, tramo + 25, env)
-    finally:
-        shutil.rmtree(copia.parent, ignore_errors=True)
+        codigo, salida = correr_texto([python, str(SONDA_TK), str(destino), str(tramo)], destino.parent, tramo + 25,
+                                      entorno_protegido(str(copia), str(raiz), env))  # nunca se escribe en la del usuario
     salida = salida.replace(str(copia) + os.sep, "")
     m = re.search(r"^SONDA_TK (\{.*\})$", salida, re.MULTILINE)
     if not m:
@@ -1478,13 +1733,17 @@ def probar_tk(raiz: Path, entrada: Path, python: str, inf: Informe, segundos: in
     usuarios = usuarios_del_proyecto(raiz, claves)
     codigo, salida, d = _sonda_tk(raiz, entrada, python, tramo, claves, usuarios, [])
     if d is None:
-        if codigo is None and "SONDA_TK_VENTANA" in salida:
+        if salida == SIN_COPIA:
+            inf.avisos.append(SIN_COPIA)
+        elif codigo is None and "SONDA_TK_VENTANA" in salida:
             inf.avisos.append(f"{rel}: la ventana no se pudo recorrer en {tramo} s (¿espera algo sin volver al bucle de "
                               "eventos?).")
         elif codigo is None:
             inf.ok.append(f"{rel} sigue en ejecución tras {tramo} s (servidor o bucle): arrancó sin errores")
         elif "No module named 'tkinter'" in salida or "No module named '_tkinter'" in salida:
             inf.avisos.append(f"{rel}: el Python del proyecto no tiene tkinter: la ventana no se ha probado.")
+        elif falta_por_la_copia(salida, raiz, archivos(raiz, ".py", ".pyw")):
+            inf.avisos.append(_sin_comprobar(rel, cola(salida)))
         else:
             inf.errores.append(f"{rel}: falló al arrancar:\n    {cola(salida)}")
         return
@@ -1669,7 +1928,8 @@ def html_estatico(raiz: Path, htmls: list[Path], jss: list[Path], inf: Informe) 
         for i, (tipo, s) in enumerate(p.scripts):
             nombre = f"{relativa(h, raiz)} <script> #{i + 1}"
             if tipo in TIPOS_JS:
-                _node_check(raiz, s, nombre, inf, tipo == "module")
+                if (js := js_sin_jinja(s) if es_plantilla(h, raiz) else s) is not None:
+                    _node_check(raiz, js, nombre, inf, tipo == "module")
             elif tipo in ("importmap", "speculationrules") or tipo.endswith(("/json", "+json")):
                 try:
                     json.loads(s)
@@ -2278,8 +2538,19 @@ def java(raiz: Path, fuentes: list[Path], inf: Informe, segundos: int) -> None:
         return
     if (raiz / "pom.xml").exists():
         if shutil.which("mvn"):
-            codigo, salida = correr_texto("mvn -q -B test", raiz, 600)
-            (inf.ok.append("mvn test OK") if codigo == 0 else inf.errores.append(f"mvn test falla:\n    {cola(salida, 25)}"))
+            with copia_de_trabajo(raiz) as copia:  # las pruebas son código del proyecto: en una copia
+                if copia is None:
+                    inf.avisos.append(SIN_COPIA)
+                    return
+                codigo, salida = correr_texto("mvn -q -B test", copia, 600, entorno_protegido(str(copia), str(raiz)))
+                salida = sin_copia(salida, copia)
+            if codigo == 0:
+                inf.ok.append("mvn test OK")
+            elif (falta_por_la_copia(salida, raiz, fuentes)
+                  or "Non-resolvable parent POM" in salida and (raiz.parent / "pom.xml").is_file()):
+                inf.avisos.append(_sin_comprobar("mvn test", cola(salida, 25)))
+            else:
+                inf.errores.append(f"mvn test falla:\n    {cola(salida, 25)}")
             return
         inf.avisos.append("Hay pom.xml pero Maven no está instalado: compilo con javac (sin dependencias ni JUnit).")
     if not shutil.which("javac"):
@@ -2304,13 +2575,21 @@ def java(raiz: Path, fuentes: list[Path], inf: Informe, segundos: int) -> None:
         if re.search(r"static\s+void\s+main\s*\(", texto):
             paquete = re.search(r"^\s*package\s+([\w.]+)\s*;", texto, re.MULTILINE)
             clase = f"{paquete.group(1)}.{f.stem}" if paquete else f.stem
-            codigo, salida = correr_texto(["java", "-Djava.awt.headless=true", "-cp", str(salida_dir), clase], raiz, segundos)
+            with copia_de_trabajo(raiz) as copia:  # lo que escriba con rutas relativas se queda en la copia
+                if copia is None:
+                    inf.avisos.append(SIN_COPIA)
+                    return
+                codigo, salida = correr_texto(["java", "-Djava.awt.headless=true", "-cp", str(salida_dir), clase], copia,
+                                              segundos, entorno_protegido(str(copia), str(raiz)))
+                salida = sin_copia(salida, copia)
             if codigo is None:
                 inf.ok.append(f"{clase} sigue en ejecución tras {segundos} s (bucle/servidor): arrancó sin errores")
             elif "NoSuchElementException" in salida:
                 inf.avisos.append(f"{clase} pide datos por teclado (Scanner): pruébalo con 'echo datos| java -cp out {clase}'.")
             elif "HeadlessException" in salida:
                 inf.avisos.append(f"{clase} abre ventana (Swing/AWT): no se prueba aquí; separa y prueba la lógica.")
+            elif codigo != 0 and falta_por_la_copia(salida, raiz, fuentes):
+                inf.avisos.append(_sin_comprobar(clase, cola(salida)))
             elif codigo != 0:
                 inf.errores.append(f"{clase} termina con excepción:\n    {cola(salida)}")
             else:
@@ -2750,13 +3029,15 @@ def _requisitos_traen_pytest(archivo: Path, vistos: set[Path]) -> bool | None:
     return False
 
 
-def pytest_sin_instalar(bat: Path) -> int | None:
-    """La línea del .bat que lanza pytest dentro de un entorno virtual en el que nadie lo instala; None si no hay (o no se sabe)."""
+def pytest_sin_instalar(bat: Path, solo: bool = False) -> int | None:
+    """La línea del .bat que lanza pytest dentro de un entorno virtual en el que nadie lo instala; None si no hay (o no se sabe).
+    Con «solo» no cuentan los .bat de al lado: es para el que crear_bat acaba de escribir, que prepara su propio .venv."""
     ordenes = _ordenes_que_corren(bat)
     lanza = next((n for n, o in ordenes if LANZA_PYTEST.search(o)), None)
     if lanza is None or not any(USA_VENV.search(o) for _, o in ordenes):
         return None
-    todas = [o for b in {bat, *bat.parent.glob("*.bat"), *bat.parent.glob("*.cmd")} for _, o in _ordenes_que_corren(b)]
+    vecinos = () if solo else (*bat.parent.glob("*.bat"), *bat.parent.glob("*.cmd"))
+    todas = [o for b in {bat, *vecinos} for _, o in _ordenes_que_corren(b)]
     if not any(re.search(r"(?i)-m\s+venv\b|\buv\s+venv\b", o) for o in todas) or any(map(PYTEST_NO_SE_SABE.search, todas)):
         return None
     carpetas, archivos_r = [bat.parent], ["requirements.txt"]
@@ -2869,51 +3150,9 @@ CLAVE_RESUMEN = re.compile(r"(?i)\b(?:contrase[ñn]a|clave|password|pass|pwd)\b(
 # una función de hash (sha256(, md5(, hashpw(b"...").
 CLAVE_CODIGO = re.compile(r"""(?i)(?:hash\w*|passw\w*|pass|pwd|contrase\w*|clave\w*|sha\d{0,3}|md5|blake2\w?|\w*crypt\w*|"""
                           r"""pbkdf2\w*)['"]?\s*(?:\(|[:=,])\s*b?['"]([^'"\s]{1,40})['"]""")
-NO_ES_CLAVE = re.compile(r"^\.?[\w-]+\.\w{1,8}$|[/\\()=<>{}]|^[A-Z][A-Z0-9_]+$")  # archivo, ruta, llamada, variable
 # crear_usuario("Administrador", "admin", "admin123", "admin"): la contraseña va sin nombre; se toma la que lleva números.
 CLAVE_LLAMADA = re.compile(r"""(?i)\b\w*(?:usuario|user|empleado|cuenta|account)\w*\s*\(([^()\n]*)\)""")
 CON_NUMERO = re.compile(r"""['"]([A-Za-z][^'"\s]{2,38}\d[^'"\s]{0,10}|\d[^'"\s]{3,39})['"]""")
-# En un INSERT con lista de columnas cada valor va con su columna: (username, password) -> ('admin', 'admin123').
-INSERT_SQL = re.compile(r"(?is)\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+[\w.`\"\[\]]+\s*\(([^()]*)\)\s*VALUES\s*\(([^()]*)\)")
-COL_USUARIO = re.compile(r"(?i)^[`\"\[]?(?:user_?name|usuario|user|login|email|correo)[`\"\]]?$")
-COL_CLAVE = re.compile(r"(?i)^[`\"\[]?(?:password|passwd|pass|pwd|contrase[ñn]a|clave)[`\"\]]?$")
-ES_HASH = re.compile(r"(?i)^(?:\$2[aby]?\$|pbkdf2|scrypt|argon2|sha\d*\$)|^[0-9a-f]{32,}$")
-# «Usuario por defecto: admin / admin123», «Credenciales: admin / 1234», «**Usuario administrador:** `admin` / `admin123`».
-PAREJA_BARRA = re.compile(r"(?i)\b(?:usuario|user|login|credenciales|acceso)\b[^:\n]{0,25}:\s*\**\s*[`'\"]?"
-                          r"([A-Za-z][\w.@-]{1,38})[`'\"]?\s*/\s*[`'\"]?([^\s`'\"*/<>()\[\]{},;|:]{3,39})(?![\w.]*\s*:)")
-
-
-def _valores_sql(texto: str) -> list[str]:
-    """'a', 'b,c', ? -> ["'a'", "'b,c'", "?"]: separa por comas que no van entre comillas."""
-    valores, actual, comilla = [], "", ""
-    for ch in texto:
-        if comilla:
-            comilla = "" if ch == comilla else comilla
-        elif ch in "'\"":
-            comilla = ch
-        elif ch == ",":
-            valores.append(actual.strip())
-            actual = ""
-            continue
-        actual += ch
-    return [*valores, actual.strip()]
-
-
-def parejas_con_etiqueta_fija(texto: str) -> list[tuple[str, str]]:
-    """Parejas que el texto da con su etiqueta sin dudas: columnas de un INSERT y «Usuario …: X / Y»."""
-    parejas = []
-    for m in INSERT_SQL.finditer(texto):
-        columnas, valores = [c.strip() for c in m[1].split(",")], _valores_sql(m[2])
-        iu = next((i for i, c in enumerate(columnas) if COL_USUARIO.match(c)), None)
-        ic = next((i for i, c in enumerate(columnas) if COL_CLAVE.match(c)), None)
-        if iu is None or ic is None or len(columnas) != len(valores):
-            continue
-        u, c = valores[iu], valores[ic]
-        if all(len(v) > 2 and v[0] == v[-1] and v[0] in "'\"" for v in (u, c)):
-            parejas.append((u[1:-1], c[1:-1]))
-    parejas += PAREJA_BARRA.findall(texto)
-    return [(u, c) for u, c in parejas if u != c and len(c) >= 3 and not ES_HASH.search(c)
-            and _valor_etiquetado(u) and _valor_etiquetado(c)]
 
 
 def _archivos_texto(raiz: Path, con_env: bool = False):
@@ -2972,14 +3211,6 @@ _TRAS_ETIQUETA = r"\s*(?::\s*\**\s*[`'\"]?|=\s*[`'\"]|\s+es\s+[`'\"]?)"
 USUARIO_ETIQ = re.compile(r"(?i)\b(?:usuario|username|user|login)\b" + _TRAS_ETIQUETA + r"([A-Za-z][\w.@-]{1,38})(?!\()")
 CLAVE_ETIQ = re.compile(r"(?i)\b(?:contrase[ñn]a|clave|password|passwd|pwd)\b" + _TRAS_ETIQUETA +
                         r"([^\s`'\"<>*()\[\]{},;|]{3,39})(?!\()")
-NO_ES_VALOR = {"str", "int", "bool", "float", "bytes", "dict", "list", "any", "none", "null", "true", "false", "string",
-               "text", "optional", "self", "required"}  # def entrar(usuario: str, password: str)
-
-
-def _valor_etiquetado(v: str) -> bool:
-    """Un usuario o una contraseña de verdad, no un tipo, un campo ni un atributo (request.form)."""
-    return (not NO_ES_CLAVE.search(v) and v.lower() not in CAMPOS and v.lower() not in NO_ES_VALOR
-            and not (re.search(r"[A-Za-z_]\.[A-Za-z_]", v) and "@" not in v))
 
 
 def pares_del_proyecto(raiz: Path, claves: list[str], usuarios: list[str]) -> list[tuple[str, str]]:
@@ -2996,8 +3227,8 @@ def pares_del_proyecto(raiz: Path, claves: list[str], usuarios: list[str]) -> li
             for zona in (linea, zona2):  # etiquetados: usuario y contraseña con su etiqueta, en la zona
                 us = [u.rstrip(".") for u in USUARIO_ETIQ.findall(zona)]
                 cs = [c.rstrip(".") for c in CLAVE_ETIQ.findall(zona)]
-                us = [u for u in us if len(u) >= 2 and _valor_etiquetado(u)]
-                cs = [c for c in cs if len(c) >= 3 and _valor_etiquetado(c)]
+                us = [u for u in us if len(u) >= 2 and valor_etiquetado(u)]
+                cs = [c for c in cs if len(c) >= 3 and valor_etiquetado(c)]
                 etiquetados.update(dict.fromkeys((u, c) for u in us for c in cs if u != c))
             for c in [c for c in claves if re.search(rf"[`'\"]{re.escape(c)}[`'\"]", linea)]:
                 for zona in (linea, zona2):  # primero los de la misma línea
@@ -3013,10 +3244,6 @@ def pares_del_proyecto(raiz: Path, claves: list[str], usuarios: list[str]) -> li
     por_defecto = ([("admin", c) for c in claves if re.search(r"\d", c) and c != "admin"][:2]
                    if "admin" in usuarios else [])
     return list(dict.fromkeys([*etiquetados, *fuertes, *por_defecto, *debiles]))
-
-
-CAMPOS = {"usuario", "usuarios", "user", "users", "username", "nombre", "password", "contraseña", "clave", "rol", "role",
-          "email", "correo"}
 
 
 def usuarios_del_proyecto(raiz: Path, claves: list[str]) -> list[str]:
@@ -3116,12 +3343,12 @@ def interfaz_dicha_sin_ver(raiz: Path, resumen: str, vistas: list[str]) -> str:
 
 def verificar(raiz: Path, python: str, ruta: str = ".", segundos: int = 8, maximo: int = 6000,
               previos: set[str] | None = None, idiomas_parcial: list[str] | None = None,
-              ejecutar: bool = True, ya_estaba: Callable[[str], bool] | None = None, abrir_docker=None) -> tuple[str, int]:
+              ejecutar: bool = True, ya_estaba: Callable[[str], bool] | None = None, abrir_docker=None, foto=None) -> tuple[str, int]:
     """Devuelve (informe, número de errores). previos = errores y avisos normalizados que ya estaban: no cuentan.
     ejecutar=False: no lanza nada del proyecto, solo lo analiza (código ajeno que la tarea no ha cambiado).
     ya_estaba: en una auditoría, dice si un error lo tenía ya el código: se enseña, pero no cuenta."""
     ULTIMOS_HECHOS.pop(str(raiz), None)
-    inf = informe_proyecto(raiz, python, ruta, segundos, idiomas_parcial, previos, ejecutar, abrir_docker)
+    inf = informe_proyecto(raiz, python, ruta, segundos, idiomas_parcial, previos, ejecutar, abrir_docker, foto)
     if isinstance(inf, str):
         return inf, 1
     if previos:
@@ -3137,7 +3364,7 @@ def verificar(raiz: Path, python: str, ruta: str = ".", segundos: int = 8, maxim
 
 def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8,
                      idiomas_parcial: list[str] | None = None, previos: set[str] | None = None,
-                     ejecutar: bool = True, abrir_docker=None) -> "Informe | str":
+                     ejecutar: bool = True, abrir_docker=None, foto=None) -> "Informe | str":
     """El informe estructurado de verificar (o un texto si la ruta no existe)."""
     base = (raiz / ruta).resolve() if ruta not in ("", ".") else raiz
     if not base.exists():
@@ -3224,7 +3451,7 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         bat_citado_que_no_existe(raiz, inf)
         pip_suelto(raiz, inf)
     if pys:
-        acabado(raiz, base, inf)
+        acabado(raiz, base, inf, foto)
     ecosistemas.verificar_todos(base, raiz, inf)
     if (vite := [h for h in htmls if fuente_vite(h)]):  # después de node(): su npm run build deja dist/
         if inf.ejecutar:
@@ -3252,6 +3479,8 @@ def chequeo_rapido(raiz: Path, p: Path) -> str:
     elif suf in (".go", ".rs", ".yml", ".yaml") or p.name.lower() == "dockerfile" or ".dockerfile" in p.name.lower():
             ecosistemas.chequeo_rapido(raiz, p, inf)
     elif suf in (".html", ".htm"):
+        if es_plantilla(p, raiz) and (mal := bloque_mal(p.read_text(encoding="utf-8", errors="replace"))):
+            inf.errores.append(f"{relativa(p, raiz)}: {mal[1]} Así la plantilla no compila y la página da error 500.")
         html_estatico(raiz, [p], [], inf)
         # Recién escrito el HTML, el JS y el CSS pueden estar aún por crear: se recuerdan, no son errores.
         pendientes = [re.sub(r".* referencia '(.+)' y NO existe\.", r"PENDIENTE: crea '\1'", e) for e in inf.errores

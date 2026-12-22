@@ -22,6 +22,9 @@ destino, duracion = os.path.abspath(sys.argv[1]), float(sys.argv[2])
 os.chdir(os.path.dirname(destino))
 sys.path.insert(0, os.path.dirname(destino))
 sys.argv = [destino]
+if os.environ.get("AGENTE_SOLO_BASES"):  # ninguna base de fuera de la copia se abre: ver bases_en_copia.py
+    runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bases_en_copia.py"))["redirigir"](
+        os.environ["AGENTE_SOLO_BASES"], os.environ.get("AGENTE_ORIGINAL", ""))
 CLAVES = json.loads(os.environ.get("SONDA_CLAVES", "[]"))
 USUARIOS = json.loads(os.environ.get("SONDA_USUARIOS", "[]"))
 EXCLUIR = set(json.loads(os.environ.get("SONDA_EXCLUIR", "[]")))  # usuarios ya probados: se entra como otro

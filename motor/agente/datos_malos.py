@@ -4,8 +4,9 @@ El recorrido enviaba cada formulario una sola vez y bien rellenado: el pedido si
 cierre de caja que por fin cuadra acababan en error 500 y `verificar` decía que todo estaba bien (panadería, m4312).
 
 Se repite cada formulario que funcionó, cambiando solo lo que se puede cambiar desde la pantalla: lo `required` va siempre
-relleno, los desplegables y los campos ocultos no se tocan y las letras solo van donde el navegador deja escribirlas. Un
-aviso o un 400 es una buena respuesta; lo que se apunta es el error del servidor.
+relleno, los campos ocultos no se tocan, los desplegables solo se dejan sin elegir si ofrecen esa opción y las letras van donde
+el navegador deja escribirlas. Un aviso o un 400 es una buena respuesta; lo que se apunta es el error del servidor. Al final, y
+solo como aviso (`forzado`), se envía sin elegir lo que sí es obligatorio: la pantalla lo impide, pero el servidor no debe caerse.
 """
 from __future__ import annotations
 
@@ -37,6 +38,12 @@ def _cambiar(datos: list, valores: dict[str, str]) -> list:
     return [(k, valores.get(k, v)) for k, v in datos]
 
 
+def _sin_elegir(form: dict, obligatorios: bool) -> dict[str, str]:
+    """{desplegable: ""} de los que tienen una opción vacía («-- Selecciona --») que se puede dejar puesta."""
+    return {c["name"]: "" for c in form["campos"] if c["tipo"] == "select" and c.get("name") and "disabled" not in c and ("required" in c) == obligatorios
+            and any(not o["desactivada"] and not (o["texto"] if o["valor"] is None else o["valor"]).strip() for o in c["opciones"])}
+
+
 def _variantes(form: dict, datos: list, es_numero) -> list[tuple[str, list]]:
     """[(cómo se rellenó, datos)] distintas de los datos buenos."""
     campos = {c["name"]: c for c in form["campos"] if c.get("name") and "disabled" not in c and "readonly" not in c}
@@ -47,6 +54,8 @@ def _variantes(form: dict, datos: list, es_numero) -> list[tuple[str, list]]:
         halladas.append(("rellenando solo lo obligatorio y dejando lo demás como sale en la pantalla",
                          _cambiar(datos, {n: campos[n].get("value") or "" for n in opcionales})))
         halladas.append((f"dejando vacío lo que no es obligatorio ({nombres})", _cambiar(datos, {n: "" for n in opcionales})))
+    if vacios := _sin_elegir(form, obligatorios=False):
+        halladas.append((f"sin elegir nada en {', '.join(list(vacios)[:4])}", _cambiar(datos, vacios)))
     letras = [n for n, c in campos.items() if c["tipo"] == "text" and "pattern" not in c and es_numero(n)]
     if letras:
         halladas.append((f"con letras en {', '.join(letras[:4])}", _cambiar(datos, {n: "abc" for n in letras})))
@@ -114,7 +123,7 @@ def probar(r, rellenar, clave_de, es_numero, traza_de, visible, limite: float) -
             probados += 1
         return False
 
-    def enviar(ruta: str, clave: tuple, accion: str, como: str, datos: list) -> str | None:
+    def enviar(ruta: str, clave: tuple, accion: str, como: str, datos: list, forzado: bool = False) -> str | None:
         """La respuesta, o None si hay que dejarlo (la base quedó bloqueada: lo que falle después ya no es culpa del formulario)."""
         estado, _, texto = r.pedir(accion, datos, "post")
         traza = traza_de(r.salida) or traza_de(texto)
@@ -128,7 +137,7 @@ def probar(r, rellenar, clave_de, es_numero, traza_de, visible, limite: float) -
         enviado = ", ".join(f"{k}={v}" for k, v in datos[:8] if not re.search(r"(?i)csrf|token", k))
         bloquea = bloqueada(clave)
         errores.append({"que": f"enviar el formulario de {ruta} (POST {accion}) {como}", "estado": estado, "traza": traza,
-                        "datos": enviado, "bloquea": bloquea})
+                        "datos": enviado, "bloquea": bloquea, "forzado": forzado})
         return None if bloquea else ""
 
     al_final = []  # el cierre que cuadra puede dejar la base bloqueada: va después de todo lo demás
@@ -167,4 +176,12 @@ def probar(r, rellenar, clave_de, es_numero, traza_de, visible, limite: float) -
                 return errores, imposibles
             if not NO_CUADRA.search(visible(texto)):
                 break
+    for ruta, clave, _, _ in r.hechos:
+        if time.time() >= limite or sum(e["forzado"] for e in errores) == 2:
+            break
+        abierto = abrir(ruta, clave)
+        vacios = _sin_elegir(abierto[0], obligatorios=True) if abierto else {}
+        datos = vacios and rellenar(abierto[0], r.hoy)
+        if datos and enviar(ruta, clave, abierto[1], f"sin elegir nada en {', '.join(list(vacios)[:4])}", _cambiar(datos, vacios), forzado=True) is None:
+            break
     return errores, imposibles

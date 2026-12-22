@@ -58,6 +58,7 @@
       "../motor/agente/guias/*.md": "motor/agente/guias/",
       "../motor/agente/perfiles/*.json": "motor/agente/perfiles/",
       "../motor/agente/sondas/*.py": "motor/agente/sondas/",
+      "../motor/agente/sondas/proteccion/*.py": "motor/agente/sondas/proteccion/",
       "../motor/agente/guarda/*.py": "motor/agente/guarda/",
       "../motor/agente/guarda/*.cjs": "motor/agente/guarda/",
       "../motor/tests/*.py": "motor/tests/",

@@ -10,14 +10,39 @@ import ast
 import re
 from pathlib import Path
 
+from .campo_escondido import campo_escondido
+from .cierre_del_dia import cierre_del_dia
+from .cierre_negativo import cierre_negativo
+from .consultas_rotas import consultas_rotas
+from .consumo_doble import consumo_doble
+from .cuenta_nueva_sin_local import cuenta_nueva_sin_local
+from .cuenta_sin_local import cuenta_sin_local
+from .cuentas_inventadas import cuentas_inventadas
+from .dato_tirado import dato_tirado
 from .datos_sin_alta import es_prueba
+from .doble_carga import doble_carga
+from .fila_fija import fila_fija
+from .filas_de_prueba import pruebas_en_la_base
+from .ganancias import ganancias
+from .lineas_vacias import lineas_vacias
+from .local_ajeno import local_ajeno
+from .local_unico import local_unico
+from .mal_pintado import importe_sin_redondear
+from .otro_local import otro_local
+from .pedido_sin_caja import pedido_sin_caja
+from .pedidos_mal import pedidos_mal
+from .permisos_pantalla import permisos_pantalla
+from .plantilla_y_receta import plantilla_y_receta
 from .proyecto import archivos, relativa
+from .recetas import recetas
 from .recorrido_web import CAMPOS_WTF, RUTA_METODOS, WEB_FRAMEWORK
+from .servidor_directo import servidor_directo
+from .sin_pantalla import sin_pantalla
+from .solo_baja import solo_baja
+from .stock_comun import stock_comun
+from .valores_fijos import valores_fijos
 
 PANTALLAS = {".html", ".htm", ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".jinja", ".jinja2", ".j2"}
-CORRIGE = re.compile(r"(?:^|[/_-])(?:editar|edit|modificar|actualizar)(?:$|[/_-])", re.IGNORECASE)
-# url_for(variable), action="{{ destino }}" o `/${tabla}/${id}/editar`: no se sabe a qué rutas llegan
-DESTINO_OPACO = re.compile(r"""\burl_for\(\s*[^"'\s]|\baction\s*=\s*["']?\{\{(?!\s*url_for)|/?\$\{[^}]+\}/\$\{[^}]+\}""")
 FECHA_FUTURA = re.compile(r"^fecha_(?:de_)?(?:entrega|cita|reserva|recogida|evento)$")
 COMPARA_FECHA = re.compile(r"fecha|date|hoy|today|\bnow\b|\bahora\b", re.IGNORECASE)
 CAMBIA_STOCK = re.compile(r"\bSET\s+(?:\w+\.)?\w*(?:stock|existencia)\w*\s*=|\.\w*(?:stock|existencia)\w*\s*[-+]?=(?!=)", re.IGNORECASE)
@@ -46,27 +71,6 @@ def _reglas_post(f: ast.AST) -> list[str]:
                 d.func.attr == "post" or d.func.attr in ("route", "api_route") and "'POST'" in metodos):
             reglas.append(d.args[0].value)
     return reglas
-
-
-def _edicion_sin_pantalla(raiz: Path, arboles: dict, pantallas: str, inf) -> None:
-    if not pantallas or DESTINO_OPACO.search(pantallas):
-        return
-    sueltas = []
-    for p, arbol in arboles.items():
-        for f in _funciones(arbol):
-            for regla in _reglas_post(f):
-                if not CORRIGE.search(regla):
-                    continue
-                trozos = [re.escape(t) for t in re.split(r"<[^>]+>|\{[^}]+\}", regla) if t]
-                en_codigo = any(isinstance(n, ast.Constant) and isinstance(n.value, str)
-                                and n.value.rsplit(".", 1)[-1] == f.name for a in arboles.values() for n in ast.walk(a))
-                if en_codigo or re.search(rf"\b{re.escape(f.name)}\b", pantallas) or re.search(".{1,60}?".join(trozos), pantallas):
-                    continue
-                sueltas.append(f"{relativa(p, raiz)}:{f.lineno} ({regla})")
-    if sueltas:
-        inf.avisos.append(f"Se puede corregir, pero no desde la pantalla: {'; '.join(sueltas[:5])}. La ruta existe y ningún botón ni "
-                          "formulario lleva a ella, así que quien use el programa no puede arreglar un dato mal puesto. Añade en cada "
-                          "lista un botón «Editar» con su formulario ya rellenado que envíe a esa dirección, y pruébalo")
 
 
 def _clave_escrita(valor: ast.AST) -> bool:
@@ -137,9 +141,9 @@ def _pedido_que_no_descuenta(raiz: Path, arboles: dict, inf) -> None:
                       "productos (avisando si no alcanzan) y súmalo a los ingresos del día")
 
 
-def acabado(raiz: Path, base: Path, inf) -> None:
+def acabado(raiz: Path, base: Path, inf, foto=None) -> None:
     """Avisos sobre un programa web en Python que funciona pero no está terminado."""
-    arboles, pantallas = {}, []
+    arboles, pantallas = {}, {}
     for p in archivos(base, ".py", *PANTALLAS):
         if es_prueba(p, raiz):
             continue
@@ -149,16 +153,44 @@ def acabado(raiz: Path, base: Path, inf) -> None:
             except (SyntaxError, ValueError, RecursionError):
                 return
         elif p.suffix.lower() in PANTALLAS and ".min." not in p.name:
-            pantallas.append(_leer(p))
+            pantallas[p] = _leer(p)
     textos = [_leer(p) for p in arboles]
     if not any(WEB_FRAMEWORK.search(t) for t in textos):
         return
-    visible = "\n".join(pantallas)
+    visible = "\n".join(pantallas.values())
     _clave_a_la_vista(raiz, arboles, inf)
     if not any(CAMPOS_WTF.search(t) for t in textos):
-        _edicion_sin_pantalla(raiz, arboles, visible, inf)
+        sin_pantalla(raiz, base, arboles, visible, inf)
         _fecha_ya_pasada(raiz, arboles, visible, inf)
     _pedido_que_no_descuenta(raiz, arboles, inf)
+    sql = [_leer(p) for p in archivos(base, ".sql")]
+    ganancias(raiz, arboles, sql, visible, inf)
+    recetas(raiz, base, arboles, sql, inf)
+    servidor_directo(raiz, arboles, sql, inf)
+    solo_baja(raiz, arboles, sql, pantallas, inf)
+    valores_fijos(raiz, arboles, pantallas, inf)
+    dato_tirado(raiz, arboles, inf)
+    fila_fija(raiz, arboles, inf)
+    campo_escondido(raiz, pantallas, inf)
+    permisos_pantalla(raiz, arboles, pantallas, inf)
+    doble_carga(raiz, arboles, inf)
+    pruebas_en_la_base(raiz, inf, foto)
+    cuenta_sin_local(raiz, arboles, sql, pantallas, inf)
+    cuenta_nueva_sin_local(raiz, arboles, sql, inf)
+    local_unico(raiz, base, arboles, pantallas, inf)
+    stock_comun(raiz, base, arboles, sql, inf)
+    cierre_del_dia(raiz, base, arboles, sql, inf)
+    pedido_sin_caja(raiz, arboles, sql, visible, inf)
+    cierre_negativo(raiz, arboles, sql, inf)
+    cuentas_inventadas(raiz, arboles, sql, pantallas, inf)
+    pedidos_mal(raiz, arboles, sql, inf)
+    lineas_vacias(raiz, arboles, inf)
+    consumo_doble(raiz, arboles, inf)
+    consultas_rotas(raiz, arboles, sql, inf)
+    otro_local(raiz, base, arboles, sql, inf)
+    local_ajeno(raiz, arboles, inf)
+    plantilla_y_receta(raiz, base, arboles, inf)
+    importe_sin_redondear(raiz, arboles, pantallas, inf)
     if base == raiz and any(raiz.glob("*.bat")) and not any(re.match(r"(?i)(?:readme|leeme|léeme|instrucciones)\b", p.name) for p in raiz.iterdir()):
         inf.avisos.append("No hay README.md: si este programa lo has hecho tú, escribe cómo se arranca, con qué usuarios se entra, qué hace "
                           "cada rol y dónde quedan los datos. Si ya existía así, no lo toques")

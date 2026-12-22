@@ -41,8 +41,9 @@ from .verificacion import informe_proyecto, muertos_ahora
 AVISO_PELIGRO = r"\[PELIGRO:[^\n]*\n(?:- [^\n]*\n)*- [^\n]*\]\n"
 AVISO_ESTADO = r"\[ESTADO:[^\n]*(?:\n- [^\n]*)*\]\n"  # lo que el motor midió al cerrar (cierre_honesto.py)
 AVISO_CAMBIOS = r"\[CAMBIOS EN EL PROYECTO[^\n]*\]\n"  # lo que el motor midió que cambió (cierre_honesto.bloque_de_cambios)
+AVISO_DATOS = r"\[DATOS DE LA BASE[^\n]*\]\n"  # filas que la tarea dejó en la base real (filas_base.bloque_de_datos)
 AVISO_SIN_PERMISO = r"\[SIN PERMISO PARA BORRAR[^\n]*\]\n"
-DELANTE = rf"(?:{AVISO_PELIGRO})?(?:{AVISO_ESTADO})?(?:{AVISO_CAMBIOS})?(?:{AVISO_SIN_PERMISO})?"
+DELANTE = rf"(?:{AVISO_PELIGRO})?(?:{AVISO_ESTADO})?(?:{AVISO_CAMBIOS})?(?:{AVISO_DATOS})*(?:{AVISO_SIN_PERMISO})?"
 INCOMPLETA = re.compile(DELANTE +
                         r"(Error del modelo|Detenido|Se alcanzó el máximo|\[AVISO: la tarea termina SIN)")
 
@@ -544,6 +545,7 @@ def ejecutar(agente, texto: str, como: str) -> str:
         tarea = re.sub(r"^\s*/grande\b", "", texto, flags=re.IGNORECASE).strip() or texto
         _archivar(h.dir_agente, h.avisar_cb)
         h.previos.tomar()  # las partes no la toman: lo que creen se podrá borrar sin permiso
+        h.vigia.nueva(tarea)
         en_curso.guardar(h.dir_agente, tarea, [], archivos_pedidos(tarea), "")  # también si se cancela al planificar
         agente._salida("aviso", "Modo grande: primero un plan por partes (contexto limpio, solo lectura).")
         t0, pasos0 = time.time(), agente.pasos_totales
@@ -587,7 +589,7 @@ def _partes(agente, estado: dict) -> str:
     h.autoria.cambia(any(es_ejecutable(Path(a)) for p in estado["partes"] for a in p["archivos"]))
     if "errores_previos" not in estado:
         agente._salida("nota", "(modo grande: verificación inicial para separar los errores que ya había...)", "gris")
-        inf = informe_proyecto(h.raiz, h.python_proyecto(), ejecutar=h.autoria.puede_ejecutar())
+        inf = informe_proyecto(h.raiz, h.python_proyecto(), ejecutar=h.autoria.puede_ejecutar(), foto=h.previos)
         previos = {normalizar(e) for e in inf.errores} if not isinstance(inf, str) else set()
         estado["errores_previos"] = sorted(previos | muertos_ahora(h.raiz))
         _guardar(agente, estado)
@@ -615,7 +617,7 @@ def _partes(agente, estado: dict) -> str:
             commits = "Las partes hechas tienen su commit; el" if estado["git"] in ("repo", "init") else "El"
             donde = ("queda en .agente/grande.json" if guardado else
                      "solo está en memoria (no pude escribir .agente/grande.json), así que no cierres Aura")
-            texto = (agente._peligro_borrados()
+            texto = (agente._peligro_borrados() + agente._datos_perdidos()
                      + f"Detenido: la parte {k}/{len(estado['partes'])} ({parte['titulo']}) no quedó terminada tras "
                      f"{INTENTOS} intentos: {parte['motivo'].split(' [PELIGRO:')[0][:600]}\n{commits} estado {donde}. "
                      "Escribe 'continúa' para reintentarla.")
@@ -630,6 +632,7 @@ def _partes(agente, estado: dict) -> str:
             agente._salida("aviso", f"Parte {k}/{len(estado['partes'])} hecha" +
                            (f" (commit {parte['commit']})" if parte["commit"] else ""))
         else:
+            motivo = re.sub(AVISO_DATOS, "", motivo)  # el de la base lo pone el informe de parada, entero y una vez
             if aviso := re.match(AVISO_PELIGRO, motivo):  # detrás de la razón: delante la tapaba y se comía el recorte
                 motivo = f"{motivo[aviso.end():]} {aviso[0]}"
             parte["motivo"] = " ".join(motivo.split())[:800]
@@ -674,7 +677,7 @@ def _final(agente, estado: dict) -> str:
     estado["estado"] = "terminado"
     if _guardar(agente, estado):
         lineas.append("Detalle en .agente/grande.json.")
-    resumen = agente._peligro_borrados() + "\n".join(lineas)
+    resumen = agente._peligro_borrados() + agente._datos() + "\n".join(lineas)
     h.archivar_plan()
     agente._escribir_resumen(f"# Resumen ({time.strftime('%Y-%m-%d %H:%M')})\n\n## Tarea\n{estado['tarea']}"
                              f"\n\n## Resultado\n{resumen}\n")

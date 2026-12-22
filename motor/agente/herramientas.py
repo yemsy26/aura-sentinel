@@ -17,6 +17,7 @@ from pathlib import Path
 from . import (
     android,
     conocimiento,
+    doble_carga,
     docker_app,
     ecosistemas,
     git_seguro,
@@ -34,10 +35,12 @@ from .autoria import Autoria, es_ejecutable
 from .borrados import aviso, peligrosos
 from .cierre_honesto import ULTIMOS_HECHOS
 from .contexto import MARCA_RECORTE
+from .datos_vigilados import Vigia
 from .en_curso import sello
 from .estado_motor import MENSAJE as BLOQUEO_ESTADO
 from .estado_motor import bloqueo as bloqueo_estado
 from .estado_motor import bloqueo_argumentos, es_estado
+from .filas_base import aviso_al_modelo, aviso_de_perdidas, filas_cambiadas
 from .fusion import (
     AVISO_LADO,
     RECHAZO_LADO,
@@ -86,6 +89,7 @@ from .verificacion import (
     muertos_ahora,
     ordenes_bat,
     pip_sin_comillas,
+    pytest_sin_instalar,
     verificar,
 )
 
@@ -344,6 +348,10 @@ def decodificar(datos: bytes) -> str:
         return datos.decode("cp850", "replace")  # consola de Windows en español
 
 
+# Otro entorno que el .venv de la plantilla (creado, o usado por su ruta): ahí no sirve lo que se instale en .venv.
+OTRO_ENTORNO = re.compile(r'(?i)\bvenv\s+(?!"?\.venv\b)"?[^\s"&|<>-]|(?<![\w.-])(?!\.venv[\\/])[\w.-]+[\\/]Scripts[\\/](?:activate|python|pip|pytest|py\.test)|\bconda\s+activate\b')
+
+
 class _HtmlATexto(html.parser.HTMLParser):
     OMITIR = frozenset({"script", "style", "noscript", "svg", "nav", "footer", "header", "form", "iframe"})
     BLOQUE = frozenset({"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "pre", "section", "article",
@@ -427,6 +435,7 @@ class Herramientas:
         self.avisar_cb = None               # avisar_cb(texto): aviso para el usuario; lo conecta el bucle
         self.fallos_desde_verde = 0
         self.pistas_python = 0
+        self.pistas_base = 0
         self.evidencia: list[str] = []      # comandos ejecutados en la tarea y su resultado (para revisar)
         self.preguntar_cb = None            # preguntar_cb(pregunta, opciones) -> respuesta; lo conecta el bucle
         self.preguntas = 0
@@ -439,7 +448,9 @@ class Herramientas:
         self.conocidos: set[str] | None = None  # .py ajenos ya contados en esa foto (None: sin foto)
         self.idiomas_parcial: list[str] | None = None  # modo grande: archivos de la parte en curso (idiomas a medias)
         self.autoria = Autoria(self.raiz, self.dir_agente)  # verificar solo ejecuta lo suyo o lo que la tarea cambia
+        self.datos_avisados = self.perdidas_avisadas = False  # filas de más o de menos en la base real, una vez por tarea (filas_base.py)
         self.previos = Previos(self.raiz, self.dir_agente)  # lo que había al empezar: lo demás se borra sin permiso
+        self.vigia = Vigia(self.raiz, self.previos)
         self.python_visto: str | None = None  # el Python con que corrió el último pytest (m4308)
         self.base_python = Base(self.raiz, self.dir_agente)  # el Python que el proyecto pedía al empezar la tarea (m4308)
         self.negados: set[str] = set()  # lo que se intentó borrar sin permiso: tampoco se sobrescribe
@@ -470,6 +481,8 @@ class Herramientas:
         if texto.strip():
             self.autoria.nueva()  # «continúa» conserva que la tarea ya cambió código y su foto de errores
             self.previos.tomar()
+            self.vigia.nueva(texto)
+            self.datos_avisados = self.perdidas_avisadas = False
             self.base_python.tomar(texto)
             try:
                 (self.dir_agente / pantalla.SESION).unlink(missing_ok=True)  # «continúa» conserva la sesión del navegador
@@ -1032,6 +1045,8 @@ class Herramientas:
                         for p in self.previos.borrados(linea) if p is not None and p != self.raiz}
         if self.confirmar and self._pedir_permiso(detalle if detalle != comando else comando, motivo):
             self.negados -= borrados
+            if motivo == DESTRUCTIVO:
+                self.vigia.consentir(detalle)
             return None
         self.negados |= borrados
         self.denegado = self.denegado or motivo == DESTRUCTIVO
@@ -1195,7 +1210,7 @@ class Herramientas:
         texto = decodificar(salida).strip() or "(sin salida)"
         return (f"exit={codigo} ({time.time() - t0:.1f}s)\n{recortar(texto, self.max_chars)}{abierto}{de_docker}"
                 + (self._sugerir_restaurar() if codigo else "") + (self._pista_python(texto) if codigo else "")
-                + self._conducta_python())
+                + self._pista_base(texto) + self._conducta_python())
 
     def _mirar_python(self, salida: str) -> None:
         """Con qué Python corrieron las pruebas (pytest lo imprime en su cabecera): lo que el cierre cuenta (m4308)."""
@@ -1239,6 +1254,12 @@ class Herramientas:
             return ""
         pista = version_python.pista_de_salida(self.raiz, self.python_proyecto(), salida, base=self.base_python.requisitos())
         self.pistas_python += bool(pista)
+        return pista
+
+    def _pista_base(self, salida: str) -> str:
+        """La causa de «app is not registered with this 'SQLAlchemy' instance», que el mensaje no dice (m4317)."""
+        pista = doble_carga.pista_de_salida(self.raiz, salida) if self.pistas_base < 3 else ""
+        self.pistas_base += bool(pista)
         return pista
 
     def _abrir_docker(self) -> tuple[bool, str]:
@@ -1502,6 +1523,7 @@ class Herramientas:
                        'call ".venv\\Scripts\\activate.bat"', 'set "PY=python"',
                        "if exist requirements.txt (",
                        "  python -m pip install -q -r requirements.txt || (set \"RC=1\" & goto :error)", ")"]
+        preparado = len(lineas)  # el entorno ya está puesto: lo que falte instalar va en este punto
         reales = sin_repetir_plantilla([c.strip() for c in comandos if c.strip()])
         total = sum(1 for c in reales if not re.match(r"(echo|rem|cls|title)\b", c, re.IGNORECASE))
         i = 0
@@ -1522,8 +1544,20 @@ class Herramientas:
         if negado(p, self.negados):
             return BLOQUEO_NEGADO.format(que=self.rel(p))
         self._escribir_propio(p, "\n".join(lineas) + "\n")
+        aviso = ""
+        # m4324: la plantilla no instalaba pytest y verificar rechazaba el test.bat que Aura acababa de crear, a tres pasos
+        # del tope. El .venv lo prepara esta plantilla, así que también instala lo que sus pruebas necesitan.
+        if (lanza := pytest_sin_instalar(p, solo=usar_venv)):
+            if usar_venv and not any(OTRO_ENTORNO.search(c.replace("%~dp0", "")) for c in reales):
+                # justo antes del paso que lo lanza: va al entorno que esté activo en ese momento
+                paso = max([preparado, *(k for k in range(preparado, lanza) if lineas[k].startswith("echo ["))])
+                lineas.insert(paso, 'python -m pip install -q pytest || (set "RC=1" & goto :error)')
+                self._escribir_propio(p, "\n".join(lineas) + "\n")
+            else:
+                aviso = (" OJO: lanza pytest dentro de un entorno virtual y nada lo instala (verificar lo dará como error): "
+                         "instálalo en el .bat, con el mismo Python que lo lanza, antes de lanzarlo.")
         return (f"OK creado: {self.rel(p)} ({total} pasos{', con .venv' if usar_venv else ''}). "
-                f"Pruébalo con ejecutar(comando='{self.rel(p)}') o fondo=true si arranca un servidor.")
+                f"Pruébalo con ejecutar(comando='{self.rel(p)}') o fondo=true si arranca un servidor.{aviso}")
 
     # ---------- git ----------
     def _git(self, *args: str, linea: str = "", extra: dict | None = None) -> tuple[int, str]:
@@ -1900,7 +1934,7 @@ class Herramientas:
         informe, errores = verificar(self.raiz, self.python_proyecto(), ruta, max(4, min(int(segundos), 60)), self.max_chars,
                                      previos=self.muertos_previos if self.errores_previos is None else self.errores_previos,
                                      idiomas_parcial=self.idiomas_parcial, ejecutar=ejecutar, ya_estaba=ya_estaba,
-                                     abrir_docker=self._abrir_docker)
+                                     abrir_docker=self._abrir_docker, foto=self.previos)
         subcarpeta = ruta not in ("", ".") and (self.raiz / ruta).is_dir()  # un archivo verifica todo el proyecto
         self.verificacion = {"paso": self.paso, "errores": errores, "informe": informe, "ruta": ruta if subcarpeta else ".",
                              "hechos": ULTIMOS_HECHOS.get(str(self.raiz), {})}
@@ -1919,6 +1953,13 @@ class Herramientas:
             self.fallos_desde_verde += 1
             informe += "\nCorrige los ERRORES (empieza por el primero), usa editar y vuelve a llamar a verificar."
             informe += self._sugerir_restaurar()
+        cambios = filas_cambiadas(self.raiz, self.previos.filas)
+        if not self.datos_avisados and (datos := aviso_al_modelo(cambios)):
+            self.datos_avisados = True
+            nota = datos + nota
+        if not self.perdidas_avisadas and (falta := aviso_de_perdidas(self.previos.perdidas(cambios), self.previos.copias)):
+            self.perdidas_avisadas = True
+            nota = falta + nota
         return informe + nota
 
     def _fuentes(self) -> list[Path]:
@@ -2041,6 +2082,7 @@ class Herramientas:
                     "explícalo en el resumen.")
         self.preguntas += 1
         respuesta = str(self.preguntar_cb(pregunta, opciones) or "").strip()
+        self.vigia.contestado(pregunta, respuesta)
         return f"Respuesta del usuario: {respuesta}" if respuesta else "El usuario no respondió: elige la opción más razonable."
 
     def revisar_cmd(self, requisitos: str = "", enfoque: str = "") -> str:
@@ -2275,11 +2317,12 @@ def despachar(h: Herramientas, nombre: str, args: dict) -> str:
     if nombre not in tabla:
         return f"Herramienta desconocida: {nombre}. Disponibles: {', '.join(tabla)}, terminar."
     try:
-        return tabla[nombre](**args)
+        resultado = tabla[nombre](**args)
     except TypeError as e:
         causa = _llamada_mal_hecha(nombre, tabla[nombre], args)
         if causa:
             return f"Argumentos inválidos para {nombre}: {causa} Vuelve a llamarla con todos los obligatorios."
         return f"Argumentos inválidos para {nombre}: {e}"
     except Exception as e:  # el modelo debe ver el error, no el agente caerse
-        return f"ERROR en {nombre}: {type(e).__name__}: {e}"
+        resultado = f"ERROR en {nombre}: {type(e).__name__}: {e}"
+    return resultado + h.vigia.mirar(nombre, resultado)  # filas que faltan en la base real

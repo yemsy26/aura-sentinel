@@ -10,15 +10,18 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agente import lecciones
+from agente.bucle import Agente
 from agente.contexto import MARCA_RECORTE, Contexto
 from agente.herramientas import INSTALACIONES, MIN_INSTALACION, Herramientas, archivos_pedidos, despachar, recortar
 from agente.llamadas import coaccionar, llamadas_en_texto
 from agente.modelo import fraccion_expertos, guardar_config, leer_gguf
+from agente.proyecto import Informe
 
 
 def sin_lecciones_reales():
@@ -227,6 +230,55 @@ class TestContexto(unittest.TestCase):
         self.assertNotIn("inventario.py línea 88", llm.visto[-1])
         self.assertTrue(llm.visto[-1].startswith("TAREA: arregla el inventario"))
         self.assertEqual(sum(m["role"] == "user" for m in c.mensajes), 1)  # un solo mensaje de resumen
+
+    def test_el_anexo_conserva_el_detalle_de_los_errores_de_varias_lineas(self):
+        inf = Informe()
+        inf.errores = ["Tests FALLAN (-m pytest):\n    E   assert 400 == 200",
+                       "app.py: falló al arrancar:\n    " + "x\n    " * 2000 + "NameError: name 'os'"]
+        h = SimpleNamespace(verificacion={"paso": 5, "errores": 2, "informe": inf.texto(60000)}, paso_escritura=4)
+        agente = SimpleNamespace(h=h, ctx=Contexto(65536, "sistema", 4000), inicio_encargo=1)
+        anexo = Agente._errores_pendientes(agente)
+        for trozo in ("assert 400 == 200", "NameError: name 'os'", "No lo repitas"):
+            self.assertIn(trozo, anexo)
+        self.assertLess(len(anexo), 5000)
+        # sin sitio para el detalle no se le puede decir que no lo repita
+        inf.errores = [f"mod{i}.py: " + "z" * 200 + ":\n    NameError" for i in range(25)]
+        h.verificacion.update(errores=25, informe=inf.texto(60000))
+        anexo = Agente._errores_pendientes(agente)
+        self.assertIn("Falta el detalle", anexo)
+        self.assertNotIn("No lo repitas", anexo)
+
+    def test_los_errores_de_verificar_sobreviven_a_la_compactacion(self):
+        inf = Informe()
+        inf.tipos = ["python"]
+        inf.errores = ["test.bat:32 lanza pytest y nada lo instala " + "z" * 250, "app.py:7 falta importar os"]
+        inf.aviso_arriba("un aviso cualquiera")
+        h = SimpleNamespace(verificacion={"paso": 5, "errores": 2, "informe": inf.texto(6000)}, paso_escritura=4)
+        c, llm = Contexto(65536, "sistema", 4000), self.LLMAnota()
+        llm.respuesta = "- resumen sin los errores"
+        agente = SimpleNamespace(h=h, ctx=c, inicio_encargo=1)
+        c.usuario("crea la tienda")
+
+        def compactar(forzar):
+            for i in range(8):
+                c.asistente("sigo", [{"id": f"{len(c.mensajes)}-{i}", "name": "leer", "arguments": "{}"}])
+                c.herramienta(c.mensajes[-1]["tool_calls"][0]["id"], "linea\n" * 100)
+            c.compactar(llm, "PLAN", forzar=forzar, anexo=Agente._errores_pendientes(agente))
+            return "".join(m.get("content") or "" for m in c.mensajes)
+
+        for forzar in (False, True, True):  # solo recortar, y resumiendo dos veces
+            todo = compactar(forzar)
+            self.assertEqual(todo.count("app.py:7 falta importar os"), 1)
+            self.assertIn("z" * 100, c.mensajes[-1]["content"])  # entero, no los 240 del recorte
+            self.assertNotIn("un aviso cualquiera", c.mensajes[-1]["content"])
+            self.assertNotIn("cambiaste archivos", todo)
+        self.assertFalse(any("app.py:7" in v for v in llm.visto))  # no pasa por el resumidor
+        h.paso_escritura = 9
+        self.assertIn("cambiaste archivos", compactar(True))
+        agente.inicio_encargo = 6  # otra tarea: lo de la anterior no se arrastra
+        self.assertNotIn("app.py:7", compactar(True))
+        agente.inicio_encargo, h.verificacion["errores"] = 1, 0
+        self.assertNotIn("app.py:7", compactar(False))
 
     def test_los_resumenes_guardados_tienen_tope(self):
         c, llm = Contexto(8000, "sistema", 100), self.LLMAnota()  # tope: 10 % de 8000 tokens, unos 2400 caracteres

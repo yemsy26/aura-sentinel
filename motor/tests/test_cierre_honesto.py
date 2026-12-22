@@ -1,5 +1,7 @@
 """Cierre honesto: cifras del resumen contra lo que midió el motor, y el estado delante del resumen."""
+import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -116,6 +118,24 @@ class MedidaEnVerificar(unittest.TestCase):
         self.assertEqual(self._correr(raiz).hechos["pruebas"]["sin_recoger"], [])
 
 
+class TestListoConPendientes(unittest.TestCase):
+    """m4317: la cabecera decía «con pendientes» y el resumen acababa en «✅ Listo para producción»."""
+
+    def test_se_desmiente_al_lado(self):
+        from agente.cierre_honesto import desmentir_listo
+        nota = "[el motor NO lo confirma: quedan los pendientes de arriba]"
+        for t in ("✅ **Listo para producción**: El sistema funciona correctamente", "Está listo para uso en producción mañana.",
+                  "Todo funciona correctamente", "Ya está lista para usar", "La web es 100% funcional"):
+            self.assertEqual(desmentir_listo(t).count(nota), 1, t)
+        self.assertEqual(desmentir_listo("Está listo para usar. Puerto 5000."), f"Está listo para usar {nota}. Puerto 5000.")
+
+    def test_lo_que_no_presume_se_queda_igual(self):
+        from agente.cierre_honesto import desmentir_listo
+        for t in ("No está listo para producción: falta la caja.", "Aún no listo para usar", "Lista de precios para el cajero",
+                  "Arreglé el cierre y la venta.", "El botón «Todo» funciona con el filtro"):
+            self.assertEqual(desmentir_listo(t), t)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -221,6 +241,9 @@ class CambiosDeLaTarea(EnElBucle):
 
     def previos(self):
         from agente.propio import Previos
+        for q in Path(self.dir).rglob("*"):  # el reloj de Windows va a saltos: lo recién escrito parecía posterior a la foto
+            if q.is_file():
+                os.utime(q, (time.time() - 5,) * 2)
         p = Previos(Path(self.dir), Path(self.dir) / ".agente")
         p.tomar()
         return p
@@ -231,8 +254,6 @@ class CambiosDeLaTarea(EnElBucle):
         return cambios_de_tarea(p, IGNORAR)
 
     def test_cuenta_creados_modificados_desaparecidos_y_vacias(self):
-        import os
-        import time
         base.escribir(self.dir, "viejo.py", "x = 1\n")
         base.escribir(self.dir, "se_va.txt", "adios\n")
         base.escribir(self.dir, "notas_personales.txt", "mias\n")
@@ -288,7 +309,6 @@ class CambiosDeLaTarea(EnElBucle):
         self.assertIn("hecho.py", b)
 
     def test_lo_que_no_dejo_borrar_sale_en_el_cierre(self):
-        import os
         a = self.agente()
         self.assertEqual(a._sin_permiso(), "")
         a.h.negados.add(os.path.normcase(os.path.abspath(Path(self.dir) / "copia_seguridad")))

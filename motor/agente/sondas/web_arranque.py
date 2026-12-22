@@ -142,6 +142,57 @@ def _variables(app) -> None:
             print("WEB_VARIABLE " + json.dumps({"plantilla": nombre, "nombres": usos}, ensure_ascii=False), flush=True)
 
 
+SIN_BARRIDO = re.compile(r"(?i)logout|logoff|salir|cerrar.?sesion|shutdown|reset|restaur|vaciar|wipe|drop|init.?db|inicializ")
+PETICION = r"request\.(?:form|args|values|json|get_json\([^)]*\))"
+
+
+def _rutas(app):
+    """Una línea WEB_RUTAS con las rutas de la web y los campos que lee el código de cada una (m4321: barrido de valores raros)."""
+    import inspect
+    rutas = []
+    for regla in app.url_map.iter_rules():
+        if len(rutas) >= 200:
+            break
+        vista = app.view_functions.get(regla.endpoint)
+        metodos = sorted(set(regla.methods or ()) - {"HEAD", "OPTIONS"})
+        if vista is None or not metodos or regla.endpoint == "static" or SIN_BARRIDO.search(regla.endpoint + regla.rule):
+            continue
+        try:
+            fuente = inspect.getsource(vista)
+        except (OSError, TypeError):
+            fuente = ""
+        # los nombres que guardan lo que llega (`datos = request.get_json()`) y los campos que se leen de ellos
+        nombres = re.findall(r"\b(\w+)\s*(?::[^=\n]+)?=\s*\(?\s*" + PETICION, fuente)
+        duenos = [None] + [re.escape(n) for n in nombres]
+        # `for item in items: item.get("x")`: el cuerpo es una lista de líneas y los campos se leen de cada línea (m4322)
+        origen = "|".join([PETICION] + [r"\b" + re.escape(n) + r"\b" for n in nombres])
+        vueltas = re.findall(r"\bfor\s+(\w+)\s+in\s+(?:" + origen + ")", fuente)
+        lista = bool(vueltas) or any(re.search(r"isinstance\(\s*" + re.escape(n) + r"\s*,\s*\(?\s*list", fuente) for n in nombres)
+        # `data = request.get_json(); data.get("cliente_id")` y `items = data.get("items")`: el cuerpo es un objeto, la lista va dentro (m4322)
+        if lista and any(re.search(r"\b" + re.escape(n) + r"\s*(?:\.get\(|\[)\s*[\"']\w+[\"']", fuente) for n in nombres):
+            lista = False
+        # `items = datos.get("items", [])` y `for it in items: it.get("cantidad")`: un objeto con las líneas dentro de una clave (m4322)
+        lineas = None
+        for v, n in ([] if lista else re.findall(r"\bfor\s+(\w+)\s+in\s+(\w+)\s*:", fuente)):
+            m = re.search(r"\b" + re.escape(n) + r"\s*=\s*\(?\s*(\w+)(?:\.get\(|\[)\s*[\"'](\w+)[\"']", fuente)
+            if m and m.group(1) in nombres:
+                campos = list(dict.fromkeys(re.findall(r"\b" + re.escape(v) + r"(?:\.get(?:list)?\(|\[)\s*[\"'](\w+)[\"']", fuente)))
+                if campos:
+                    lineas = {"clave": m.group(2), "campos": campos[:8]}
+                    vueltas = [x for x in vueltas if x != v]
+                    break
+        duenos += [re.escape(v) for v in vueltas]
+        claves = []
+        for d in duenos:
+            for k in re.findall((PETICION if d is None else r"\b" + d) + r"(?:\.get(?:list)?\(|\[)\s*[\"'](\w+)[\"']", fuente):
+                if k not in claves and k not in regla.arguments:
+                    claves.append(k)
+        claves += [k for k in re.findall(r"\bform\.(\w+)\.data\b", fuente) if k not in claves and k not in ("csrf_token", "submit")]
+        rutas.append({"regla": regla.rule, "metodos": metodos, "claves": claves[:12], "json": bool(re.search(r"get_json|request\.json", fuente)), "lista": lista, **({"lineas": lineas} if lineas else {})})
+    if rutas:
+        print("WEB_RUTAS " + json.dumps({"rutas": rutas}, ensure_ascii=False), flush=True)
+
+
 try:
     import flask
 
@@ -154,6 +205,14 @@ try:
             pass
         try:
             _variables(self)
+        except Exception:
+            pass
+        try:
+            _rutas(self)
+        except Exception:
+            pass
+        try:  # qué bloques de Jinja se pintan (agente/bloques_tirados.py)
+            runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bloques_pintados.py"))["vigilar"](self)
         except Exception:
             pass
         return _run(self, "127.0.0.1", PUERTO, False, load_dotenv, use_reloader=False, use_debugger=False, **opciones)
@@ -171,5 +230,11 @@ try:
     _uvicorn, uvicorn.run = uvicorn.run, _uvicorn_run
 except ImportError:
     pass
+
+
+if os.environ.get("AGENTE_SOLO_BASES"):  # ninguna base de fuera de la copia se abre: ver bases_en_copia.py
+    runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bases_en_copia.py"))["redirigir"](
+        os.environ["AGENTE_SOLO_BASES"], os.environ.get("AGENTE_ORIGINAL", ""))
+
 print(f"WEB_ARRANQUE {PUERTO}", flush=True)
 runpy.run_path(destino, run_name="__main__")

@@ -161,6 +161,12 @@ class Venta(unittest.TestCase):
     def test_sin_productos(self):
         self.assertIn("no hay productos", recorrido_web._motivo_venta(venta("sin_desplegable"), False))
 
+    def test_sin_existencias_no_es_sin_productos(self):
+        for hay in (True, False):
+            motivo = recorrido_web._motivo_venta(venta("agotados"), hay)
+            self.assertIn("sin existencias", motivo)
+            self.assertNotIn("no hay productos", motivo)
+
     def test_sin_navegador_y_sin_formulario(self):
         self.assertIn("navegador", recorrido_web._motivo_venta(None, True))
         self.assertIn("no se encontró el formulario", recorrido_web._motivo_venta(venta(), True))
@@ -179,6 +185,18 @@ class Venta(unittest.TestCase):
         self.assertEqual(v["errores"], [])
         self.assertEqual(motivo, "el administrador no; como u0, la web responde «Abre la caja»")
 
+    def sin_derecho(self, usuario):
+        return venta("sin_guardar", errores=[{"tipo": "sin_derecho", "usuario": usuario, "mensaje": "Sin permiso"}])
+
+    def test_a_quien_no_dejan_vender_se_le_anota_y_se_sigue_con_el_siguiente(self):
+        """Panadería de m4315: el repartidor y la dueña veían «Cobrar» y no podían; la cajera sí."""
+        v, motivo = self.con_otras((self.sin_derecho("u0"), ""), (self.sin_derecho("u1"), ""), (venta(guardadas=1), ""))
+        self.assertEqual((v["guardadas"], [e["usuario"] for e in v["errores"]], motivo), (1, ["u0", "u1"], ""))
+
+    def test_si_no_dejan_a_nadie_quedan_todos_anotados(self):
+        v, _ = self.con_otras((self.sin_derecho("u0"), ""), (self.sin_derecho("u1"), ""))
+        self.assertEqual((v["guardadas"], [e["usuario"] for e in v["errores"]]), (0, ["u0", "u1"]))
+
 
 class Mensajes(Temporal):
     def test_verificar_lo_dice_arriba_y_lo_apunta(self):
@@ -195,6 +213,7 @@ class Mensajes(Temporal):
         self.assertEqual(len(sin), 2)
         self.assertEqual(sum("SIN PROBAR la venta: la pantalla /ventas/nueva" in a for a in sin), 1)
         self.assertTrue(set(sin) <= inf.arriba)  # no quedan enterrados entre los demás avisos
+        self.assertTrue(all("no metas datos" in a for a in sin))  # r12: «arréglalo» llevó a cambiar la siembra
         self.assertEqual(len(inf.hechos["sin_probar"]), 2)
 
     def test_el_navegador_que_se_corta_se_dice(self):

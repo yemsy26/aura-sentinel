@@ -11,14 +11,20 @@ from . import en_curso, grande, lecciones, metricas, seleccion
 from . import llm as cliente
 from . import mapa as mapa_repo
 from .cierre_honesto import (
+    CON_PENDIENTES,
     bloque_de_cambios,
     bloque_de_estado,
     cambios_de_tarea,
     contradicciones_de_pruebas,
+    desmentir_listo,
+    errores_del_informe,
     pendientes_de_verificar,
 )
 from .contexto import Contexto
+from .datos_vigilados import pide_borrar
 from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
+from .filas_base import bloque_de_datos, filas_cambiadas, lista_de_perdidas
+from .filas_de_prueba import bloque_de_pruebas
 from .herramientas import Herramientas, archivos_pedidos, archivos_por_crear, despachar
 from .llamadas import (
     SOLO_TOOL_CALL,
@@ -137,6 +143,7 @@ class Agente:
         self.pasos_totales = 0
         self.requeridos: set[str] = set()
         self.inicio_tarea = 0
+        self.inicio_encargo = 0  # como inicio_tarea, pero «continúa» no lo mueve
         self._rutas_avisadas: set[str] = set()
         self._interfaz_avisada = False
         self._entorno_avisado = self._sin_probar_avisado = False
@@ -249,11 +256,36 @@ class Agente:
 
     def _compactar(self, forzar: bool = False) -> None:
         inicio = time.time()
-        texto = self.ctx.compactar(self.llm, self._estado(), forzar=forzar)
+        texto = self.ctx.compactar(self.llm, self._estado(), forzar=forzar, anexo=self._errores_pendientes())
         self.h.leidos.clear()  # el modelo ya no ve lo leído: que pueda volver a leerlo sin que se le diga «ya lo leíste»
         metricas.anotar(self.h.dir_agente, tipo="compactar", paso=self.pasos_totales, s=round(time.time() - inicio, 2),
                         texto=texto)
         self._salida("aviso", f"({texto})")
+
+    def _errores_pendientes(self) -> str:
+        """Los errores que dejó el último verificar. Al recortar o resumir la conversación el informe se perdía y el
+        modelo seguía sin saber qué le faltaba corregir (m4324)."""
+        v = self.h.verificacion
+        if v["errores"] <= 0 or v["paso"] < self.inicio_encargo:
+            return ""
+        caben = min(4000, int(self.ctx.ventana * 0.15))  # letras
+        lista = pendientes_de_verificar(v["informe"], tope=25, largo=max(160, min(400, caben // v["errores"])))
+        while len(lista) > 1 and sum(map(len, lista)) > caben:
+            lista.pop()
+        if not lista:
+            return ""
+        # El detalle (el assert, la excepción) va en las líneas siguientes: del sitio que sobra, el final de cada uno.
+        detalles = [d for _, d in errores_del_informe(v["informe"])[:len(lista)]]
+        cupo = min(600, (caben - sum(map(len, lista))) // max(1, sum(map(bool, detalles))))
+        for i, d in enumerate(detalles):
+            if d and cupo >= 80:
+                lista[i] += "\n" + (d if len(d) <= cupo else "    [...]" + d[-cupo:])
+        ver = ("Falta el detalle de algunos: ejecuta lo que falla para verlo." if cupo < 80 and any(detalles)
+               else "No lo repitas solo para ver la lista: corrige lo que falte y verifica después.")
+        cambio = " Después cambiaste archivos: alguno puede estar ya corregido." if self.h.paso_escritura > v["paso"] else ""
+        resto = f"\n(y {v['errores'] - len(lista)} más)" if v["errores"] > len(lista) else ""
+        return (f"\n\n[ERRORES QUE DEJÓ TU ÚLTIMO verificar (paso {v['paso']}).{cambio} {ver}]\n"
+                + "\n".join(f"- {x}" for x in lista) + resto)
 
     def _mostrar(self, paso: int, nombre: str, args: dict, resultado: str) -> None:
         visible = next((str(args[k]) for k in ARG_VISIBLE if k in args), "")
@@ -339,7 +371,7 @@ class Agente:
                 if "context" in str(e).lower() and len(self.ctx.mensajes) > 3:
                     self._compactar(forzar=True)
                     continue
-                msg = (self._peligro_borrados() if m.actuo else "") + f"Error del modelo: {e}" + self._que_quedo(m, paso)
+                msg = (self._peligro_borrados() + self._datos_perdidos() if m.actuo else "") + f"Error del modelo: {e}" + self._que_quedo(m, paso)
                 self._salida("aviso", msg, "rojo")
                 return msg
 
@@ -388,7 +420,7 @@ class Agente:
                 limite, avance = min(limite + self.cfg["max_pasos"], tope), self._avance()
                 self._salida("aviso", f"Llevo {paso} pasos y hay avance: sigo hasta {limite} como mucho.")
         rescate = self._rescatar()  # antes del aviso: puede devolver otra versión del código
-        msg = (self._peligro_borrados() + f"Se alcanzó el máximo de {limite} pasos. Escribe 'continúa' para seguir."
+        msg = (self._peligro_borrados() + self._datos_perdidos() + f"Se alcanzó el máximo de {limite} pasos. Escribe 'continúa' para seguir."
                + rescate)
         self._salida("aviso", msg)
         return msg
@@ -405,6 +437,7 @@ class Agente:
         while self._hay_indicaciones():
             texto = self.indicaciones.get()
             self.indicadas.append(texto)
+            self.h.vigia.oir(texto)
             self.ctx.mensajes.append({"role": "user", "content": INDICACION + texto})
             self.ctx.anadidos.append(texto)
             if max_pasos is None and en_curso.seguimiento(self.ctx.tarea) != "":
@@ -461,12 +494,16 @@ class Agente:
             en_curso.guardar(self.h.dir_agente, self.ctx.tarea, self.ctx.anadidos, self.requeridos, self.ctx.lecciones)
         por_aprobar = self.revisar_plan and max_pasos is None and self.responder is not None and not sigue
         self.h.nueva_tarea(self.pasos_totales + 1, texto if max_pasos is None and not sigue else "")
+        if max_pasos is None:
+            self.h.vigia.oir("\n".join([self.ctx.tarea, *self.ctx.anadidos]))
         if previa:
             self.ctx.mensajes[-1]["content"] += self.ctx.lecciones + RETOMA.format(
                 tarea=retoma, plan=self.h.plan_texto() or "(sin plan)")
             inicio = " ".join(previa["tarea"].split())
             self._salida("aviso", f"Retomo la tarea que pediste antes: {inicio[:150]}{'…' if len(inicio) > 150 else ''}")
         self.inicio_tarea, self.revisiones, self.sin_revisor = self.pasos_totales + 1, 0, False
+        if not sigue:
+            self.inicio_encargo = self.inicio_tarea
         metricas.anotar(self.h.dir_agente, tipo="tarea", paso=self.pasos_totales + 1,  # sin esto no se sabía el modelo
                         modelo=getattr(self.llm, "modelo", None), ventana=getattr(self.llm, "contexto", None))
         modo = self.cfg["razonamiento"]
@@ -563,7 +600,7 @@ class Agente:
         if not pregunta:
             contenido = self._sin_crear() + contenido
         if m.actuo:  # m4222: sin pasar por terminar, el usuario tampoco sabía que el código aún borraba fuera
-            contenido = self._peligro_borrados() + contenido
+            contenido = self._peligro_borrados() + self._datos_perdidos() + contenido
         contenido += self._nota_sin_revisor()
         self._decir(contenido)
         self._log(f"AGENTE: {contenido}")
@@ -622,7 +659,7 @@ class Agente:
             if m.repeticiones[clave] >= 5:
                 self.ctx.herramienta(c["id"], resultado)
                 rescate = self._rescatar()
-                msg = (self._peligro_borrados() + f"Detenido: el modelo repitió '{c['name']}' 5 veces sin avanzar."
+                msg = (self._peligro_borrados() + self._datos_perdidos() + f"Detenido: el modelo repitió '{c['name']}' 5 veces sin avanzar."
                        + self._que_quedo(m, paso) + rescate)
                 self._salida("aviso", msg, "rojo")
                 return msg, False
@@ -641,7 +678,7 @@ class Agente:
     def _detener(self, motivo: str, actuo: bool) -> str:
         """Parada antes de tiempo. Empieza por «Detenido» para que la tarea cuente como sin terminar (grande.INCOMPLETA)."""
         rescate = self._rescatar() if actuo else ""
-        msg = (self._peligro_borrados() if actuo else "") + f"Detenido: {motivo}{rescate}"
+        msg = (self._peligro_borrados() + self._datos_perdidos() if actuo else "") + f"Detenido: {motivo}{rescate}"
         self._salida("aviso", msg, "rojo")
         return msg
 
@@ -661,7 +698,10 @@ class Agente:
             resumen = ("[AVISO: la tarea termina SIN resolver todos los errores de verificación."
                        f"{self._rescatar()}]\n" + resumen)
         # La puerta deja pasar al cuarto rechazo: el cierre no puede callar que falta lo pedido
-        resumen = self._peligro_borrados() + self._sin_crear() + self._estado_del_cierre(resumen) + self._cambios() + self._sin_permiso() + resumen + self._nota_sin_revisor()
+        estado = self._estado_del_cierre(resumen)
+        if estado.startswith(CON_PENDIENTES):
+            resumen = desmentir_listo(resumen)
+        resumen = self._peligro_borrados() + self._sin_crear() + estado + self._cambios() + self._sin_permiso() + resumen + self._nota_sin_revisor()
         self.ctx.herramienta(c["id"], "Tarea terminada.")
         self._mostrar(paso, "terminar", {}, "Tarea terminada")
         self._medir(c, args, t_llamada, "Tarea terminada.")
@@ -684,9 +724,26 @@ class Agente:
         previos = self.h.previos
         previos.cargar()
         try:
-            return bloque_de_cambios(cambios_de_tarea(previos, IGNORAR))
+            cambios = bloque_de_cambios(cambios_de_tarea(previos, IGNORAR))
         except OSError:
-            return ""
+            cambios = ""
+        return cambios + self._datos()
+
+    def _datos_perdidos(self) -> str:
+        """Si la tarea se corta: lo que falta o se borró de la base, sin el recuento de lo demás."""
+        previos = self.h.previos
+        previos.cargar()
+        perdidas = previos.perdidas(filas_cambiadas(self.h.raiz, previos.filas))
+        return self.h.vigia.para_el_cierre(perdidas) + bloque_de_datos({}, perdidas, previos.copias)
+
+    def _datos(self) -> str:
+        """Las filas que la tarea dejó en la base real del proyecto."""
+        previos = self.h.previos
+        previos.cargar()
+        antes = previos.filas
+        cambios = filas_cambiadas(self.h.raiz, antes)
+        perdidas = previos.perdidas(cambios)
+        return self.h.vigia.para_el_cierre(perdidas) + bloque_de_datos(cambios, perdidas, previos.copias) + bloque_de_pruebas(self.h.raiz, set(antes) - set(cambios))
 
     def _hechos_de_pruebas(self) -> dict | None:
         """Lo que midió la última verificación sobre las pruebas; None si no hay verificación al día de este código."""
@@ -711,6 +768,12 @@ class Agente:
             pendientes.append(f"no existe lo que pidió el usuario: {', '.join(faltan)}")
         if (plan := [l[6:] for l in self.h.plan_texto().splitlines() if l.startswith("- [ ]")]):
             pendientes.append(f"{len(plan)} paso(s) del plan sin hacer: " + "; ".join(p[:80] for p in plan[:3]))
+        previos = self.h.previos
+        # El criterio del vigía de datos: «arregla que al borrar un cliente falla» no pide quitar nada.
+        pidio_borrar = self.h.vigia.permitido or pide_borrar(
+            "\n".join([self.ctx.tarea or "", *self.ctx.anadidos]), [t for f in previos.filas.values() for t in f])
+        if not pidio_borrar and (falta := previos.perdidas(filas_cambiadas(self.h.raiz, previos.filas))):
+            pendientes.append(f"faltan datos que estaban en la base al empezar: {lista_de_perdidas(falta)}")
         if self.h.paso_escritura >= self.inicio_tarea and self._mtime_codigo() > 0:
             v = self.h.verificacion
             if v["paso"] < self.h.paso_escritura or v["paso"] < self.inicio_tarea:
@@ -917,8 +980,9 @@ class Agente:
             self._sin_probar_avisado = True  # una sola vez: si de verdad no se puede probar, la segunda pasa con pendientes
             self._log("SIN PROBAR: " + " | ".join(sin))
             return ("RECHAZADO: verificar no pudo probar " + "; ni ".join(sin[:4]) + ". No lo des por bueno: haz tú ese recorrido "
-                    "como lo haría esa persona, empezando por lo que hace falta antes (dar de alta un producto, entrar con esa "
-                    "cuenta), y arregla lo que lo impida. Si ya lo comprobaste y funciona, vuelve a llamar a terminar diciendo "
+                    "como lo haría esa persona, empezando por lo que hace falta antes (dar de alta un producto o su stock desde la "
+                    "propia web, entrar con esa cuenta), y arregla solo lo que falle de verdad; no metas datos ni cambies el programa "
+                    "solo para que la prueba del motor pase. Si ya lo comprobaste y funciona, vuelve a llamar a terminar diciendo "
                     "cómo lo probaste; quedará anotado como pendiente de comprobar.")
         if not escribio and self._es_revision() and (rutas := [r for r in rutas_inventadas(self.h.raiz, resumen)
                                                               if r not in self._rutas_avisadas]):

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -576,6 +577,58 @@ class ServidorAusente(unittest.TestCase):
         informe, _ = self.verificar()
         self.assertNotIn("nunca la pone a servir", informe)
         self.assertNotIn("sin abrir ningún servidor", informe)
+
+
+class ServidorEnLaCopia(unittest.TestCase):
+    """En una copia, el servidor de la app (y lo que él arranque) no puede abrir la base del usuario."""
+
+    def entorno_del_servidor(self, env, raiz):
+        lanzados = []
+
+        def lanzar(orden, **kw):
+            lanzados.append(kw["env"])
+            return SimpleNamespace(poll=lambda: 0, wait=lambda timeout=None: 0), None  # ya acabó: no hay nada que recorrer
+
+        def proteger(copia, original, entorno):
+            return dict(entorno, PROTEGIDO=f"{copia}|{original}")
+
+        with mock.patch.object(recorrido_web.procesos, "lanzar", lanzar), \
+                mock.patch.object(recorrido_web.procesos, "detener"), \
+                mock.patch.object(recorrido_web, "entorno_protegido", proteger):
+            self.assertIsNone(recorrer(Path("copia") / "app.py", sys.executable, [], env=env, raiz=raiz))
+        return lanzados[0]
+
+    def test_con_el_original_conocido_el_servidor_arranca_protegido(self):
+        env = {"AGENTE_ORIGINAL": "del_usuario"}
+        visto = self.entorno_del_servidor(env, Path("copia"))
+        self.assertEqual(visto["PROTEGIDO"], "copia|del_usuario")
+        self.assertEqual(visto["AGENTE_SOLO_BASES"], "copia")
+        self.assertEqual(env, {"AGENTE_ORIGINAL": "del_usuario"})  # el entorno del motor no se toca
+
+    def test_sin_copia_o_sin_original_no_cambia(self):
+        self.assertNotIn("PROTEGIDO", self.entorno_del_servidor({"AGENTE_ORIGINAL": "del_usuario"}, None))
+        self.assertNotIn("PROTEGIDO", self.entorno_del_servidor({"X": "1"}, Path("copia")))
+
+
+class PruebaQueFalla(unittest.TestCase):
+    """Un fallo de la propia prueba se callaba con «except: pass» y parecía que no había nada que ver."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="test_recorrido_"))
+        (self.dir / "app.py").write_text(WEB, encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_guardar_sin_cambiar_nada_se_dice_sin_probar_y_lo_demas_sigue(self):
+        def rompe(sesion, copia):
+            raise KeyError("precio")
+
+        r = recorrer(self.dir / "app.py", sys.executable, [("ana", "pan123")], al_explorar=rompe)
+        self.assertEqual(r["guardar_igual"], [])
+        [motivo] = [m for m in r["cuentas"]["sin_entrar"] if "guardar sin cambiar nada" in m]
+        self.assertIn("KeyError", motivo)
+        self.assertEqual([e["estado"] for e in r["errores"]], [500])  # el resto del recorrido no se pierde
 
 
 if __name__ == "__main__":

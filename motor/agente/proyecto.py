@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from . import procesos
@@ -26,6 +27,10 @@ def es_codigo(p: Path) -> bool:
 
 SIN_VENTANA = 0x08000000  # CREATE_NO_WINDOW
 VIEJOS = "PREEXISTENTES DEL CÓDIGO"  # errores que ya tenía el código ajeno que se audita: no cuentan
+# Errores que estropean lo guardado: van antes que los demás, para que ni un informe largo los deje al final.
+DESTRUYE = re.compile(r"(?i)estropea la fila|\bborra(?:n|r)? (?:la base|los datos|sus |todo)|escribir o borrar los datos|se pierden? "
+                      r"(?:todos )?los datos|siguiente guardado lo pisa|base de datos (?:se queda )?bloqueada|transacción abierta|"
+                      r"repite datos|la base de datos guarda|se descuentan dos veces|faltan datos")
 
 
 class Informe:
@@ -57,16 +62,101 @@ class Informe:
         viejos = (f"{VIEJOS} ({len(self.viejos)}; no son de esta tarea. Si te pidieron auditar o revisar, ponlos en tu "
                   "informe; corrígelos solo si te lo pidieron)")
         # Los viejos antes que los avisos: un informe recortado no puede perderlos.
+        errores = sorted(self.errores, key=lambda e: not DESTRUYE.search(e.split("\n", 1)[0]))  # estable
         avisos = sorted(self.avisos, key=lambda a: a not in self.arriba)  # estable: el resto conserva su orden
-        for titulo, lista in (("ERRORES (corrígelos todos)", self.errores), (viejos, self.viejos),
-                              ("AVISOS (revisa cada uno)", avisos), ("OK", self.ok)):
-            if lista:
-                partes.append(f"{titulo}:\n" + "\n".join(f"- {x}" for x in lista[:25]))
-        if self.previos:
-            partes.append(f"PREEXISTENTES ({len(self.previos)}; ya estaban antes de esta tarea: no los toques salvo que "
-                          "el usuario lo pida):\n" + "\n".join(f"- {x[:160]}" for x in self.previos[:5]))
-        txt = "\n".join(partes)
-        return txt if len(txt) <= maximo else txt[:maximo - 40] + "\n[... informe recortado]"
+        secciones = [("ERRORES (corrígelos todos)", errores), (viejos, self.viejos),
+                     ("AVISOS (revisa cada uno)", avisos), ("OK", self.ok)]
+        previos = (f"PREEXISTENTES ({len(self.previos)}; ya estaban antes de esta tarea: no los toques salvo que el usuario "
+                   "lo pida):\n" + "\n".join(f"- {x[:160]}" for x in self.previos[:5])) if self.previos else ""
+        enteras = [f"{titulo}:\n" + "\n".join(f"- {x}" for x in lista[:25]) for titulo, lista in secciones if lista]
+        txt = "\n".join([*partes, *enteras, *([previos] if previos else [])])
+        return txt if len(txt) <= maximo else _apretado(partes, secciones, previos, maximo)
+
+
+def _abreviar(linea: str, cupo: int) -> str:
+    """El principio (qué falla) y el final (dónde o cómo se arregla) de una línea que no cabe entera."""
+    if len(linea) <= cupo:
+        return linea
+    fin = cupo // 4
+    return linea[:cupo - fin - 5] + " […] " + linea[-fin:]
+
+
+def _reparto(lineas: list[str], sitio: int) -> int:
+    """Letras para cada línea: las cortas caben enteras y las largas se reparten lo que sobra (nunca menos de 80)."""
+    quedan = len(lineas)
+    for largo in sorted(map(len, lineas)):
+        if largo * quedan > sitio:
+            return max(80, sitio // quedan)
+        sitio, quedan = sitio - largo, quedan - 1
+    return max(map(len, lineas), default=80)
+
+
+def _apretado(partes: list[str], secciones: list[tuple[str, list[str]]], previos: str, maximo: int) -> str:
+    """El informe cuando no cabe entero: cortarlo por el final se comía los últimos errores y los AVISOS. Primero se
+    reserva la primera línea de cada error y cada SIN PROBAR; con lo que sobra van las trazas (acortadas, y la repetida
+    una sola vez) y después los demás avisos."""
+    (t_errores, errores), (t_viejos, viejos), (t_avisos, avisos), (t_ok, ok) = secciones
+    cola_informe = "[... informe recortado]"
+    # El consejo común de cada SIN PROBAR se dice una vez, no en todos.
+    sin_probar = [a.split(". Esta prueba", 1)[0] for a in avisos if "SIN PROBAR" in a]
+    otros = [a for a in avisos if "SIN PROBAR" not in a]
+    consejo = next((". Esta prueba" + a.split(". Esta prueba", 1)[1] for a in avisos
+                    if "SIN PROBAR" in a and ". Esta prueba" in a), "")
+    sin_probar = [_abreviar(a, 300) for a in sin_probar]
+    primeras = [e.split("\n", 1)[0] for e in [*errores, *viejos]]
+    fijo = sum(len(p) + 1 for p in partes) + sum(len(t) + 3 for t, lista in secciones if lista) + len(cola_informe) + 60
+    fijo += sum(len(a) + 3 for a in sin_probar)
+    cupo = _reparto(primeras, maximo - fijo - 3 * len(primeras)) if primeras else 0
+    primeras = [_abreviar(x, cupo) for x in primeras]
+    libre = maximo - fijo - sum(len(x) + 3 for x in primeras)
+
+    # Las trazas: de cada una sus últimas líneas (ahí está la excepción); la que se repite, una vez.
+    detalles: list[str] = []
+    vistas: dict[tuple, int] = {}
+    trazas =[[x.strip() for x in e.split("\n")[1:] if x.strip()] for e in [*errores, *viejos]]
+    for lineas_n in (8, 3, 1):
+        vistas, detalles = {}, []
+        for i, traza in enumerate(trazas):
+            if not traza:
+                detalles.append("")
+            elif (igual := vistas.get(tuple(traza[-3:]))) is not None:  # mismo sitio y misma excepción
+                detalles.append(f"\n    (misma traza que el error {igual})")
+            else:
+                vistas[tuple(traza[-3:])] = i + 1
+                detalles.append("".join(f"\n    {_abreviar(x, 160)}" for x in traza[-lineas_n:]))
+        if sum(map(len, detalles)) <= libre:
+            break
+    for i, d in enumerate(detalles):
+        if len(d) > libre:
+            detalles[i] = ""
+        libre -= len(detalles[i])
+
+    visibles = []
+    for a in otros:
+        corto = _abreviar(a.split("\n", 1)[0], 240)
+        if libre < len(corto) + 3 + 40:
+            visibles.append(f"(y {len(otros) - len(visibles)} avisos más: no caben aquí)")
+            break
+        visibles.append(corto)
+        libre -= len(corto) + 3
+    bloques = list(partes)
+    if errores:
+        bloques.append(f"{t_errores}:\n" + "\n".join(f"- {primeras[i]}{detalles[i]}" for i in range(len(errores))))
+    if viejos:
+        bloques.append(f"{t_viejos}:\n" + "\n".join(f"- {x}" for x in primeras[len(errores):]))
+    if sin_probar or visibles:
+        lineas = [f"- {a}" for a in sin_probar]
+        if consejo and lineas:
+            lineas[-1] += consejo if len(consejo) + 3 <= libre else ""
+            libre -= len(consejo)
+        lineas += [a if a.startswith("(y ") else f"- {a}" for a in visibles]
+        bloques.append(f"{t_avisos}:\n" + "\n".join(lineas))
+    for extra in ([f"{t_ok}:\n" + "\n".join(f"- {x}" for x in ok[:25])] if ok else []) + ([previos] if previos else []):
+        if len(extra) + 1 <= libre:
+            bloques.append(extra)
+            libre -= len(extra) + 1
+    txt = "\n".join([*bloques, cola_informe])
+    return txt if len(txt) <= maximo else txt[:maximo - 40] + "\n" + cola_informe
 
 
 def ignorado(p: Path, raiz: Path) -> bool:
@@ -83,6 +173,35 @@ def ignorado(p: Path, raiz: Path) -> bool:
 
 def archivos(raiz: Path, *exts: str) -> list[Path]:
     return sorted(p for p in raiz.rglob("*") if p.suffix.lower() in exts and p.is_file() and not ignorado(p, raiz))
+
+
+SALIDAS = ("dist", "build", "target")  # solo sobran en una copia si son salida de compilar
+_NOMBRA_SALIDA = re.compile(r"""['"](?:[^'"\n]*[\\/])?(dist|build|target)(?:[\\/][^'"\n]*)?['"]|"""
+                            r"""^\s*(?:from|import)\s+(dist|build|target)\b""", re.MULTILINE)
+
+
+def no_copiar(raiz: Path, fuera: tuple[str, ...]) -> Callable[[str, list[str]], list[str]]:
+    """El «ignore» de shutil.copytree para ejecutar un proyecto en una copia. De `fuera`, dist, build y target solo se
+    saltan si son salida de compilar (junto a Cargo.toml, pom.xml o build.gradle, o en la raíz sin que ningún .py ni .html
+    los nombre) y «env» solo si es un entorno de Python: una app que sirve build/ o static/dist, o un paquete llamado
+    «build», son parte del programa, y sin ellos fallaba en la copia sin estar rota."""
+    nombradas = {m[1] or m[2] for p in archivos(raiz, ".py", ".pyw", ".html")
+                 for m in _NOMBRA_SALIDA.finditer(p.read_text(encoding="utf-8", errors="replace"))}
+
+    def saltar(carpeta: str, nombres: list[str]) -> list[str]:
+        aqui = Path(carpeta)
+        compila = not {"Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts"}.isdisjoint(nombres)
+
+        def sobra(n: str) -> bool:
+            if n in SALIDAS:
+                return compila or (aqui == raiz and n not in nombradas)
+            if n == "env":
+                return (aqui / n / "pyvenv.cfg").is_file() or (aqui / n / "conda-meta").is_dir()
+            return True
+
+        return [n for n in nombres if n in fuera and sobra(n)]
+
+    return saltar
 
 
 def relativa(p: Path, raiz: Path) -> str:

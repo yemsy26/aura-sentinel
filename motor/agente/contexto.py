@@ -57,6 +57,7 @@ class Contexto:
         self.tras_compactar = 0
         self.avance: list[str] = []  # un resumen por compactación, tal como salió
         self._resumido = None  # el mensaje que dejó la última: su contenido ya está en `avance`
+        self._anexado = None  # (mensaje, texto) que añadió la última compactación y quita la siguiente
 
     # ---- medición ----
     def tokens(self, mensajes=None) -> int:
@@ -93,7 +94,7 @@ class Contexto:
         """Nueva conversación: se olvidan el historial y la tarea (el prompt de sistema se queda)."""
         self.mensajes, self.tarea, self.anadidos, self.lecciones = self.mensajes[:1], "", [], ""
         self.tras_compactar = 0
-        self.avance, self._resumido = [], None
+        self.avance, self._resumido, self._anexado = [], None, None
 
     def asistente(self, contenido: str, llamadas: list) -> None:
         m = {"role": "assistant", "content": contenido or ""}
@@ -124,13 +125,23 @@ class Contexto:
         # Tras compactar no se repite hasta que el historial crezca otro 10 % (no rehacer en cada paso).
         return sin_espacio or (t > self.ventana * umbral and t > self.tras_compactar + self.ventana * 0.1)
 
-    def compactar(self, llm, plan: str, forzar: bool = False) -> str:
+    def compactar(self, llm, plan: str, forzar: bool = False, anexo: str = "") -> str:
+        """anexo: lo que no puede perderse al recortar o resumir (los errores que dejó el último verificar)."""
         antes = self.tokens()
+        if self._anexado:  # el de la vez anterior se cambia por el de ahora: nunca se acumulan
+            mensaje, texto = self._anexado
+            mensaje["content"] = mensaje["content"].replace(texto, "", 1)
+            self._anexado = None
         self._acortar_antiguos(COLA)
         if self.tokens() > self.ventana * 0.45 or forzar:
             self._acortar_antiguos(2)  # los archivos ya están en disco: no hace falta su contenido
         if self.tokens() > self.ventana * 0.45 or forzar:
             self._resumir(llm, plan)
+        if anexo:  # fuera del resumen y sin recortar, al final: es lo último que lee el modelo
+            ultimo = next((m for m in reversed(self.mensajes[1:]) if m["role"] in ("tool", "user")), None)
+            if ultimo:
+                ultimo["content"] += anexo
+                self._anexado = (ultimo, anexo)
         self.tras_compactar = self.tokens()
         return f"contexto compactado: {antes} -> {self.tras_compactar} tokens"
 
