@@ -31,6 +31,7 @@ from . import (
     procesos,
     pruebas_rotas,
     version_python,
+    web_js,
 )
 from . import mapa as mapa_repo
 from .autoria import Autoria, es_ejecutable
@@ -1995,10 +1996,20 @@ class Herramientas:
                 aviso += self._parecidas(url)
             return f"No se pudo descargar {url}: {e}{aviso}"
         self.seguidos_404.clear()
+        propia = urllib.parse.urlsplit(url).hostname in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+        nota = ""
         if "html" in tipo:
             parser = _HtmlATexto()
             parser.feed(cuerpo)
             texto = parser.texto()
+            if len(texto) < web_js.CASI_VACIA and "<script" in cuerpo.lower() and not propia:
+                pintada = web_js.abrir(url)
+                otro = _HtmlATexto()
+                otro.feed(pintada)
+                if len(otro.texto()) > len(texto):
+                    parser, texto = otro, otro.texto()
+                elif not pintada:
+                    nota = "\n" + web_js.SIN_PINTAR
             for enlace in parser.enlaces:
                 try:
                     destino = urllib.parse.urldefrag(urllib.parse.urljoin(url, enlace)).url
@@ -2014,9 +2025,9 @@ class Herramientas:
             mejores = sorted((x for x in puntuados if x[0] > 0), key=lambda x: (-x[0], x[1]))[:14]
             if mejores:
                 texto = "\n\n".join(p for _, _, p in sorted(mejores, key=lambda x: x[1]))
-        salida = recortar(f"{url}\n{texto}", self.max_chars)
+        salida = recortar(f"{url}\n{texto}", self.max_chars) + nota
         # m4281: 12 lecturas de la misma página cambiando `buscar`; las últimas no traían ni un párrafo nuevo.
-        if urllib.parse.urlsplit(url).hostname not in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):  # la propia cambia
+        if not propia:  # la propia cambia
             vistos = self.leido_web.setdefault(url, set())
             mostrados = {p for p in texto.split("\n\n") if p.strip() and p in salida}
             if mostrados and mostrados <= vistos:

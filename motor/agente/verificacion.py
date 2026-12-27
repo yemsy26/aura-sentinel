@@ -2431,10 +2431,10 @@ class Silencioso(SimpleHTTPRequestHandler):
         pass
 
 
-def canal_navegador(p):
+def canal_navegador(p, **opciones):
     for canal in ("msedge", "chrome", None):
         try:
-            return p.chromium.launch(channel=canal, headless=True) if canal else p.chromium.launch(headless=True)
+            return p.chromium.launch(headless=True, **({"channel": canal} if canal else {}), **opciones)
         except Exception:
             continue
     return None
