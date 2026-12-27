@@ -7,9 +7,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_grande
 import test_que_quedo as quedo
 from test_agente import llamada, sin_lecciones_reales
 
+from agente import grande
 from agente.llm import ErrorLLM
 
 setUpModule = sin_lecciones_reales
@@ -70,6 +72,40 @@ class SinSitio(unittest.TestCase):
     def test_otro_error_no_lleva_ese_aviso(self):
         salida = self._correr([ErrorLLM("HTTP 503: RAM critical")])
         self.assertEqual(salida, "Error del modelo: HTTP 503: RAM critical")
+
+
+class PlanDelModoGrande(test_grande.Temporal):
+    """El modo grande pide el plan en un bucle propio: ahí también hay que acortar y repetir."""
+    PLAN = llamada("plan_partes", partes=[{"titulo": "Uno", "archivos": ["a.py"], "terminado": "existe", "prueba": "verificar"},
+                                          {"titulo": "Dos", "archivos": ["b.py"], "terminado": "existe", "prueba": "verificar"}])
+
+    def _planificar(self, guion):
+        def chat(llm, mensajes, herramientas, *args):
+            r = test_grande.LLMGrabador.respuestas.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        a = test_grande.TestFlujo.agente(self)
+        test_grande.LLMGrabador.respuestas = list(guion)
+        with mock.patch.object(test_grande.LLMGrabador, "chat", chat):
+            return grande.planificar(a, "crea dos módulos")
+
+    def tearDown(self):
+        for p in getattr(self, "parches", []):
+            p.stop()
+        super().tearDown()
+
+    def test_acorta_lo_leido_y_vuelve_a_pedir_el_plan(self):
+        estado = self._planificar([LLENO, self.PLAN])
+        self.assertIsInstance(estado, dict, estado)
+        self.assertEqual([p["titulo"] for p in estado["partes"]], ["Uno", "Dos"])
+
+    def test_el_plan_tampoco_reintenta_sin_fin(self):
+        salida = self._planificar([LLENO, LLENO, LLENO, self.PLAN])
+        self.assertIn("Error del modelo", salida)
+        self.assertIn(AVISO, salida)
+        self.assertEqual(len(test_grande.LLMGrabador.respuestas), 1)
 
 
 if __name__ == "__main__":

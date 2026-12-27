@@ -344,6 +344,7 @@ def planificar(agente, tarea: str) -> dict | str:
     ctx.usuario(usuario)
     lectura = [ESQUEMA_MAPA] + [e for e in ESQUEMAS if e["function"]["name"] in LECTURA[1:]]
     rechazos, razonar, solo_plan = 0, agente.cfg["razonamiento"] in ("on", "auto"), False
+    sin_sitio = 0
     for i in range(PASOS_PLAN):
         agente.pasos_totales += 1
         h.paso = agente.pasos_totales
@@ -355,7 +356,16 @@ def planificar(agente, tarea: str) -> dict | str:
                                 ctx.max_salida(), razonar, agente._progreso)
         except ErrorLLM as e:
             agente._limpiar_linea()
-            return f"Error del modelo: {e}"
+            lleno = "kv pool had no room" in str(e).lower()
+            if lleno and sin_sitio < 2:  # como en bucle.py: Basalt conserva la conversación; más corta cabe
+                sin_sitio += 1
+                agente._salida("aviso", "(la tarjeta de video se quedó sin memoria: acorto lo leído y sigo)")
+                ctx._acortar_antiguos(2)
+                continue
+            pista = ("\nLa tarjeta de video no tiene memoria libre: cierra otros programas que la usen y repite la "
+                     "orden.") if lleno else ""
+            return f"Error del modelo: {e}" + pista
+        sin_sitio = 0
         agente._limpiar_linea()
         ctx.calibrar((r["usage"] or {}).get("prompt_tokens", 0), ctx.mensajes)
         razonar = agente.cfg["razonamiento"] == "on"
