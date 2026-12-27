@@ -53,8 +53,15 @@ fn settings(previous: &Value, carpeta: &str, modelo: &str, usa: &str, auto: Opti
     json!({"carpeta": carpeta.trim(), "modelo": modelo.trim(), "usa": usa, "auto": auto})
 }
 
+/// Los números del nombre de la carpeta, para ordenar por versión: como texto, «v0.11.0» va antes que «v0.7.2».
+fn version_of(dir: &Path) -> Vec<u32> {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    name.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
+}
+
 /// Una instalación de Basalt hecha en la carpeta de siempre (`Basalt` en la del usuario), con su modelo: la carpeta del
-/// programa (la versión más nueva) y el archivo `.basalt`, el probado de preferencia. Vacío lo que no encuentre.
+/// programa (la versión más nueva, sin contar una instalación de Aura a medias) y el archivo `.basalt`, el probado de
+/// preferencia. Vacío lo que no encuentre.
 fn detect(home: &Path) -> (String, String) {
     let root = home.join("Basalt");
     let has_exe = |dir: &Path| dir.join("bin").join("basalt.exe").is_file();
@@ -64,8 +71,9 @@ fn detect(home: &Path) -> (String, String) {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("basalt-v")) && has_exe(p))
+        .filter(|p| !p.join(install::MARK).exists())
         .collect();
-    versions.sort();
+    versions.sort_by_key(|p| version_of(p));
     let carpeta = versions.pop().or_else(|| has_exe(&root).then(|| root.clone()));
     let models_in = |dir: &Path| -> Vec<PathBuf> {
         let mut found: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
@@ -399,7 +407,7 @@ fn page_url(page: &str) -> Option<String> {
     match page {
         "lmstudio" => Some("https://lmstudio.ai/download".into()),
         "vcredist" => Some("https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist".into()),
-        "basalt" => Some("https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.7.2-ada.6".into()),
+        "basalt" => Some("https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.11.0-ada.4".into()),
         repo => MODELS.contains(&repo).then(|| format!("https://huggingface.co/jesdga/{repo}-Basalt")),
     }
 }
@@ -483,17 +491,19 @@ mod tests {
         let home = std::env::temp_dir().join(format!("aura-home-{}", uuid::Uuid::new_v4()));
         let root = home.join("Basalt");
         assert_eq!(detect(&home), (String::new(), String::new()));
-        for version in ["basalt-v0.7.1-ada.1", "basalt-v0.7.2-ada.6"] {
+        for version in ["basalt-v0.7.1-ada.1", "basalt-v0.7.2-ada.6", "basalt-v0.11.0-ada.4", "basalt-v0.12.0-ada.1"] {
             std::fs::create_dir_all(root.join(version).join("bin")).unwrap();
             std::fs::write(root.join(version).join("bin").join("basalt.exe"), "").unwrap();
         }
+        // Una actualización de Aura a medias no se elige.
+        std::fs::write(root.join("basalt-v0.12.0-ada.1").join(install::MARK), "").unwrap();
         std::fs::create_dir_all(root.join("basalt-v0.9-sin-exe")).unwrap();
         std::fs::create_dir_all(root.join("modelos")).unwrap();
         for name in ["Otro.basalt", "Qwen4-35B-A3B-NVFP4.basalt", "notas.txt"] {
             std::fs::write(root.join("modelos").join(name), "").unwrap();
         }
         let (carpeta, modelo) = detect(&home);
-        assert!(carpeta.ends_with("basalt-v0.7.2-ada.6"), "{carpeta}");
+        assert!(carpeta.ends_with("basalt-v0.11.0-ada.4"), "{carpeta}");
         assert!(modelo.ends_with("Qwen4-35B-A3B-NVFP4.basalt"), "{modelo}");
         std::fs::remove_dir_all(&home).unwrap();
     }

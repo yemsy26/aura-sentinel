@@ -29,19 +29,19 @@ struct Sources<'a> {
     model: Download<'a>,
 }
 
-const VERSION: &str = "basalt-v0.7.2-ada.6";
+const VERSION: &str = "basalt-v0.11.0-ada.4";
 pub(crate) const MODEL: &str = "Qwen4-35B-A3B-NVFP4.basalt";
 /// Mientras esté, la carpeta es una instalación de Aura a medias; sin ella, Aura no la toca.
-const MARK: &str = ".aura-instalando";
+pub(super) const MARK: &str = ".aura-instalando";
 const CUBLAS_PACKAGE: &str = "nvidia-cublas==13.0.2.14";
 const CUBLAS_BYTES: u64 = 401_887_280;
 /// Lo que ocupan el programa, su entorno y cuBLAS una vez instalados, con margen.
 const PROGRAM_ROOM: u64 = 2 << 30;
 const SOURCES: Sources<'static> = Sources {
     program: Download {
-        url: "https://github.com/KurrynDev13/Basalt-Ada/releases/download/v0.7.2-ada.6/basalt-v0.7.2-ada.6-windows-x64.zip",
-        sha256: "f0082df7796e458280b07cbfa24f9bcc9cbfa02319e357852e00ba5a03be5fee",
-        bytes: 67_791_104,
+        url: "https://github.com/KurrynDev13/Basalt-Ada/releases/download/v0.11.0-ada.4/basalt-v0.11.0-ada.4-windows-x64.zip",
+        sha256: "23dc30073bacf2a8b0a4c41652860b361896a573322bfb81f0d609df62f38671",
+        bytes: 90_056_593,
     },
     // La misma versión de uv que usa `instalar.bat` del motor.
     uv: Download {
@@ -284,10 +284,8 @@ async fn install_program(root: &Path, sources: Sources<'_>, machine: &Machine, p
     let python = target.join(".venv").join("Scripts").join("python.exe");
     let interpreter = python.to_string_lossy().into_owned();
     progress("Preparando Python 3.12", 0, 0);
-    if !python.is_file() {
-        run(&uv, &["venv", ".venv", "--python", "3.12", "-q"], &target, cancel).await?;
-    }
-    run(&uv, &["pip", "install", "--python", &interpreter, "-q", "-r", "requirements.txt"], &target, cancel).await?;
+    // Las versiones exactas del `uv.lock` que trae Basalt, en su `.venv`; `--frozen` no lo reescribe.
+    run(&uv, &["sync", "--frozen", "--python", "3.12", "-q"], &target, cancel).await?;
     if find_cublas(&target, &machine.path_var, &machine.program_files).is_none() {
         progress("Descargando cuBLAS 13 de NVIDIA (402 MB)", 0, 0);
         run(&uv, &["pip", "install", "--python", &interpreter, "-q", "--no-deps", CUBLAS_PACKAGE], &target, cancel).await?;
@@ -349,7 +347,7 @@ fn plan(root: &Path, machine: &Machine) -> Value {
     json!({
         "destino": root.to_string_lossy(),
         "piezas": [
-            piece("Basalt ada.6", SOURCES.program.bytes, "GitHub de Basalt-Ada", program),
+            piece("Basalt 0.11.0", SOURCES.program.bytes, "GitHub de Basalt-Ada", program),
             piece("uv, Python 3.12 y dependencias", 0, "Astral y PyPI; Python solo si falta", program),
             piece("cuBLAS 13", CUBLAS_BYTES, "NVIDIA en PyPI", cublas),
             piece("Modelo Qwen4 35B NVFP4", SOURCES.model.bytes, "Hugging Face (jesdga)", has_model),

@@ -165,10 +165,12 @@ lista: Basalt, Bionic, LM Studio.
 **Basalt (por defecto en equipos NVIDIA RTX 40 con 8 GB de VRAM y 32 GB de RAM).** Si tu equipo cumple eso y no
 elegiste otra cosa, Basalt es el cerebro propuesto: la primera vez que abres Aura te lleva a **Configuración →
 Cerebro** con **Instalar Basalt**, y al terminar lo enciende solo. Si falla, aparece **Usar LM Studio**. Enseña cada
-pieza con su tamaño y su origen y pide confirmación antes de descargar: Basalt 0.7.2-ada.6, sus dependencias de
+pieza con su tamaño y su origen y pide confirmación antes de descargar: Basalt 0.11.0-ada.4, sus dependencias de
 Python, cuBLAS 13 y el modelo Qwen4 35B NVFP4 (32 GB). Las versiones y las huellas SHA-256 están fijas, se puede
-cancelar, las descargas continúan donde quedaron y lo que ya estaba instalado no se toca. Si falta Visual C++
-Redistributable, ofrece la página de descarga de Microsoft.
+cancelar, las descargas continúan donde quedaron y lo que ya estaba instalado no se toca. Si ya tenías una versión
+anterior de Basalt, **Instalar Basalt** pone la nueva al lado, sin volver a descargar el modelo, y pasa a usarla (se
+instala en `%USERPROFILE%\Basalt`; si la anterior está en otra carpeta, elígela con **Cambiar carpeta**). Si falta
+Visual C++ Redistributable, ofrece la página de descarga de Microsoft.
 
 **LM Studio o Bionic (el camino para cualquier otro equipo, o si prefieres otro modelo).** Instálalo, descarga un
 modelo con soporte de herramientas (el recomendado es Qwen3.6-35B-A3B, con `motor\descargar_modelo.bat`) y activa su
@@ -176,15 +178,14 @@ servidor local; Aura lo detecta. También sirve si quieres probar un modelo dist
 
 Si prefieres instalar Basalt a mano:
 
-1. Instala lo que Basalt necesita: Python 3.12, Visual C++ Redistributable y cuBLAS 13 (`cublas64_13.dll` y
-   `cublasLt64_13.dll`, incluidas en CUDA Toolkit 13; también vale copiarlas en `bin\` de Basalt).
-2. Descarga Basalt (versión probada, v0.7.2-ada.6) y descomprímelo en una carpeta fija, por ejemplo
+1. Instala lo que Basalt necesita: [uv](https://docs.astral.sh/uv/), Visual C++ Redistributable y cuBLAS 13
+   (`cublas64_13.dll` y `cublasLt64_13.dll`, incluidas en CUDA Toolkit 13; también vale copiarlas en `bin\` de Basalt).
+2. Descarga Basalt (versión probada, v0.11.0-ada.4) y descomprímelo en una carpeta fija, por ejemplo
    `%USERPROFILE%\Basalt`.
-3. Dentro de la carpeta de Basalt crea su entorno de Python:
+3. Dentro de la carpeta de Basalt instala su entorno de Python (uv baja Python si falta):
 
    ```powershell
-   py -3.12 -m venv .venv
-   .venv\Scripts\python.exe -m pip install -r requirements.txt
+   uv sync --frozen --python 3.12
    ```
 
 4. Descarga el modelo (`.basalt`) desde la lista de la pestaña. Solo **Qwen4 35B A3B NVFP4** (32 GiB) está probado

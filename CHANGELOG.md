@@ -5,6 +5,25 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [Sin publicar]
+
+- **Cambia:** **Instalar Basalt** instala ahora **Basalt 0.11.0-ada.4** (antes 0.7.2-ada.6) y prepara su entorno de
+  Python con las versiones exactas que trae (`uv sync --frozen`). Quien ya tenía la anterior la actualiza con ese
+  mismo botón en la pestaña Basalt de Cerebro: la nueva queda al lado, el modelo no se vuelve a descargar y la
+  anterior no se borra.
+- **Arreglado:** al buscar Basalt en la carpeta del usuario, Aura elegía la versión comparando los nombres como
+  texto (la 0.11.0 quedaba antes que la 0.7.2). Ahora compara los números y no cuenta una instalación a medias.
+- **Probado:** en una RTX 4060 de 8 GB, arrancando 0.11.0 con la misma orden y configuración que usa Aura, Qwen4
+  responde y usa herramientas. Su velocidad es la misma que en 0.7.2 (unos 84 tokens por segundo en las dos,
+  alternando versiones). Inkling, que en 0.7.2 no respondía, en 0.11.0 sí.
+- **Probado también:** la función de instalación del botón, en una carpeta aparte donde ya estaba el modelo y sin red
+  (con el zip ya descargado, los paquetes de Python en caché y Python 3.12 ya instalado): no vuelve a bajar el modelo
+  ni cuBLAS, y el Basalt que deja instalado arranca, responde y usa herramientas con Qwen4.
+- **No probado:** pulsar **Instalar Basalt** dentro de Aura, la descarga real desde GitHub y PyPI con el instalador ni
+  una misión del agente con 0.11.0.
+
+---
+
 ## [4.13.69] — 2026-12-27 (lee páginas con JavaScript y avisa de estados que nadie pone)
 
 - **Nuevo:** `web_leer` abre con el navegador instalado (Edge, Chrome o el Chromium de Playwright) las páginas que se escriben con JavaScript y antes llegaban casi vacías. Lo hace sin tus sesiones guardadas, con el aislamiento del navegador y conectando solo a direcciones públicas de Internet (nunca a tu equipo ni a tu red local). No salta los bloqueos contra robots. Si no puede abrirla, lo dice.
