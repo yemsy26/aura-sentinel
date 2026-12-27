@@ -22,6 +22,7 @@ from .cuentas_inventadas import cuentas_inventadas
 from .dato_tirado import dato_tirado
 from .datos_sin_alta import es_prueba
 from .doble_carga import doble_carga
+from .estado_sin_poner import estado_sin_poner
 from .fila_fija import fila_fija
 from .filas_de_prueba import pruebas_en_la_base
 from .ganancias import ganancias
@@ -190,6 +191,7 @@ def acabado(raiz: Path, base: Path, inf, foto=None) -> None:
     lineas_vacias(raiz, arboles, inf)
     consumo_doble(raiz, arboles, inf)
     consultas_rotas(raiz, arboles, sql, inf)
+    estado_sin_poner(raiz, base, arboles, sql, pantallas, inf)
     otro_local(raiz, base, arboles, sql, inf)
     local_ajeno(raiz, arboles, inf)
     plantilla_y_receta(raiz, base, arboles, inf)

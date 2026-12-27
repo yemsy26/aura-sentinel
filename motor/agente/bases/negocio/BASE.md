@@ -49,6 +49,16 @@ return redirect(url_for("cuentas.detalle", cuenta_id=cuenta_id))
 - No guardes anticipo, total ni «pagado» en tu tabla: léelos con `cuentas.de_origen("orden", orden_id)`
   (`total`, `pagado`, `saldo`; None si aún no hay cuenta).
 
+## Alquilar o prestar (lo que sale y vuelve)
+
+- No uses `cuentas.cargar_producto`: es una venta y gasta la existencia para siempre. Cobra con
+  `cuentas.cargar(cuenta_id, current_user.id, concepto, precio, cantidad)`, que no toca el inventario.
+- Disponible en unas fechas = `inventario.existencia(sucursal_id, producto_id)` menos lo comprometido en tus reservas que
+  se cruzan con esas fechas y no están devueltas ni canceladas. Reservar no descuenta existencias.
+- Entregar, devolver y cerrar son acciones con su ruta y su botón que cambian el estado del registro: cada estado que
+  declares necesita algo en el programa que lo ponga (no solo la prueba).
+- Lo que vuelve roto o no vuelve: `inventario.merma(sucursal_id, producto_id, cantidad, motivo, current_user.id)`.
+
 ## Adaptar al negocio
 - Nombre, moneda, nombres de los roles y medios de pago: `negocio.py`.
 - Color: `--marca` en `static/estilo.css`. Textos de las pantallas: `plantillas/`.
