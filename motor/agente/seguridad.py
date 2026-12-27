@@ -14,6 +14,8 @@ from .proyecto import Informe, relativa
 ES_BASE = re.compile(r"(?i)\.(?:db|sqlite3?)$")
 NOMBRE_BASE = re.compile(r"(?i)[\w.\-]+\.(?:db|sqlite3?)\b")
 TEMPORALES = {"mkdtemp", "TemporaryDirectory", "NamedTemporaryFile", "gettempdir", "mktemp"}
+DE_PYTEST = {"tmp_path", "tmpdir", "tmp_path_factory"}  # carpetas temporales que pytest le pasa a la prueba
+PARCHEA = {"setattr", "patch", "object"}  # monkeypatch.setattr, patch("m.X"), patch.object(m, "X")
 SIN_CAMBIO = {"abspath", "realpath", "normpath", "Path", "PurePath", "str", "fspath", "resolve", "absolute", "expanduser"}
 RUTA_REGISTRO = re.compile(r"(?i)(?:^|/)(?:register|registro|registrar|registrarse|signup|sign-up|crear[-_]?cuenta|nueva[-_]?cuenta)/?$")
 PIDE_ENTRAR = re.compile(r"(?i)login|requer|auth|admin|permiso|permission|\brol|role|protect|jwt|restrict")
@@ -38,11 +40,15 @@ def _fin(func) -> str:
 
 def _ruta(n, env: dict[str, str]) -> str | None:
     """El texto de una ruta, con «?» donde no se sabe y «<temp>» si sale de tempfile. None si no se puede leer."""
+    if any(isinstance(x, ast.Name) and x.id in DE_PYTEST for x in ast.walk(n)):
+        return "<temp>"
     if isinstance(n, ast.Constant) and isinstance(n.value, str):
         return n.value
     if isinstance(n, ast.Name):
         return env.get(n.id)
     if isinstance(n, ast.Attribute):
+        if n.attr == "name" and _ruta(n.value, env) == "<temp>":  # t = TemporaryDirectory(); t.name
+            return "<temp>"
         return env.get(_punto(n) or "")
     if isinstance(n, ast.JoinedStr):
         return "".join(p.value if isinstance(p, ast.Constant) else "?" for p in n.values)
@@ -56,21 +62,107 @@ def _ruta(n, env: dict[str, str]) -> str | None:
             return "/".join((_ruta(a, env) or "?") for a in n.args)
         if nombre in SIN_CAMBIO and n.args:
             return _ruta(n.args[0], env)
+        if nombre in SIN_CAMBIO and isinstance(n.func, ast.Attribute):  # ruta.resolve()
+            return _ruta(n.func.value, env)
         if nombre == "dirname":
             return "?"
     return None
 
 
-def _asignaciones(arbol: ast.AST) -> dict[str, str]:
-    env: dict[str, str] = {}
-    pasos = sorted((n for n in ast.walk(arbol) if isinstance(n, ast.Assign)), key=lambda n: n.lineno)
-    for n in pasos:
-        valor = _ruta(n.value, env)
+def _asignaciones(nodos, env: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(env or {})
+    pasos = []  # (línea, destinos, valor)
+    for n in nodos:
+        if isinstance(n, ast.Assign | ast.AnnAssign) and n.value:
+            pasos.append((n.lineno, n.targets if isinstance(n, ast.Assign) else [n.target], n.value))
+        elif isinstance(n, ast.With):  # with TemporaryDirectory() as d
+            pasos += [(n.lineno, [i.optional_vars], i.context_expr) for i in n.items if i.optional_vars]
+    for _, destinos, expr in sorted(pasos, key=lambda x: x[0]):
+        valor = _ruta(expr, env)
         if valor is None:
             continue
-        for t in n.targets:
+        for t in destinos:
             if (nombre := _punto(t)):
                 env[nombre] = valor
+    return env
+
+
+def _fuera_de_funciones(nodo: ast.AST):
+    """Lo que corre al importar un archivo: todo menos el interior de funciones y clases."""
+    for hijo in ast.iter_child_nodes(nodo):
+        if not isinstance(hijo, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            yield hijo
+            yield from _fuera_de_funciones(hijo)
+
+
+def _modulo(partes: tuple[str, ...], modulos: dict[tuple[str, ...], Path]) -> Path | None:
+    """El archivo de la app que se importa con ese nombre; también si está en una carpeta (src/) y solo hay uno."""
+    if partes in modulos:
+        return modulos[partes]
+    hay = [p for nombre, p in modulos.items() if nombre[-len(partes):] == partes]
+    return hay[0] if len(hay) == 1 else None
+
+
+def _valores(raiz: Path, p: Path, modulos: dict, vistos: dict) -> tuple[dict[str, str], set[str]]:
+    """Las rutas que deja definidas un módulo de la app y los nombres que alguna función suya cambia («global»)."""
+    if p not in vistos:
+        vistos[p] = ({}, set())  # corta los ciclos de importación
+        try:
+            arbol = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+        except (SyntaxError, ValueError):
+            return vistos[p]
+        env = _asignaciones(_fuera_de_funciones(arbol), _importadas(raiz, p, arbol, modulos, vistos))
+        vistos[p] = (env, {x for n in ast.walk(arbol) if isinstance(n, ast.Global) for x in n.names})
+    return vistos[p]
+
+
+def _importadas(raiz: Path, origen: Path, arbol: ast.AST, modulos: dict, vistos: dict) -> dict[str, str]:
+    """Las rutas que un archivo trae de la app, con el nombre que usa: «DB_PATH» o «modelo.DB_PATH»."""
+    env: dict[str, str] = {}
+    aqui = origen.relative_to(raiz).parts[:-1]
+
+    def por_modulo(partes: tuple[str, ...], prefijo: str) -> bool:
+        if not (p := _modulo(partes, modulos)):
+            return False
+        valores, cambian = _valores(raiz, p, modulos, vistos)
+        env.update({f"{prefijo}.{k}": v for k, v in valores.items() if k not in cambian})
+        return True
+
+    for n in ast.walk(arbol):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                por_modulo(tuple(a.name.split(".")), a.asname or a.name)
+        elif isinstance(n, ast.ImportFrom):
+            base = aqui[:len(aqui) - n.level + 1] if n.level else ()
+            base += tuple(n.module.split(".")) if n.module else ()
+            p = _modulo(base, modulos)
+            valores = _valores(raiz, p, modulos, vistos)[0] if p else {}
+            for a in n.names:
+                if a.name == "*":
+                    env.update(valores)
+                elif not por_modulo((*base, a.name), a.asname or a.name) and a.name in valores:
+                    env[a.asname or a.name] = valores[a.name]
+    return env
+
+
+def _rutas_de_la_prueba(raiz: Path, prueba: Path, arbol: ast.AST, modulos: dict, vistos: dict) -> dict[str, str]:
+    """Las rutas que conoce una prueba: las suyas y las que importa de la app, salvo las que cambia por otra."""
+    traidas = _importadas(raiz, prueba, arbol, modulos, vistos)
+    asignadas = {k for n in ast.walk(arbol)
+                 if isinstance(n, ast.Name | ast.Attribute) and isinstance(n.ctx, ast.Store) and (k := _punto(n))}
+    parcheadas = {a.value.split(".")[-1] for n in ast.walk(arbol) if isinstance(n, ast.Call) and _fin(n.func) in PARCHEA
+                  for a in n.args if isinstance(a, ast.Constant) and isinstance(a.value, str)}
+    # «modelo.X = otra» ANTES de «from modelo import X»: ese nombre ya trae la otra.
+    antes = [(n.attr, n.lineno) for n in _fuera_de_funciones(arbol)
+             if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)]
+    fuera = {k for k in asignadas if "." not in k}
+    fuera |= {a.asname or a.name for n in ast.walk(arbol) if isinstance(n, ast.ImportFrom) for a in n.names
+              if any(x == a.name and linea < n.lineno for x, linea in antes)}
+    env = _asignaciones(ast.walk(arbol), {k: v for k, v in traidas.items()
+                                          if k not in fuera and not ("." in k and k.rsplit(".", 1)[1] in parcheadas)})
+    for k in asignadas & traidas.keys():
+        if "." in k:  # la prueba la cambia: su valor de la app ya no vale, ni aunque luego la devuelva
+            env.pop(k, None)
     return env
 
 
@@ -79,7 +171,8 @@ def _bases_de_la_app(codigos: list[str]) -> set[str]:
 
 
 def _es_test(p: Path) -> bool:
-    return bool(re.match(r"(?i)test", p.name)) or p.name.lower().endswith("_test.py") or any(
+    nombre = p.name.lower()
+    return nombre.startswith("test") or nombre.endswith("_test.py") or nombre == "conftest.py" or any(
         parte.lower() in ("tests", "test") for parte in p.parts[:-1])
 
 
@@ -92,13 +185,19 @@ def pruebas_borran_la_base(raiz: Path, pys: list[Path], inf: Informe) -> None:
     usadas = _bases_de_la_app(app)
     if not usadas:
         return
+    modulos = {}
+    for p in pys:
+        if not _es_test(p):
+            partes = p.relative_to(raiz).with_suffix("").parts
+            modulos[partes[:-1] if partes[-1] == "__init__" else partes] = p
+    vistos: dict = {}
     for t in tests:
         texto = t.read_text(encoding="utf-8", errors="replace")
         try:
             arbol = ast.parse(texto)
         except (SyntaxError, ValueError):
             continue
-        env = _asignaciones(arbol)
+        env = _rutas_de_la_prueba(raiz, t, arbol, modulos, vistos)
         for n in sorted((x for x in ast.walk(arbol) if isinstance(x, ast.Call)), key=lambda x: x.lineno):
             nombre, objetivo = _fin(n.func), None
             if nombre in ("remove", "unlink") and isinstance(n.func, ast.Attribute) and _punto(n.func.value) == "os" and n.args:

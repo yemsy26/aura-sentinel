@@ -70,6 +70,47 @@ class T(unittest.TestCase):
         self.assertTrue(True)
 '''
 
+# La biblioteca de la 4.13.71: la ruta está en la app y las pruebas la importan.
+MODELO_RUTA = '''from pathlib import Path
+DB_PATH = Path(__file__).parent / "biblioteca.db"
+'''
+MODELO_CAMBIABLE = MODELO_RUTA + '''def usar(ruta):
+    global DB_PATH
+    DB_PATH = ruta
+'''
+TEST_IMPORTADA = '''import pytest
+from modelo import (
+    DB_PATH,
+)
+@pytest.fixture(autouse=True)
+def limpiar_db():
+    if DB_PATH.exists():
+        DB_PATH.unlink()
+    yield
+'''
+# Formas de usar otra base: ninguna borra la de la aplicación.
+TESTS_QUE_NO_BORRAN = (
+    'import modelo\ndef test_a(monkeypatch, tmp_path):\n    monkeypatch.setattr(modelo, "DB_PATH", tmp_path / "biblioteca.db")\n'
+    '    modelo.DB_PATH.unlink()\n',
+    'import modelo\nmodelo.DB_PATH = base_nueva()\ndef test_a():\n    modelo.DB_PATH.unlink()\n',
+    'import os, modelo\nfrom unittest.mock import patch\ndef test_a():\n    with patch("modelo.DB_PATH", "x"):\n'
+    '        os.remove(modelo.DB_PATH)\n',
+    'import modelo\nmodelo.DB_PATH = "prueba.db"\nfrom modelo import DB_PATH\ndef test_a():\n    DB_PATH.unlink()\n',
+    'import os, unittest, modelo\nclass T(unittest.TestCase):\n    def setUp(self):\n        self.antes = modelo.DB_PATH\n'
+    '        modelo.DB_PATH = "prueba.db"\n    def tearDown(self):\n        os.remove(modelo.DB_PATH)\n'
+    '        modelo.DB_PATH = self.antes\n',
+    'def test_a(tmp_path):\n    db = tmp_path / "biblioteca.db"\n    db.unlink()\n',
+    'import os\ndef test_a(tmpdir):\n    os.remove(str(tmpdir.join("biblioteca.db")))\n',
+    # tempfile guardado en una variable o abierto con «with»
+    'import os, tempfile, unittest\nclass T(unittest.TestCase):\n    def setUp(self):\n'
+    '        self.tmp = tempfile.TemporaryDirectory()\n        self.db = os.path.join(self.tmp.name, "biblioteca.db")\n'
+    '    def tearDown(self):\n        os.remove(self.db)\n',
+    'import tempfile\nfrom pathlib import Path\ndef test_a():\n    t = tempfile.TemporaryDirectory()\n'
+    '    d = Path(t.name).resolve()\n    (d / "sub" / "biblioteca.db").unlink()\n',
+    'import os, tempfile\ndef test_a():\n    with tempfile.TemporaryDirectory() as d:\n'
+    '        os.remove(os.path.join(d, "biblioteca.db"))\n',
+)
+
 REGISTRO = '''from flask import Flask, request, render_template
 from werkzeug.security import generate_password_hash
 app = Flask(__name__)
@@ -95,6 +136,7 @@ class Base(unittest.TestCase):
 
     def proyecto(self, **archivos_: str) -> list[Path]:
         for nombre, texto in archivos_.items():
+            (self.dir / f"{nombre}.py").parent.mkdir(parents=True, exist_ok=True)
             (self.dir / f"{nombre}.py").write_text(texto, encoding="utf-8")
         return archivos(self.dir, ".py")
 
@@ -126,6 +168,45 @@ class TestsBorranLaBase(Base):
 
     def test_borrar_un_csv_no_es_borrar_la_base(self):
         self.assertEqual(self.errores(models=MODELS, test_app=TEST_CSV), [])
+
+    def test_la_ruta_que_la_prueba_importa_de_la_app(self):
+        [e] = self.errores(modelo=MODELO_RUTA, test_biblioteca=TEST_IMPORTADA)
+        self.assertIn("test_biblioteca.py:8 borra biblioteca.db", e)
+
+    def test_por_el_modulo_o_con_otro_nombre(self):
+        for prueba in ("import os\nimport modelo as m\ndef test_a():\n    os.remove(m.DB_PATH)\n",
+                       "from modelo import DB_PATH as RUTA\ndef test_a():\n    RUTA.unlink()\n",
+                       "from modelo import *\ndef test_a():\n    DB_PATH.unlink()\n"):
+            with self.subTest(prueba=prueba):
+                self.assertEqual(len(self.errores(modelo=MODELO_RUTA, test_a=prueba)), 1)
+
+    def test_desde_un_paquete_y_en_conftest(self):
+        for prueba in (TEST_IMPORTADA.replace("from modelo", "from app.db"),
+                       "from app import db\ndef test_a():\n    db.DB_PATH.unlink()\n",
+                       "import app.db\ndef test_a():\n    app.db.DB_PATH.unlink()\n",
+                       "from ..app.db import DB_PATH\ndef test_a():\n    DB_PATH.unlink()\n"):
+            with self.subTest(prueba=prueba):
+                self.assertEqual(len(self.errores(**{"app/db": MODELO_RUTA, "tests/conftest": prueba})), 1)
+
+    def test_la_ruta_que_la_app_trae_de_otro_modulo_o_con_tipo(self):
+        tipada = MODELO_RUTA.replace("DB_PATH =", "DB_PATH: Path =")
+        [e] = self.errores(config=tipada, modelo="from config import DB_PATH\n", test_biblioteca=TEST_IMPORTADA)
+        self.assertIn("borra biblioteca.db", e)
+
+    def test_con_la_ruta_de_os_path_join(self):
+        prueba = "import os\nfrom models import DB_PATH\ndef test_a():\n    os.remove(DB_PATH)\n"
+        [e] = self.errores(models=MODELS, test_app=prueba)
+        self.assertIn("borra negocio.db", e)
+
+    def test_si_la_prueba_cambia_la_ruta_no_se_marca(self):
+        for prueba in TESTS_QUE_NO_BORRAN:
+            with self.subTest(prueba=prueba):
+                self.assertEqual(self.errores(modelo=MODELO_RUTA, test_a=prueba), [])
+
+    def test_la_app_que_cambia_su_ruta_en_una_funcion(self):
+        por_modulo = 'import modelo\nmodelo.usar("x")\ndef test_a():\n    modelo.DB_PATH.unlink()\n'
+        self.assertEqual(self.errores(modelo=MODELO_CAMBIABLE, test_a=por_modulo), [])
+        self.assertEqual(len(self.errores(modelo=MODELO_CAMBIABLE, test_a=TEST_IMPORTADA)), 1)
 
     def test_sin_tests_no_hay_nada(self):
         self.assertEqual(self.errores(models=MODELS), [])
