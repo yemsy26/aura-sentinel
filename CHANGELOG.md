@@ -5,6 +5,19 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.71] — 2026-12-27 (la misión ya no se corta si la tarjeta de video se queda sin memoria)
+
+- **Arreglado:** si Basalt se quedaba sin memoria de tarjeta para seguir la conversación (`the KV pool had no room`),
+  la misión se cortaba con un error. Ahora el motor acorta la conversación y sigue, hasta dos veces seguidas; si aun así
+  no cabe, para y dice qué hacer: cerrar otros programas que usen la tarjeta y escribir «continúa».
+- **Cambia:** con los modelos Qwen4 en Basalt, Aura aparta desde el arranque toda la memoria de la conversación
+  (`kv-pool: full`), para que otro programa no se la quite a media misión. La tarjeta se ve más llena desde que
+  se enciende el modelo.
+- **Probado:** pruebas del motor (2879) y de Rust. En una RTX 4060 de 8 GB, Qwen4 con `full` responde, ve imágenes y no
+  va más lento que antes.
+- **No probado:** el error no se volvió a producir en la medición, así que el reintento solo está comprobado con un
+  error simulado. El modo grande, al planificar, todavía no reintenta.
+
 ## [4.13.70] — 2026-12-27 (instala Basalt 0.11.0)
 
 - **Cambia:** **Instalar Basalt** instala ahora **Basalt 0.11.0-ada.4** (antes 0.7.2-ada.6) y prepara su entorno de
