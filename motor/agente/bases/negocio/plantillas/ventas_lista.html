@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block titulo %}Ventas{% endblock %}
+{% block contenido %}
+<div class="titulo"><h1>Ventas</h1><a class="boton" href="{{ url_for('ventas.nueva') }}">Nueva venta</a></div>
+<form method="get" class="filtro">
+  <label>Desde <input type="date" name="desde" value="{{ desde }}"></label>
+  <label>Hasta <input type="date" name="hasta" value="{{ hasta }}"></label>
+  <button class="secundario">Ver</button>
+</form>
+<p class="total">Total: {{ total|dinero }}</p>
+{% if ventas %}
+<div class="tabla"><table>
+  <thead><tr><th>Venta</th><th>Fecha</th><th>Vendió</th><th>Pago</th><th class="num">Total</th></tr></thead>
+  <tbody>
+  {% for v in ventas %}
+  <tr {% if v.anulada %}class="anulada"{% endif %}>
+    <td><a href="{{ url_for('ventas.detalle', venta_id=v.id) }}">N.º {{ v.id }}</a>{% if v.anulada %} <span class="estado cancelado">anulada</span>{% endif %}</td>
+    <td>{{ v.fecha }}</td><td>{{ v.vendedor }}</td><td>{{ v.medio }}</td><td class="num">{{ v.total|dinero }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">No hay ventas en esas fechas.</p>
+{% endif %}
+{% endblock %}

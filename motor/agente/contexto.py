@@ -35,6 +35,8 @@ COLA = 6  # mensajes recientes que nunca se tocan
 MARCA_RECORTE = "[...resultado antiguo recortado]"  # escribir y editar no la dejan llegar a un archivo
 PARTE_AVANCE = 0.1  # de la ventana: lo que pueden ocupar los resúmenes guardados (se sueltan los más antiguos)
 OTRA_ORDEN = "(Lo anterior es de órdenes anteriores del usuario.)"
+AVISO_MEMORIA = ("\n\nAVISO: esto es un resumen; un dato exacto de antes (número, nombre, línea) puede faltar o estar mal. "
+                 "Si necesitas uno, llama a recordar(consulta) o vuelve a leer el archivo antes de usarlo: no lo supongas.")
 
 
 def _largo(m: dict) -> int:
@@ -58,6 +60,7 @@ class Contexto:
         self.avance: list[str] = []  # un resumen por compactación, tal como salió
         self._resumido = None  # el mensaje que dejó la última: su contenido ya está en `avance`
         self._anexado = None  # (mensaje, texto) que añadió la última compactación y quita la siguiente
+        self.memoria = None  # memoria_stratum.Memoria si está activada
 
     # ---- medición ----
     def tokens(self, mensajes=None) -> int:
@@ -80,6 +83,8 @@ class Contexto:
     # ---- historial ----
     def usuario(self, texto: str, nueva: bool = True) -> None:
         """Con nueva=False («continúa») la tarea sigue siendo la que era."""
+        if self.memoria:
+            self.memoria.usuario(texto)
         if nueva:
             self.tarea, self.anadidos = texto, []
             if self.avance and self.avance[-1] != OTRA_ORDEN:
@@ -95,6 +100,8 @@ class Contexto:
         self.mensajes, self.tarea, self.anadidos, self.lecciones = self.mensajes[:1], "", [], ""
         self.tras_compactar = 0
         self.avance, self._resumido, self._anexado = [], None, None
+        if self.memoria:
+            self.memoria.olvidar_conversacion()
 
     def asistente(self, contenido: str, llamadas: list) -> None:
         m = {"role": "assistant", "content": contenido or ""}
@@ -106,6 +113,8 @@ class Contexto:
 
     def herramienta(self, id_llamada: str, resultado: str) -> None:
         self.mensajes.append({"role": "tool", "tool_call_id": id_llamada, "content": resultado})
+        if self.memoria:
+            self.memoria.resultado(id_llamada, resultado, self.mensajes)
 
     def reparar(self) -> None:
         """Tras una interrupción: toda llamada de herramienta debe tener su resultado."""
@@ -137,6 +146,8 @@ class Contexto:
             self._acortar_antiguos(2)  # los archivos ya están en disco: no hace falta su contenido
         if self.tokens() > self.ventana * 0.45 or forzar:
             self._resumir(llm, plan)
+        if self.memoria:  # tras resumir o recortar, Aura busca por el modelo; los errores quedan los últimos
+            anexo = (self.memoria.pistas(self.peticion()) or "") + anexo
         if anexo:  # fuera del resumen y sin recortar, al final: es lo último que lee el modelo
             ultimo = next((m for m in reversed(self.mensajes[1:]) if m["role"] in ("tool", "user")), None)
             if ultimo:
@@ -203,6 +214,7 @@ class Contexto:
         progreso = "\n\n".join(self.avance)
         nuevo = {"role": "user", "content": (f"TAREA: {self.peticion()}{self.perfil}{self.lecciones}"
                                              f"\n\nPROGRESO HASTA AHORA ({titulo}):\n{progreso}"
-                                             f"\n\nPLAN Y ESTADO:\n{plan or '(sin plan)'}\n\nContinúa desde donde quedaste.")}
+                                             f"\n\nPLAN Y ESTADO:\n{plan or '(sin plan)'}"
+                                             f"{AVISO_MEMORIA if self.memoria else ''}\n\nContinúa desde donde quedaste.")}
         self.mensajes = [self.mensajes[0], nuevo] + self.mensajes[corte:]
         self._resumido = nuevo

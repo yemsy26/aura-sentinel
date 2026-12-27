@@ -73,6 +73,12 @@ class ClavesEnTests(unittest.TestCase):
         (vacio / "app.py").write_text("print('hola')\n", encoding="utf-8")
         self.assertEqual(claves_inventadas(vacio, "contraseña `secreta99`"), "")  # el proyecto no da ninguna: no se sabe
 
+    def test_la_que_se_cifra_al_crear_el_usuario_la_crea_el_programa(self):  # m4335: acceso.cifrar("...") y los tests
+        self.escribir("app.py", 'ejecutar("INSERT INTO usuarios (usuario, clave) VALUES (?, ?)", ("dueno", '
+                                'acceso.cifrar("fabrica123")))\n')
+        self.escribir("test_app.py", 'entrar(cliente, "dueno", "fabrica123")\nclave = "fabrica123"\n')
+        self.assertEqual(claves_inventadas(self.dir, "Entra con `dueno`, contraseña `fabrica123`"), "")
+
     def test_la_inventada_que_no_esta_en_ningun_sitio_da_el_mensaje_de_antes(self):
         self.escribir("app.py", APP)
         self.escribir("test_app.py", TEST)
@@ -94,6 +100,18 @@ class ClavesEnTests(unittest.TestCase):
         self.assertIn("empleado123", claves_del_proyecto(self.dir))
         self.assertNotIn("empleado123", claves_del_proyecto(self.dir, sin_tests=True))
         self.assertIn("admin123", claves_del_proyecto(self.dir, sin_tests=True))
+
+
+    def test_la_contrasena_sin_comillas_tambien_se_comprueba(self):
+        # m4329: «Usuario inicial: admin / <clave>» sin comillas, con una clave que no servía para entrar
+        self.escribir("app.py", APP)
+        for frase in ("3. **Usuario inicial**: admin / inventada77 (cambiar)", "**Contraseña:** inventada77."):
+            with self.subTest(frase=frase):
+                self.assertIn("«inventada77»", claves_inventadas(self.dir, frase))
+        for frase in ("**Usuario inicial**: admin / admin123", "Contraseña: admin123.", "Contraseña: la del README",
+                      "Usuario: empleado1", "Acceso: http://127.0.0.1:5050", "Clave foránea en la tabla: id_1"):
+            with self.subTest(frase=frase):
+                self.assertEqual(claves_inventadas(self.dir, frase), "")
 
 
 if __name__ == "__main__":

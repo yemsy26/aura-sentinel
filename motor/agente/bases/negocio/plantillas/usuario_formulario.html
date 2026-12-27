@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block titulo %}{{ 'Editar usuario' if persona else 'Nuevo usuario' }}{% endblock %}
+{% block contenido %}
+{% set soy_yo = persona and persona.id|string == current_user.get_id() %}
+<h1>{{ 'Editar usuario' if persona else 'Nuevo usuario' }}</h1>
+<form method="post" class="tarjeta angosta campos">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Nombre <input name="nombre" required maxlength="80" value="{{ persona.nombre if persona else '' }}"></label>
+  <label>Usuario (para entrar) <input name="usuario" required maxlength="30" value="{{ persona.usuario if persona else '' }}" autocomplete="off"></label>
+  {% if not soy_yo %}
+  <label>Puesto <select name="rol">{% for clave_rol, texto_rol in puestos.items() %}<option value="{{ clave_rol }}" {% if (persona and persona.rol == clave_rol) or (not persona and clave_rol == 'cajero') %}selected{% endif %}>{{ texto_rol }}</option>{% endfor %}</select></label>
+  {% endif %}
+  <label>Sucursal <select name="sucursal_id"><option value="">Todas (solo el dueño)</option>{% for s in abiertas %}<option value="{{ s.id }}" {% if persona and persona.sucursal_id == s.id %}selected{% endif %}>{{ s.nombre }}</option>{% endfor %}</select></label>
+  {% if not soy_yo %}
+  <label>{{ 'Clave nueva (déjala vacía para no cambiarla)' if persona else 'Clave (8 o más)' }} <input type="password" name="clave" minlength="8" autocomplete="new-password" {% if not persona %}required{% endif %}></label>
+  {% endif %}
+  <button>Guardar usuario</button>
+</form>
+<p><a href="{{ url_for('usuarios.lista') }}">Volver a los usuarios</a></p>
+{% endblock %}

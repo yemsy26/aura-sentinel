@@ -45,10 +45,12 @@ class TestVerificarPython(Base):
             "def main():\n    j = Juego()\n    j.colisiones([1], [1])\n    print(j.puntos)\n\n"
             "if __name__ == '__main__':\n    main()\n"))
         self.escribir("test_main.py", "import os\n\ndef test_nada():\n    assert os.sep\n")
+        self.escribir("tests/__init__.py", "")
         informe, _errores = verificar(self.dir, sys.executable, segundos=6)
         self.assertIn("golpes", informe)                     # ruff F841
         self.assertIn("mostrar_menu", informe)               # vulture: método nunca usado
         self.assertIn("NO prueba tu código", informe)        # test falso
+        self.assertNotIn("__init__.py no importa", informe)
         self.assertIn("main.py se ejecuta sin errores", informe)
 
     def test_clase_nunca_usada_es_error_y_decorada_no(self):
@@ -57,6 +59,14 @@ class TestVerificarPython(Base):
         informe, _errores = verificar(self.dir, sys.executable)
         self.assertIn("clase 'Jugador' NUNCA se usa", informe)
         self.assertNotIn("'listar'", informe)
+
+    def test_lo_que_pinta_la_plantilla_no_esta_sin_usar(self):
+        self.escribir("app.py", "class Usuario:\n    def __init__(self):\n        self.de_fabrica = True\n"
+                                "        self.sobrante = 1\n\nif __name__ == '__main__':\n    print(Usuario())\n")
+        self.escribir("templates/base.html", "{% if current_user.de_fabrica %}<p>aviso</p>{% endif %}")
+        informe, _errores = verificar(self.dir, sys.executable)
+        self.assertNotIn("'de_fabrica'", informe)
+        self.assertIn("'sobrante'", informe)
 
     def test_error_en_ejecucion_y_nombre_indefinido(self):
         self.escribir("main.py", "def main():\n    print(valor_inexistente)\n\nif __name__ == '__main__':\n    main()\n")

@@ -37,6 +37,8 @@ OPCION = re.compile(r"^(?:(?:/[a-z](?::\w*)?)+|-[rfdv]+|-(?:recurse|force|path|l
 SEPARADOR = re.compile(r"""("[^"]*"|'[^']*')|(&&|\|\||&)""")
 SIN_SALIDA = re.compile(r"\s*[12]?>\s*(?:nul\b|&[12])", re.IGNORECASE)
 SCRIPT = re.compile(r"""(?<![\w.-])((?:[\w.:-]+[\\/])*[\w.-]+\.(?:py|[cm]?js))(?![\w.-])|(?<=\s-m\s)([\w.]+)""")
+CORRE = re.compile(r"""\b(?:python[\d.]*w?|py)(?:\.exe)?["']?\s+(?:-[XW]\s+\S+\s+|-[\w.]+\s+)*"""
+                   r"""("[^"]+\.py"|'[^']+\.py'|[^\s"'&|<>;()-][^\s"'&|<>;()]*\.py)(?![\w.])""", re.IGNORECASE)
 PRUEBAS = re.compile(r"\b(?:unittest|pytest|node\s+--test)\b")
 ARCHIVO_PRUEBA = re.compile(r"^(?:test.*\.py|.*_test\.py|conftest\.py|.*\.(?:test|spec)\.[cm]?js)$", re.IGNORECASE)
 
@@ -48,6 +50,48 @@ def _clave(p: Path, raiz: Path) -> str:
 REDIRIGE = re.compile(r"""(>>?)\s*("[^"]+"|'[^']+'|[^\s&|<>()]+)""")
 PISA = re.compile(r"(?<![\w.\\/-])(move|mv|ren|rename|copy|cp|xcopy|move-item|rename-item|copy-item|cpi|mi|"
                   r"set-content|clear-content|add-content|out-file)\s+([^&|<>\r\n]+)", re.IGNORECASE)
+
+
+def carpetas_de(linea: str, raiz: Path) -> list[Path]:
+    """La raíz y las carpetas a las que la línea entra con «cd»: una ruta relativa puede partir de cualquiera."""
+    bases = [raiz]
+    for m in CAMBIA.finditer(linea):
+        bases.append(Path(os.path.abspath(bases[-1] / os.path.expandvars(m.group(1).strip().strip("\"'")))))
+    return bases
+
+
+def corridos(linea: str, raiz: Path):
+    """Los .py que la línea le pasa a Python y que existen."""
+    bases = carpetas_de(linea, raiz)
+    for m in CORRE.finditer(linea):
+        for base in bases:
+            ruta = Path(os.path.abspath(base / m.group(1).strip("\"'")))
+            if ruta.is_file():
+                yield ruta
+
+
+def nombrados(linea: str, raiz: Path):
+    """Las rutas que nombran los borrados de la línea, con los comodines ya abiertos (None: llegan por una tubería)."""
+    limpia = SIN_SALIDA.sub("", linea)
+    bases = carpetas_de(limpia, raiz)
+    for m in BORRADO.finditer(limpia):
+        destinos, tokens = [], TOKEN.findall(m.group(1))
+        while tokens:
+            t = tokens.pop(0)
+            if t.lower() == "-erroraction" and tokens:
+                tokens.pop(0)
+            elif not (t.startswith("-") or OPCION.match(t)):
+                destinos.append(t.strip("\"'"))
+        if not destinos and m.group(0).startswith("|"):  # lo que llegue por la tubería: no se sabe qué es
+            yield None
+        for texto in destinos:
+            texto = os.path.expanduser(os.path.expandvars(AQUI.sub(".\\\\", texto)))
+            for base in bases:
+                ruta = os.path.abspath(base / texto)
+                if any(c in texto for c in "*?"):
+                    yield from (Path(x) for x in glob.glob(ruta))
+                else:
+                    yield Path(ruta)
 
 
 def negado(p: Path, negados: set[str]) -> bool:
@@ -195,28 +239,7 @@ class Previos:
 
     def borrados(self, linea: str):
         """Lo que ya estaba y los borrados de la línea se llevarían (None: lo que llegue por una tubería)."""
-        limpia = SIN_SALIDA.sub("", linea)
-        bases = [self.raiz]  # tras un «cd», el destino puede ser relativo a cualquiera de ellas
-        for m in CAMBIA.finditer(limpia):
-            bases.append(Path(os.path.abspath(bases[-1] / os.path.expandvars(m.group(1).strip().strip("\"'")))))
-        for m in BORRADO.finditer(limpia):
-            destinos, tokens = [], TOKEN.findall(m.group(1))
-            while tokens:
-                t = tokens.pop(0)
-                if t.lower() == "-erroraction" and tokens:
-                    tokens.pop(0)
-                elif not (t.startswith("-") or OPCION.match(t)):
-                    destinos.append(t.strip("\"'"))
-            if not destinos and m.group(0).startswith("|"):  # lo que llegue por la tubería: no se sabe qué es
-                yield None
-            for texto in destinos:
-                texto = os.path.expanduser(os.path.expandvars(AQUI.sub(".\\\\", texto)))
-                for base in bases:
-                    ruta = os.path.abspath(base / texto)
-                    if any(c in texto for c in "*?"):
-                        yield from (Path(x) for x in glob.glob(ruta) if self._habia(Path(x)))
-                    elif self._habia(Path(ruta)):
-                        yield Path(ruta)
+        yield from (p for p in nombrados(linea, self.raiz) if p is None or self._habia(p))
 
     def sin_lo_propio(self, linea: str) -> str:
         """La línea sin los borrados que solo tocan lo creado en la tarea: lo que queda se sigue mirando."""

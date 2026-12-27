@@ -178,6 +178,9 @@ ES_HASH = re.compile(r"(?i)^(?:\$2[aby]?\$|pbkdf2|scrypt|argon2|sha\d*\$)|^[0-9a
 # «Usuario por defecto: admin / admin123», «Credenciales: admin / 1234», «**Usuario administrador:** `admin` / `admin123`».
 PAREJA_BARRA = re.compile(r"(?i)\b(?:usuario|user|login|credenciales|acceso)\b[^:\n]{0,25}:\s*\**\s*[`'\"]?"
                           r"([A-Za-z][\w.@-]{1,38})[`'\"]?\s*/\s*[`'\"]?([^\s`'\"*/<>()\[\]{},;|:]{3,39})(?![\w.]*\s*:)")
+# «usuario: X / contraseña: Y», como lo escribe el README de la base.
+PAREJA_ETIQUETAS = re.compile(r"(?i)\b(?:usuario|user|login)\b[^:\n]{0,25}:\s*[`'\"]?([A-Za-z][\w.@-]{1,38})[`'\"]?"
+                              r"\s*(?:[/,|·—-]|\by\b)\s*(?:contrase[ñn]a|clave|password)\s*:\s*[`'\"]?([^\s`'\"*/<>()\[\]{},;|:]{3,39})")
 
 
 def _valores_sql(texto: str) -> list[str]:
@@ -214,6 +217,6 @@ def parejas_con_etiqueta_fija(texto: str) -> list[tuple[str, str]]:
         u, c = valores[iu], valores[ic]
         if all(len(v) > 2 and v[0] == v[-1] and v[0] in "'\"" for v in (u, c)):
             parejas.append((u[1:-1], c[1:-1]))
-    parejas += PAREJA_BARRA.findall(texto) + parejas_tabla_md(texto)
+    parejas += PAREJA_BARRA.findall(texto) + PAREJA_ETIQUETAS.findall(texto) + parejas_tabla_md(texto)
     return [(u, c) for u, c in parejas if u != c and len(c) >= 3 and not ES_HASH.search(c)
             and valor_etiquetado(u) and valor_etiquetado(c)]

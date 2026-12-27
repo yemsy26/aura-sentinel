@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import en_curso, grande, lecciones, metricas, seleccion
+from . import base_negocio, caja, en_curso, grande, lecciones, memoria_stratum, metricas, seleccion
 from . import llm as cliente
 from . import mapa as mapa_repo
 from .cierre_honesto import (
@@ -22,7 +22,7 @@ from .cierre_honesto import (
 )
 from .contexto import Contexto
 from .datos_vigilados import pide_borrar
-from .esquemas import ESQUEMA_MAPA, ESQUEMAS, esquemas_mcp
+from .esquemas import ESQUEMA_MAPA, ESQUEMA_RECORDAR, ESQUEMAS, esquemas_mcp
 from .filas_base import bloque_de_datos, filas_cambiadas, lista_de_perdidas
 from .filas_de_prueba import bloque_de_pruebas
 from .herramientas import Herramientas, archivos_pedidos, archivos_por_crear, despachar
@@ -40,21 +40,30 @@ from .llamadas import (
 )
 from .prompts import REGLAS_USUARIO, entorno, sistema
 from .proyecto import IGNORAR, es_codigo, ignorado
+from .readme_miente import respuesta_miente
 from .revision import SIN_RESPUESTA, aprobada, mtime_fuentes, revisar
-from .verificacion import borrados_fuera, claves_inventadas, interfaz_dicha_sin_ver, rutas_inventadas
+from .verificacion import (
+    borrados_fuera,
+    claves_del_proyecto,
+    claves_inventadas,
+    claves_sin_respaldo,
+    interfaz_dicha_sin_ver,
+    interfaz_sin_ver,
+    rutas_inventadas,
+)
 
 ICONOS = {"plan": "PLAN", "paso_hecho": "HECHO", "listar": "ls", "leer": "leer", "buscar": "grep", "escribir": "+",
-          "editar": "~", "ejecutar": ">", "procesos": "ps", "crear_bat": "bat", "web_buscar": "web", "web_leer": "web",
+          "editar": "~", "ejecutar": ">", "procesos": "ps", "herramienta": "caja", "crear_bat": "bat", "web_buscar": "web", "web_leer": "web",
           "investigar": "web", "guia": "guia", "version": "ver", "verificar": "QA", "revisar": "REV",
           "aprender": "nota", "restaurar": "UNDO", "ver_pantalla": "VER", "git": "git", "mapa": "mapa",
-          "plan_partes": "PARTES", "terminar": "FIN", "mcp_listar": "mcp", "mcp_usar": "mcp"}
+          "plan_partes": "PARTES", "terminar": "FIN", "mcp_listar": "mcp", "mcp_usar": "mcp", "recordar": "mem"}
 ARG_VISIBLE = ("ruta", "comando", "consulta", "pregunta", "url", "nombre", "patron", "tema", "paquete", "accion",
                "numero", "enfoque")
 ES_ERROR = (r"(exit=[1-9-]|ERROR|TIMEOUT|RECHAZADO|Argumentos|VERIFICACIÓN \([^)]*\): [1-9]|VISUAL: PROBLEMAS|"
             r"'buscar' aparece|"
             r"REVISIÓN:(?=[\s\S]*CAMBIOS NECESARIOS))")
 # Tras estas herramientas el IDE refresca el editor y el árbol de archivos (modo --json).
-CAMBIAN_ARCHIVOS = {"escribir", "editar", "crear_bat", "restaurar", "ejecutar", "git", "mcp_usar"}
+CAMBIAN_ARCHIVOS = {"escribir", "editar", "crear_bat", "restaurar", "ejecutar", "herramienta", "git", "mcp_usar"}
 AVISO_MAPA = "\n\n(Repositorio grande: mira mapa() antes de listar o leer archivos.)"
 RETOMA = ("\n\nTAREA EN CURSO (la pidió el usuario antes y esta conversación empieza de nuevo):\n{tarea}\n\n"
           "PLAN Y ESTADO:\n{plan}\n\nMira primero lo que ya hay en la carpeta y sigue desde ahí; no rehagas lo hecho.")
@@ -78,7 +87,7 @@ def aviso_herramienta(resultado: str) -> str:
     return (f"\n[AVISO: {m[1]} es una herramienta tuya, no un módulo de Python: tus scripts no pueden usarla. Quita el import, "
             f"haz que el script solo escriba el archivo o lea el resultado, y llama tú a {m[1]} entre un script y otro.]" if m else "")
 APROBAR_PLAN = "Aprobar y empezar"
-DEPENDEN_DEL_ESTADO = {"ejecutar", "leer", "listar", "buscar", "procesos", "verificar", "revisar", "paso_hecho",
+DEPENDEN_DEL_ESTADO = {"recordar", "ejecutar", "herramienta", "leer", "listar", "buscar", "procesos", "verificar", "revisar", "paso_hecho",
                        "ver_pantalla", "git", "resolver_sat"}
 
 
@@ -128,7 +137,8 @@ class Agente:
         self.h = Herramientas(raiz, max_chars, cfg["timeout_comando"], confirmar)
         self.h.cfg_llm = cfg  # ver_pantalla consulta al mismo servidor/modelo
         # + mapa en repos grandes y las de mcp.json (se deciden al empezar un mandato; las de un servidor apagado se quitan)
-        self.esquemas = ESQUEMAS
+        self.h.memoria = memoria_stratum.crear(cfg, self.h.raiz, self.h.dir_agente, ventana, max_chars)
+        self.esquemas = [*ESQUEMAS, ESQUEMA_RECORDAR] if self.h.memoria else ESQUEMAS
         self.tokens_herr = len(json.dumps(self.esquemas, ensure_ascii=False)) // 3 + 400
         self.con_mapa = self.mcp_meta = False
         self.mcp_ofrecidos: set[str] = set()  # servidores MCP ya ofrecidos; los demás esperan a una tarea que los pida
@@ -137,6 +147,7 @@ class Agente:
         self.requisitos_parte = ""  # modo grande: lo que la revisión debe exigir en la parte en curso
         self.entorno = entorno()
         self.ctx = Contexto(ventana, sistema(self.h.raiz, ventana, self.entorno), self.tokens_herr)
+        self.ctx.memoria = self.h.memoria
         self.registro = self.h.dir_agente / "registro.log"
         self.h.dir_agente.mkdir(exist_ok=True)
         self._ultimo_progreso = 0.0
@@ -147,6 +158,7 @@ class Agente:
         self._rutas_avisadas: set[str] = set()
         self._interfaz_avisada = False
         self._entorno_avisado = self._sin_probar_avisado = False
+        self._respuesta_avisada = False
         self._cifras_avisadas: set[str] = set()  # contradicciones de pruebas ya devueltas al modelo (una vez cada una)
         self.revisiones = 0
         self.sin_revisor = False  # el revisor no contestó en esta tarea: el cierre lo dice
@@ -302,7 +314,7 @@ class Agente:
             self.emitir("paso", **evento)
             if nombre in CAMBIAN_ARCHIVOS:  # rutas vacías = refrescar todo el árbol
                 ruta = args.get("ruta") or args.get("nombre")
-                self.emitir("archivos", rutas=[str(ruta)] if ruta and nombre not in ("ejecutar", "git") else [])
+                self.emitir("archivos", rutas=[str(ruta)] if ruta and nombre not in ("ejecutar", "herramienta", "git") else [])
             return
         print(f"  [{paso}] {color(ICONOS.get(nombre, nombre), 'cian')} {visible[:90]}  "
               f"{color('-> ' + primera[:110], 'rojo' if malo else 'gris')}")
@@ -448,6 +460,23 @@ class Agente:
             if self.al_indicar:
                 self.al_indicar()
 
+    def _poner_base(self, texto: str) -> str:
+        """Un sistema de negocio en una carpeta sin código parte de la base probada, no de cero."""
+        if not base_negocio.corresponde(texto, self.h.raiz):
+            return ""
+        try:
+            creados = base_negocio.copiar(self.h.raiz)
+        except OSError as e:
+            self._salida("aviso", f"No pude copiar la base de negocio: {e}")
+            return ""
+        if not creados:  # instalación sin la base: se sigue como antes
+            return ""
+        for p in creados:  # antes de nueva_tarea: cuentan como de Aura y borrarlos pide permiso
+            self.h.autoria.anotar(p)
+        self._salida("aviso", f"La carpeta no tenía código: puse una base de negocio ya probada ({len(creados)} "
+                              "archivos) para partir de ella.")
+        return base_negocio.mensaje()
+
     def _preparar(self, texto: str, max_pasos: int | None, requeridos: set[str] | None, etiqueta: str) -> _Marcha:
         """Deja el contexto y las herramientas listos para una tarea nueva o para seguir la anterior."""
         anadido = en_curso.seguimiento(texto)
@@ -482,6 +511,9 @@ class Agente:
         # (su prefijo sigue en la caché del servidor) y no ocupan sitio las que no tienen que ver.
         if not sigue:
             self.ctx.lecciones = lecciones.para_tarea(texto, self.h.raiz)
+            if max_pasos is None and self.cfg.get("base_negocio", True):  # con las lecciones: sobrevive al resumen
+                self.ctx.lecciones += self._poner_base(texto)
+            self.ctx.lecciones += caja.aviso_de_tarea(texto)
             self.ctx.mensajes[-1]["content"] += self.ctx.lecciones
         if requeridos is not None:
             self.requeridos = set(requeridos)
@@ -489,7 +521,7 @@ class Agente:
             self.requeridos |= nuevos  # 'continúa' conserva los de la tarea en curso
         else:
             self.requeridos = nuevos
-            self._entorno_avisado = self._sin_probar_avisado = False
+            self._entorno_avisado = self._sin_probar_avisado = self._respuesta_avisada = False
         if max_pasos is None and en_curso.seguimiento(self.ctx.tarea) != "":
             en_curso.guardar(self.h.dir_agente, self.ctx.tarea, self.ctx.anadidos, self.requeridos, self.ctx.lecciones)
         por_aprobar = self.revisar_plan and max_pasos is None and self.responder is not None and not sigue
@@ -734,7 +766,9 @@ class Agente:
         previos = self.h.previos
         previos.cargar()
         perdidas = previos.perdidas(filas_cambiadas(self.h.raiz, previos.filas))
-        return self.h.vigia.para_el_cierre(perdidas) + bloque_de_datos({}, perdidas, previos.copias)
+        quitadas = self.h.pruebas_quitadas()
+        ojo = f"[OJO: pruebas que fallaban y ya no existen: {', '.join(quitadas[:4])}.]\n" if quitadas else ""
+        return self.h.vigia.para_el_cierre(perdidas) + bloque_de_datos({}, perdidas, previos.copias) + ojo
 
     def _datos(self) -> str:
         """Las filas que la tarea dejó en la base real del proyecto."""
@@ -752,12 +786,37 @@ class Agente:
             return None
         return v.get("hechos", {}).get("pruebas") or {}
 
-    def _sin_probar(self) -> list[str]:
+    def _vaciadas(self) -> list[str]:
+        """Las pruebas que se saltan siempre, de los archivos que tocó esta tarea (las que ya estaban así no son suyas)."""
+        def tocada(prueba: str) -> bool:
+            try:
+                return (self.h.raiz / prueba.split("::")[0]).stat().st_mtime > self.h.previos.desde
+            except OSError:
+                return False
+        return [p for p in (self._hechos_de_pruebas() or {}).get("vaciadas", []) if tocada(p)]
+
+    def _sin_probar(self, clave: str = "sin_probar") -> list[str]:
         """Lo que la última verificación, si está al día, no pudo probar: la venta, un rol, lo de dentro de la web."""
         v = self.h.verificacion
         if v["paso"] < self.h.paso_escritura or v["paso"] < self.inicio_tarea:
             return []
-        return v.get("hechos", {}).get("sin_probar") or []
+        return v.get("hechos", {}).get(clave) or []
+
+    def _respuesta_miente(self, resumen: str) -> list[str]:
+        """Lo que el resumen dice del programa (datos, puerto, dónde está la clave) y no es verdad."""
+        return respuesta_miente(self.h.raiz, resumen, claves_del_proyecto(self.h.raiz, sin_tests=True, con_env=True))
+
+    def _resumen_sin_respaldo(self, resumen: str) -> list[str]:
+        """Contraseñas e interfaz que el resumen da por buenas. La puerta de terminar las rechaza, pero a la válvula se llega
+        sin pasar por ella (m4336: se agotaron los rechazos y estas dos no se miraron), así que también van en el estado."""
+        malas, solo_tests, _ = claves_sin_respaldo(self.h.raiz, resumen)
+        dichos = []
+        if claves := malas + solo_tests:
+            dichos.append(f"la contraseña {', '.join(f'«{c}»' for c in claves)} que da el resumen no la crea el programa: con "
+                          "ella puede que no puedas entrar")
+        if interfaz_sin_ver(self.h.raiz, resumen, getattr(self.h, "vistas", [])):
+            dichos.append("el resumen da la interfaz por verificada, pero no se vio ninguna pantalla de dentro (tras entrar)")
+        return dichos
 
     def _estado_del_cierre(self, resumen: str) -> str:
         """Delante del resumen del modelo: lo que el motor midió y sigue sin resolver (o que todo lo medido está bien).
@@ -774,6 +833,9 @@ class Agente:
             "\n".join([self.ctx.tarea or "", *self.ctx.anadidos]), [t for f in previos.filas.values() for t in f])
         if not pidio_borrar and (falta := previos.perdidas(filas_cambiadas(self.h.raiz, previos.filas))):
             pendientes.append(f"faltan datos que estaban en la base al empezar: {lista_de_perdidas(falta)}")
+        if quitadas := self.h.pruebas_quitadas():
+            pendientes.append("pruebas que fallaban y ya no existen (quitadas o renombradas), así que lo que comprobaban "
+                              "puede seguir roto: " + ", ".join(quitadas[:4]))
         if self.h.paso_escritura >= self.inicio_tarea and self._mtime_codigo() > 0:
             v = self.h.verificacion
             if v["paso"] < self.h.paso_escritura or v["paso"] < self.inicio_tarea:
@@ -782,20 +844,26 @@ class Agente:
                 pendientes.append(f"verificar deja {v['errores']} error(es) sin resolver: " + " | ".join(pendientes_de_verificar(v["informe"])))
             else:
                 bien.append("verificar sin errores")
-            pendientes += [f"el motor no pudo probar {x}" for x in self._sin_probar()[:4]]
+            sin = self._sin_probar()[:4] + self._sin_probar("sin_probar_servidor")[:2]  # lo del servidor se dice, no se rechaza
+            pendientes += [f"el motor no pudo probar {x}" for x in sin]
             pruebas = self._hechos_de_pruebas()
             if pruebas:
                 if pruebas.get("fallan"):
                     pendientes.append(f"pruebas: {pruebas['fallan']} fallan y {pruebas.get('pasan', 0)} pasan")
                 elif pruebas.get("corridas") and pruebas.get("pasan"):
                     con = f" con {c}" if (c := self.h.entorno_usado()) else ""
-                    bien.append(f"{pruebas['pasan']} pruebas pasan{con}" if pruebas["pasan"] != 1 else f"1 prueba pasa{con}")
+                    saltan = f" ({s} saltadas, sin comprobar)" if (s := pruebas.get("saltadas")) else ""
+                    bien.append((f"{pruebas['pasan']} pruebas pasan{con}" if pruebas["pasan"] != 1 else f"1 prueba pasa{con}") + saltan)
+                if (vacias := self._vaciadas()):
+                    pendientes.append(f"{len(vacias)} prueba(s) se saltan siempre y no comprueban nada: " + ", ".join(vacias[:4]))
                 for rel in pruebas.get("sin_recoger", [])[:3]:
                     pendientes.append(f"{rel} tiene pruebas que nadie ejecuta (nombre no recogido por pytest)")
             previa = self._revision_previa()
             if previa and not previa["aprobado"]:
                 pendientes.append("la última revisión independiente pidió cambios y no quedó aprobada")
             pendientes += [f"el resumen no coincide con lo medido: {c}" for c in contradicciones_de_pruebas(resumen, pruebas)]
+            pendientes += self._respuesta_miente(resumen)
+            pendientes += self._resumen_sin_respaldo(resumen)
         for que, (paso_visto, dicho) in list(getattr(self.h, "vistas_mal", {}).items())[:3]:
             if paso_visto < self.inicio_tarea:
                 continue
@@ -872,6 +940,8 @@ class Agente:
                           "y corrige solo eso con editar. Si no la encuentras, usa web_buscar con el error.]")
         if nombre == "plan" and (olvidados := [f for f in self.requeridos if f.lower() not in resultado.lower()]):
             aviso += f"\n[AVISO: el usuario pidió {', '.join(sorted(olvidados))} y el plan no lo incluye. Corrige el plan.]"
+        if nombre in CAMBIAN_ARCHIVOS:  # m4334: reescribió las pruebas sin la que fallaba y nada lo dijo
+            aviso += self.h.aviso_quitadas()
         # m4172: revisar() aprobaba y la tarea seguía sin llamar a terminar hasta el tope de pasos.
         if nombre == "revisar":
             m.desde_aprobado = 0 if aprobada(resultado) else -1
@@ -916,6 +986,18 @@ class Agente:
     def _puede_terminar(self, rechazos: int, paso: int, resumen: str = "") -> str:
         """Puerta de calidad: lo que un agente avanzado comprueba antes de decir 'hecho'."""
         if rechazos >= 4:
+            # La válvula deja salir, pero no sin mirar (m4326: lo escrito tras el 4.º rechazo no lo verificó nadie).
+            escrito = self.h.paso_escritura
+            if escrito >= self.inicio_tarea and escrito > self.h.verificacion["paso"] and self._mtime_codigo() > 0:
+                try:
+                    informe = self.h.verificar_cmd()
+                except Exception as e:
+                    self._log(f"No se pudo verificar al cerrar: {type(e).__name__}: {e}")
+                    return ""
+                self._mostrar(paso, "verificar", {}, informe)
+                if rechazos == 4 and self.h.verificacion["errores"] > 0:  # un aviso más, nunca un bucle
+                    return ("RECHAZADO: lo que cambiaste después de la última verificación dejó errores. "
+                            "Corrígelos:\n" + informe)
             return ""
         faltan = [f for f in sorted(self.requeridos) if not self._existe(f)]
         if faltan:
@@ -960,6 +1042,16 @@ class Agente:
             # registro.log corta cada llamada a 300 caracteres: sin el resumen entero no se podía saber si fue justo.
             self._log("RESUMEN RECHAZADO (contraseña):\n" + resumen)
             return "RECHAZADO: " + malas
+        if (escribio and not self._respuesta_avisada and (falsos := self._respuesta_miente(resumen))):
+            self._respuesta_avisada = True  # una vez: si el motor se equivoca, la segunda pasa con el pendiente arriba
+            self._log("RESUMEN RECHAZADO (no coincide con el programa):\n" + resumen)
+            return ("RECHAZADO: " + "; ".join(falsos) + ". Mira en el código qué crea de verdad el programa, corrige el resumen "
+                    "(y el README si dice lo mismo) y vuelve a llamar a terminar.")
+        if escribio and (vacias := [p for p in self._vaciadas() if p not in self._cifras_avisadas]):
+            self._cifras_avisadas.update(vacias)  # una vez: si de verdad no se puede probar, la segunda pasa con el pendiente
+            return ("RECHAZADO: estas pruebas se saltan siempre (skip sin condición), así que no comprueban nada: "
+                    + ", ".join(vacias[:8]) + ". Haz que corran de verdad (arregla sus datos o el programa), verifica y "
+                    "vuelve a llamar a terminar. Si no se puede, di en el resumen qué quedó sin probar.")
         if escribio and (cifras := [c for c in contradicciones_de_pruebas(resumen, self._hechos_de_pruebas())
                                     if c not in self._cifras_avisadas]):
             self._cifras_avisadas.update(cifras)  # una vez cada una: si el motor se equivoca, la segunda pasa
@@ -980,8 +1072,8 @@ class Agente:
             self._sin_probar_avisado = True  # una sola vez: si de verdad no se puede probar, la segunda pasa con pendientes
             self._log("SIN PROBAR: " + " | ".join(sin))
             return ("RECHAZADO: verificar no pudo probar " + "; ni ".join(sin[:4]) + ". No lo des por bueno: haz tú ese recorrido "
-                    "como lo haría esa persona, empezando por lo que hace falta antes (dar de alta un producto o su stock desde la "
-                    "propia web, entrar con esa cuenta), y arregla solo lo que falle de verdad; no metas datos ni cambies el programa "
+                    "como lo haría esa persona, empezando por lo que hace falta antes (lo que cada aviso dice que falta, creado desde la "
+                    "propia web, o entrar con esa cuenta), y arregla solo lo que falle de verdad; no metas datos ni cambies el programa "
                     "solo para que la prueba del motor pase. Si ya lo comprobaste y funciona, vuelve a llamar a terminar diciendo "
                     "cómo lo probaste; quedará anotado como pendiente de comprobar.")
         if not escribio and self._es_revision() and (rutas := [r for r in rutas_inventadas(self.h.raiz, resumen)
@@ -1073,6 +1165,7 @@ class Agente:
     def nuevo_contexto(self) -> None:
         """Contexto limpio con el mismo prompt de sistema (el prefijo sigue en la caché del servidor)."""
         self.ctx = Contexto(self.llm.contexto, self.ctx.mensajes[0]["content"], self.tokens_herr)
+        self.ctx.memoria = self.h.memoria
 
     def _estado(self) -> str:
         return (f"{self.h.plan_texto() or '(sin plan)'}\n\nARCHIVOS DEL PROYECTO (nombres reales: úsalos tal cual):\n"

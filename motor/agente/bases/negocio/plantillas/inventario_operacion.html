@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% set titulos = {'compra': 'Registrar compra', 'produccion': 'Registrar producción', 'merma': 'Registrar merma', 'ajuste': 'Ajustar conteo'} %}
+{% block titulo %}{{ titulos[operacion] }}{% endblock %}
+{% block contenido %}
+<h1>{{ titulos[operacion] }}</h1>
+{% if productos %}
+<form method="post" class="tarjeta angosta campos">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Producto <select name="producto_id" required><option value="">Elige...</option>{% for p in productos %}<option value="{{ p.id }}">{{ p.nombre }} (hay {{ p.cantidad|cant }} {{ p.unidad }})</option>{% endfor %}</select></label>
+  {% if operacion == 'compra' %}
+  <label>Cantidad que entra <input type="number" name="cantidad" min="0.0001" step="any" required></label>
+  <label>Cuánto se pagó en total <input type="number" name="pagado" min="0" step="0.01" required></label>
+  {% endif %}
+  {% if operacion == 'produccion' %}
+  <label>Cantidad producida <input type="number" name="cantidad" min="0.0001" step="any" required></label>
+  {% endif %}
+  {% if operacion == 'merma' %}
+  <label>Cantidad perdida <input type="number" name="cantidad" min="0.0001" step="any" required></label>
+  <label>Motivo (se quemó, sobró, venció...) <input name="motivo" required maxlength="120"></label>
+  {% endif %}
+  {% if operacion == 'ajuste' %}
+  <label>Cuántos hay de verdad <input type="number" name="contado" min="0" step="any" required></label>
+  <label>Motivo <input name="motivo" required maxlength="120"></label>
+  {% endif %}
+  <button>Guardar</button>
+</form>
+{% else %}
+<p class="vacio">Todavía no hay productos para esto.</p>
+{% endif %}
+<p><a href="{{ url_for('inventario.ver') }}">Volver al inventario</a></p>
+{% endblock %}

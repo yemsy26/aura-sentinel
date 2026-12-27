@@ -1,0 +1,1 @@
+-- Tablas propias de este negocio. Usa siempre CREATE TABLE IF NOT EXISTS.

@@ -21,6 +21,7 @@ motor/.cache_modelos.json
 motor/reglas.md
 motor/lecciones.md
 /motor/aprendido/
+/motor/skills/
 /motor/pasajes.db*
 /motor/mcp.json
 /motor/lecciones_uso.*

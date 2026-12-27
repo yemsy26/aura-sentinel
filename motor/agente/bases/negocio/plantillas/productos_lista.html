@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block titulo %}Productos{% endblock %}
+{% block contenido %}
+{% set manda = current_user.rol in ('admin', 'gerente') %}
+<div class="titulo"><h1>Productos</h1>{% if manda %}<a class="boton" href="{{ url_for('productos.nuevo') }}">Nuevo producto</a>{% endif %}</div>
+{% if productos %}
+<div class="tabla"><table data-filtrable>
+  <thead><tr><th>Nombre</th><th>Tipo</th><th class="num">Precio</th>{% if manda %}<th class="num">Costo</th>{% endif %}<th class="num">Hay</th>{% if manda %}<th>Acciones</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for p in productos %}
+  <tr data-nombre="{{ p.nombre|lower }}">
+    <td>{{ p.nombre }}</td><td>{{ p.tipo }}</td><td class="num">{{ p.precio|dinero }}</td>
+    {% if manda %}<td class="num">{{ p.costo|dinero }}</td>{% endif %}
+    <td class="num {% if p.cantidad < p.minimo %}alerta{% endif %}">{{ p.cantidad|cant }} {{ p.unidad }}</td>
+    {% if manda %}
+    <td class="acciones">
+      <a href="{{ url_for('productos.editar', producto_id=p.id) }}">Editar</a>
+      {% if p.tipo == 'producto' %}<a href="{{ url_for('productos.receta', producto_id=p.id) }}">Receta</a>{% endif %}
+      <form method="post" action="{{ url_for('productos.desactivar', producto_id=p.id) }}" class="en-linea" data-confirmar="¿Retirar {{ p.nombre }}? Deja de aparecer para vender.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="enlace">Retirar</button>
+      </form>
+    </td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">Todavía no hay productos.</p>
+{% endif %}
+{% if manda and retirados %}
+<h2>Retirados</h2>
+<ul class="retirados">
+  {% for p in retirados %}
+  <li>{{ p.nombre }}
+    <form method="post" action="{{ url_for('productos.activar', producto_id=p.id) }}" class="en-linea">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="enlace">Volver a usar</button>
+    </form>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

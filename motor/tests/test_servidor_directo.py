@@ -124,6 +124,16 @@ class LoDeOtroLocal(unittest.TestCase):
         self.assertEqual(mira(cambio(despues='if prod["panaderia_id"] != pid: abort(403)')), [])
         self.assertEqual(mira(cambio(despues="es_suyo(prod)", resto="def es_suyo(p):\n    if p['panaderia_id'] != current_user.panaderia_id: abort(403)\n")), [])
 
+    def test_calla_si_lo_mira_una_funcion_varias_llamadas_abajo(self):
+        cadena = ("def de_mi_local(p):\n    if p['panaderia_id'] != current_user.panaderia_id: abort(403)\n    return p\n"
+                  "def _orden(i):\n    return de_mi_local(buscar(i))\n"
+                  "def _abierta(i):\n    return _orden(i)\n")
+        self.assertEqual(mira(cambio(despues="_abierta(1)", resto=cadena)), [])
+        self.assertEqual(len(mira(cambio(despues="_abierta(1)", resto=cadena.replace("de_mi_local(buscar(i))", "buscar(i)")))), 1)
+        # un método `get` de casa que mira el local no hace que cualquier `.get(` cuente
+        metodo = cadena + "def get(i):\n    return _abierta(i)\n"
+        self.assertEqual(len(mira(cambio(despues='prod.get("stock")', resto=metodo))), 1)
+
     def test_calla_si_es_solo_del_dueno(self):
         self.assertEqual(mira(cambio(puerta='requiere_rol("dueno")')), [])
         self.assertEqual(len(mira(cambio(puerta='requiere_rol("dueno", "cajero")'))), 1)

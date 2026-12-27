@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block titulo %}Nuevo pedido{% endblock %}
+{% block contenido %}
+<h1>Nuevo pedido</h1>
+{% if productos %}
+<form method="post" data-venta>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="tarjeta campos dos">
+    <label>Cliente <input name="cliente" required maxlength="80"></label>
+    <label>Teléfono <input type="tel" name="telefono" required maxlength="30"></label>
+    <label>Para el día <input type="date" name="para" required min="{{ hoy }}" value="{{ hoy }}"></label>
+    <label>Entrega <select name="entrega"><option value="local">Recoge en el local</option><option value="domicilio">A domicilio</option></select></label>
+    <label>Dirección (si es a domicilio) <input name="direccion" maxlength="200"></label>
+    <label>Nota <input name="nota" maxlength="300"></label>
+  </div>
+  <div class="tabla"><table>
+    <thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Cantidad</th></tr></thead>
+    <tbody>
+    {% for p in productos %}
+    <tr data-nombre="{{ p.nombre|lower }}">
+      <td>{{ p.nombre }}</td><td class="num">{{ p.precio|dinero }}</td>
+      <td class="num"><input type="hidden" name="producto_id" value="{{ p.id }}"><input class="cantidad" type="number" name="cantidad" min="0" step="any" inputmode="decimal" data-precio="{{ p.precio }}" aria-label="Cantidad de {{ p.nombre }}"></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="cobro">
+    <label>Anticipo <input type="number" name="anticipo" min="0" step="0.01" value="0"></label>
+    <label>Forma de pago del anticipo <select name="medio">{% for m in medios %}<option value="{{ m }}">{{ m }}</option>{% endfor %}</select></label>
+    <p class="total" data-total data-moneda="{{ negocio.MONEDA }}" aria-live="polite"></p>
+    <button class="grande">Guardar pedido</button>
+  </div>
+</form>
+{% else %}
+<p class="vacio">Todavía no hay productos con precio.</p>
+{% if current_user.rol in ('admin', 'gerente') %}<p><a class="boton" href="{{ url_for('productos.nuevo') }}">Nuevo producto</a></p>{% endif %}
+{% endif %}
+{% endblock %}

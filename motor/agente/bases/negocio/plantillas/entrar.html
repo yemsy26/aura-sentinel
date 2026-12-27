@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block titulo %}Entrar{% endblock %}
+{% block contenido %}
+<section class="tarjeta angosta">
+  <h1>{{ negocio.NOMBRE }}</h1>
+  <form method="post" class="campos">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Usuario <input name="usuario" required autofocus autocomplete="username"></label>
+    <label>Clave <input type="password" name="clave" required autocomplete="current-password"></label>
+    <button>Entrar</button>
+  </form>
+</section>
+{% endblock %}

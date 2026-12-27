@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block titulo %}Pedido {{ pedido.id }}{% endblock %}
+{% block contenido %}
+{% set ve_dinero = current_user.rol != 'operario' %}
+{% set abierto = pedido.estado in ('pendiente', 'listo') %}
+<h1>Pedido N.º {{ pedido.id }} <span class="estado {{ pedido.estado }}">{{ pedido.estado }}</span></h1>
+<dl class="datos">
+  <dt>Cliente</dt><dd>{{ pedido.cliente }} · {{ pedido.telefono }}</dd>
+  <dt>Para</dt><dd>{{ pedido.para }}</dd>
+  <dt>Entrega</dt><dd>{% if pedido.a_domicilio %}A domicilio: {{ pedido.direccion }}{% else %}En el local ({{ pedido.sucursal }}){% endif %}</dd>
+  <dt>Tomado por</dt><dd>{{ pedido.tomo }} el {{ pedido.creado_en }}</dd>
+  {% if pedido.nota %}<dt>Nota</dt><dd>{{ pedido.nota }}</dd>{% endif %}
+</dl>
+<div class="tabla"><table>
+  <thead><tr><th>Producto</th><th class="num">Cantidad</th>{% if ve_dinero %}<th class="num">Precio</th><th class="num">Importe</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for l in lineas %}<tr><td>{{ l.nombre }}</td><td class="num">{{ l.cantidad|cant }} {{ l.unidad }}</td>{% if ve_dinero %}<td class="num">{{ l.precio|dinero }}</td><td class="num">{{ l.subtotal|dinero }}</td>{% endif %}</tr>{% endfor %}
+  </tbody>
+</table></div>
+{% if ve_dinero %}
+<p>Total <strong>{{ pedido.total|dinero }}</strong> · anticipo {{ pedido.anticipo|dinero }}{% if abierto %} · falta cobrar <strong>{{ (pedido.total - pedido.anticipo)|dinero }}</strong>{% endif %}{% if pedido.devuelto %} · se devolvió lo cobrado{% endif %}</p>
+{% endif %}
+{% if abierto %}
+<div class="columnas">
+  {% if pedido.estado == 'pendiente' %}
+  <form method="post" action="{{ url_for('pedidos.listo', pedido_id=pedido.id) }}" class="tarjeta campos">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Preparado</h2>
+    <button class="secundario">Marcar como listo</button>
+  </form>
+  {% endif %}
+  {% if ve_dinero %}
+  <form method="post" action="{{ url_for('pedidos.entregar', pedido_id=pedido.id) }}" class="tarjeta campos" data-confirmar="¿Entregar y cobrar este pedido?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Entregar</h2>
+    <label>Forma de pago de lo que falta <select name="medio">{% for m in medios %}<option value="{{ m }}">{{ m }}</option>{% endfor %}</select></label>
+    <button>Entregar y cobrar</button>
+  </form>
+  <form method="post" action="{{ url_for('pedidos.cancelar', pedido_id=pedido.id) }}" class="tarjeta campos" data-confirmar="¿Cancelar este pedido?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Cancelar</h2>
+    <label>¿Se devuelve el anticipo? <select name="devolver"><option value="si">Sí, se devuelve</option><option value="no">No, se queda en la caja</option></select></label>
+    <button class="peligro">Cancelar pedido</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+<p><a href="{{ url_for('pedidos.lista') }}">Volver a los pedidos</a></p>
+{% endblock %}

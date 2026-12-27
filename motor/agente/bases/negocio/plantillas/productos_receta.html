@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block titulo %}Receta de {{ producto.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Receta de {{ producto.nombre }}</h1>
+<p>Lo que se gasta para hacer <strong>1 {{ producto.unidad }}</strong>. Al registrar la producción se descuenta solo.</p>
+{% if receta %}
+<div class="tabla"><table>
+  <thead><tr><th>Insumo</th><th class="num">Cantidad</th><th class="num">Costo</th><th></th></tr></thead>
+  <tbody>
+  {% for r in receta %}
+  <tr><td>{{ r.nombre }}</td><td class="num">{{ r.cantidad|cant }} {{ r.unidad }}</td><td class="num">{{ (r.cantidad * r.costo)|dinero }}</td>
+    <td><form method="post" action="{{ url_for('productos.quitar_insumo', producto_id=producto.id, insumo_id=r.insumo_id) }}" class="en-linea">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="enlace">Quitar</button>
+    </form></td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">Sin receta: la producción no gasta insumos.</p>
+{% endif %}
+{% if insumos %}
+<form method="post" class="tarjeta angosta campos">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Insumo <select name="insumo_id" required><option value="">Elige...</option>{% for i in insumos %}<option value="{{ i.id }}">{{ i.nombre }} ({{ i.unidad }})</option>{% endfor %}</select></label>
+  <label>Cantidad <input type="number" name="cantidad" min="0.0001" step="any" required></label>
+  <button>Añadir a la receta</button>
+</form>
+{% else %}
+<p>Primero crea los insumos como productos de tipo insumo.</p>
+{% endif %}
+<p><a href="{{ url_for('productos.lista') }}">Volver a los productos</a></p>
+{% endblock %}

@@ -123,6 +123,16 @@ class TestPermisos(Base):
         self.assertIn("«cajero»", errores[0])
         self.assertNotIn("«dueno» algo", errores[0])
 
+    def test_el_rol_guardado_en_una_variable(self):
+        puesta = "{% set manda = user.rol in ('dueno', 'encargado') %}"
+        bien = puesta + BASE.replace("user.rol in ('dueno', 'encargado', 'panadero')", "manda or user.rol == 'panadero'")
+        self.assertEqual(self.informe(base=bien)[0], [])
+        errores, _ = self.informe(inventario=INVENTARIO.replace("{% if user.rol == 'dueno' %}", puesta + "{% if manda %}"))
+        self.assertEqual(len(errores), 1, errores)
+        self.assertIn("le enseña a «encargado»", errores[0])
+        solo = "{% set jefe = user.rol == 'dueno' %}{% if jefe %}"
+        self.assertEqual(self.informe(inventario=INVENTARIO.replace("{% if user.rol == 'dueno' %}", solo)), ([], []))
+
     def test_permiso_calculado_no_se_juzga(self):
         self.assertEqual(self.informe(base=BASE.replace("user.rol in ('dueno', 'encargado', 'panadero')", "puede_producir"))[0], [])
 
@@ -163,6 +173,67 @@ function cambia() {
   if (document.getElementById('tipo').value === 'domicilio') { caja.style.display = 'block'; } else { caja.style.display = 'none'; }
 }
 </script>"""
+
+
+class TestPuede(Base):
+    """La base pinta con {% if puede('…') %}: esos roles y siempre el dueño."""
+
+    def con(self, menu: str, boton: str):
+        return self.informe(
+            app=RUTAS.replace("dueno", "admin"),
+            auth=GUARDA.replace("dueno", "admin").replace('if user["rol"] not in roles:', 'if user["rol"] != "admin" and user["rol"] not in roles:'),
+            usuarios=USUARIOS.replace("dueno", "admin"),
+            base=BASE.replace("dueno", "admin").replace("user.rol in ('admin', 'encargado', 'panadero')", menu),
+            inventario=INVENTARIO.replace("user.rol == 'dueno'", boton))
+
+    def test_coincide_con_la_ruta(self):
+        self.assertEqual(self.con("puede('encargado', 'panadero')", "puede()"), ([], []))
+
+    def test_boton_que_la_ruta_rechaza(self):
+        errores, _ = self.con("puede('encargado', 'panadero')", "puede('encargado')")
+        self.assertEqual(len(errores), 1, errores)
+        self.assertIn("le enseña a «encargado»", errores[0])
+
+    def test_un_permiso_que_no_es_un_rol_no_se_adivina(self):
+        self.assertEqual(self.con("puede('encargado', 'panadero')", "puede('ver_costos')"), ([], []))
+
+    def test_la_puede_de_la_app_solo_deja_al_dueno_si_lo_dice(self):
+        app = RUTAS.replace("dueno", "admin").replace("@admin_required\ndef editar", '@rol_requerido("encargado")\ndef editar')
+        for cuerpo, cuantos in (('return session.get("rol") in roles', 0),
+                                ('return session.get("rol") == "admin" or session.get("rol") in roles', 1),
+                                ('return session.get("rol") in SIEMPRE or session.get("rol") in roles', 1)):
+            with self.subTest(cuerpo):
+                auth = GUARDA.replace("dueno", "admin") + f'\n\nSIEMPRE = ("admin",)\n\n\ndef puede(*roles):\n    {cuerpo}\n'
+                errores, _ = self.informe(app=app, auth=auth, usuarios=USUARIOS.replace("dueno", "admin"),
+                                          base=BASE.replace("dueno", "admin"), inventario=INVENTARIO.replace("user.rol == 'dueno'", "puede('encargado')"))
+                self.assertEqual(len(errores), cuantos, errores)
+
+
+class TestGuardaTrasSalir(Base):
+    """m4333: una guarda que va después de un return no es el permiso de toda la ruta."""
+
+    def con(self, antes: str, metodos: str = '["PUT"]'):
+        app = RUTAS.replace('methods=["PUT"])\n@admin_required\ndef editar_ingrediente(iid):\n',
+                            f'methods={metodos})\n@rol_requerido("dueno", "encargado")\ndef editar_ingrediente(iid):\n{antes}'
+                            '    if session["rol"] not in ("dueno",):\n        return "Sin permiso", 403\n')
+        return self.informe(app=app, inventario=INVENTARIO.replace("user.rol == 'dueno'", "user.rol in ('dueno', 'encargado')"))[0]
+
+    def test_una_salida_con_exito_antes_de_la_guarda(self):
+        for antes, metodos in (('    if request.get_json().get("stock") != 0:\n        return jsonify(guardar(iid))\n', '["PUT"]'),
+                               ('    if request.method == "PUT":\n        return jsonify(guardar(iid))\n', '["GET", "PUT"]')):
+            with self.subTest(antes):
+                self.assertEqual(self.con(antes, metodos), [])
+
+    def test_lo_que_no_es_una_salida_con_exito_no_quita_la_guarda(self):
+        for antes, metodos in (("", '["PUT"]'),
+                               ('    if request.method == "GET":\n        return jsonify([])\n', '["GET", "PUT"]'),
+                               ('    if "user" not in session:\n        return redirect("/login")\n', '["PUT"]'),
+                               ('    if buscar(iid) is None:\n        return redirect("/inventario")\n', '["PUT"]'),
+                               ('    if iid < 1:\n        return "No existe", 404\n', '["PUT"]')):
+            with self.subTest(antes):
+                errores = self.con(antes, metodos)
+                self.assertEqual(len(errores), 1, errores)
+                self.assertIn("le enseña a «encargado»", errores[0])
 
 
 class TestCampoEscondido(Base):

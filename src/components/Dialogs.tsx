@@ -212,8 +212,8 @@ function Addons({ onToast }: { onToast: (t: string, error?: boolean) => void }) 
   return (
     <section className="card" aria-label="Motores complementarios">
       <strong>Motores complementarios</strong>
-      <span className="muted">Cerebros opcionales: cada uno vive en su repositorio de GitHub. Al activarlo se descarga su
-        versión publicada (o se compila desde el código) y el agente gana sus herramientas.</span>
+      <span className="muted">Extras opcionales: cada uno tiene su repositorio en GitHub. Al activarlo se descarga lo que le
+        haga falta y el agente gana sus herramientas.</span>
       {addons?.map((a) => (
         <div key={a.id} className="addon">
           <div className="field-row">

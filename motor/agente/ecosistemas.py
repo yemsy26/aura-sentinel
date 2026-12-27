@@ -14,8 +14,9 @@ import time
 from pathlib import Path
 
 from . import android, app_tauri, inversa
+from .base_en_servidor import detectar as base_en_servidor
 from .permisos import transaccion
-from .proyecto import Informe, cola, correr_texto, ignorado, relativa
+from .proyecto import Informe, archivos, cola, correr_texto, ignorado, relativa
 
 COMPILAR = 600   # segundos: la primera compilación descarga dependencias
 CONSTRUIR = 900  # docker build
@@ -733,6 +734,10 @@ def docker(base: Path, raiz: Path, inf: Informe) -> None:
         if codigo != 0:
             inf.errores.append(f"{relativa(c, raiz)}: docker compose config falla:\n    {_fallo(salida, r'.')}")
     if not dockerfiles or len(inf.errores) > errores_antes:  # con COPY rotos el build falla igual: primero eso
+        return
+    if archivos(raiz, ".py") and (servidor := base_en_servidor(raiz)):  # un RUN de la imagen puede escribir en ese servidor
+        inf.avisos.append(f"SIN PROBAR docker build: la app guarda en un servidor de base de datos ({servidor}) y un RUN de la "
+                          "imagen puede escribir en él. Solo se revisó el Dockerfile. No es un fallo del código.")
         return
     if not docker_activo():
         abierto, nota = inf.abrir_docker() if inf.abrir_docker else (False, "")

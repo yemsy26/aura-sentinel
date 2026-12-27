@@ -4,6 +4,8 @@ pasan a dentro de la copia (copiar al escribir): lo del proyecto original, al mi
 _bases_ajenas/<crc de su carpeta>. Lo del usuario nunca se abre para escribir ni con SQLite: como mucho se lee para
 duplicarlo.
 
+Además no deja cargar el controlador de un servidor de base de datos (_SinServidor): eso no hay copia que lo proteja.
+
 Cubre este proceso y sus hijos de Python (proteccion/sitecustomize.py). No cubre otros programas (sqlite3.exe, node),
 «python -I/-E/-S» ni extensiones en C que abran archivos por su cuenta."""
 import builtins
@@ -20,6 +22,8 @@ import sys
 import tempfile
 import threading
 import zlib
+from importlib import _bootstrap
+from importlib.machinery import ModuleSpec
 
 try:
     import sqlite3
@@ -27,6 +31,7 @@ except ImportError:  # un Python sin SQLite no abre bases; los archivos se prote
     sqlite3 = None
 
 AJENAS = "_bases_ajenas"
+_abrir_crudo, _escribir_crudo, _cerrar_crudo = os.open, os.write, os.close  # antes de envolverlos
 SITIO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proteccion")
 BASE = re.compile(r"(?i)\.(?:db3?|sqlite3?)(?:-wal|-journal|-shm)?$")
 COLAS = ("-wal", "-journal", "-shm")
@@ -138,6 +143,7 @@ class _Copia:
         self.libres = [os.path.realpath(r) for r in libres if r]
         self.ajenas = os.path.join(self.dentro, AJENAS)
         self.cerrojo, self.hilo = threading.RLock(), threading.local()
+        self.drivers, self.rechazos = os.environ.get("AGENTE_DRIVERS", ""), os.environ.get("AGENTE_RECHAZOS", "")
 
     # ---- dónde cae cada ruta
 
@@ -782,6 +788,9 @@ class _Copia:
         previas = [p for p in os.fsdecode(env.get(ruta) or "").split(os.pathsep)
                    if p and os.path.normcase(p) != os.path.normcase(SITIO)]
         env[ruta] = os.pathsep.join([SITIO, *previas])
+        for nombre, valor in (("AGENTE_DRIVERS", self.drivers), ("AGENTE_RECHAZOS", self.rechazos)):
+            if valor:
+                env[claves.get(nombre, nombre)] = valor
         return env
 
     def instalar_hijos(self) -> None:
@@ -801,8 +810,107 @@ class _Copia:
         subprocess.Popen.__init__ = iniciar_protegido
 
 
+def _con_respaldo(archivo: str, linea: int, escrito: str = "") -> bool:
+    """¿La línea está en un «try» que atrapa ImportError? Quien importa trae su alternativa (sqlite) y sigue. Con «escrito»
+    (un archivo del proyecto) solo vale si ahí pone «import escrito», que el análisis previo ve: cargado por su nombre, ese
+    «except» no prueba que haya alternativa (sys.exit «instala los requisitos», driver = None)."""
+    try:
+        import ast
+        with open(archivo, "rb") as f:
+            arbol = ast.parse(f.read())
+    except (ImportError, OSError, SyntaxError, ValueError):
+        return False
+    if escrito and not any(isinstance(n, (ast.Import, ast.ImportFrom)) and n.lineno <= linea <= n.end_lineno and escrito in
+                           [x.split(".")[0] for x in ([n.module or ""] if isinstance(n, ast.ImportFrom) else
+                                                      [a.name for a in n.names])] for n in ast.walk(arbol)):
+        return False
+    atrapa = {"ImportError", "ModuleNotFoundError"}
+    return any(isinstance(n, ast.Try) and n.body[0].lineno <= linea <= n.body[-1].end_lineno
+               and any(atrapa & {getattr(t, "id", "") for t in getattr(h.type, "elts", [h.type])} for h in n.handlers)
+               for n in ast.walk(arbol))
+
+
+class _SinServidor:
+    """No deja cargar el controlador de un servidor de base de datos: lo que se escriba allí no vuelve con la copia. El
+    análisis previo (base_en_servidor) no ve un nombre que llega de un fichero de configuración. Envuelve la búsqueda de
+    «import» y no ocupa un puesto de sys.meta_path, que el proyecto y pytest reordenan («insert(0)», «pop(0)», reasignar)."""
+
+    def __init__(self, copia: _Copia):
+        self.copia = copia
+        self.drivers = set(copia.drivers.split(",")) - {""}
+
+    def instalar(self) -> None:
+        buscar = _bootstrap._find_spec
+
+        def buscando(nombre, path, target=None):
+            ficha = buscar(nombre, path, target)  # solo se rechaza lo que de verdad se cargaría: sin instalar, como siempre
+            if (ficha is None or nombre.split(".")[0].lower() not in self.drivers
+                    # de un paquete de espacio de nombres se mira cada submódulo
+                    or ficha.origin in (None, "namespace") and ficha.submodule_search_locations is not None
+                    or self.propio(ficha.origin or "")):
+                return ficha
+            return ModuleSpec(nombre, self, origin=ficha.origin)  # falla al cargar, no al preguntar si está
+
+        self.copia.repartir(buscar, buscando)  # en «_frozen_importlib» y en quien ya la tenía («importlib.util»)
+
+    def propio(self, ruta: str) -> bool:
+        """¿Es un fichero del proyecto (en la copia o en el original)? Un motor.py suyo sí; lo instalado en su .venv, no."""
+        if not ruta or ruta.startswith("<") or ruta in ("built-in", "frozen"):
+            return False
+        real = self.copia.calculando(os.path.realpath, ruta)
+        if self.copia.en(real, os.path.dirname(SITIO)):  # las sondas, si lo que se verifica es el propio Aura
+            return False
+        return any(self.copia.en(real, raiz) and not {"site-packages", "dist-packages"}
+                   & set(os.path.relpath(real, raiz).lower().split(os.sep)) for raiz in (self.copia.dentro, self.copia.proyecto))
+
+    def create_module(self, ficha):
+        self.anotar(ficha.name)
+        marco = sys._getframe(1)
+        while marco and marco.f_code.co_name != "load_setuptools_entrypoints":  # ¿lo está cargando un plugin de pytest?
+            marco = marco.f_back
+        ep = marco.f_locals.get("ep") if marco else None
+        plugin = f" (lo carga el plugin de pytest «{ep.name}»)" if ep else ""
+        raise ModuleNotFoundError(f"Aura no carga «{ficha.name}» al verificar{plugin}: habla con un servidor de base de datos "
+                                  "y lo que se escriba allí no vuelve con la copia.", name=ficha.name)
+
+    def exec_module(self, modulo):  # create_module nunca deja llegar aquí; sin este método no es un cargador
+        pass
+
+    def anotar(self, nombre: str) -> None:
+        """Apunta el rechazo para verificar si en la pila hay código del proyecto. «sondeo»: una biblioteca tanteando al
+        importarse, o hay un «except ImportError» que lo recoge (en el proyecto, solo alrededor de un «import» escrito);
+        «nombre»: el proyecto lo carga por su nombre dentro de un «except ImportError»; «firme»: el resto. Sin código
+        suyo (un plugin) no se apunta."""
+        marco, pila, suyos = sys._getframe(1), [], []
+        while marco is not None:
+            archivo = marco.f_code.co_filename
+            if self.propio(archivo):
+                suyos.append(len(pila))
+            pila.append((archivo, marco.f_lineno, marco.f_code.co_name))
+            marco = marco.f_back
+        if not suyos or not self.copia.rechazos:
+            return
+        driver = nombre.split(".")[0]
+
+        def recoge(escrito):  # ¿un «except ImportError»? En el proyecto, «escrito» pide además ese «import» a la vista
+            return any(a != __file__ and self.copia.calculando(_con_respaldo, a, n, escrito if i in suyos else "")
+                       for i, (a, n, _) in enumerate(pila[:suyos[-1] + 1]))
+
+        tanteo = any(f == "<module>" and not a.startswith("<") for a, _, f in pila[:suyos[0]]) or recoge(driver)
+        clase = "sondeo" if tanteo else "nombre" if recoge("") else "firme"
+        try:
+            descriptor = _abrir_crudo(self.copia.rechazos, os.O_WRONLY | os.O_APPEND)
+            try:
+                _escribir_crudo(descriptor, f"{clase} {driver}\n".encode())
+            finally:
+                _cerrar_crudo(descriptor)
+        except OSError:
+            pass
+
+
 def redirigir(copia: str, original: str = "") -> None:
     """Desde aquí, este proceso y sus hijos no escriben fuera de «copia». Llamarla otra vez no hace nada."""
     if getattr(sys, "_agente_proteccion", None) is None:
         sys._agente_proteccion = _Copia(copia, original)
         sys._agente_proteccion.instalar()
+        _SinServidor(sys._agente_proteccion).instalar()  # si falla, no se ejecuta nada

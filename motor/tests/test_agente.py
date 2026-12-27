@@ -15,7 +15,7 @@ from typing import ClassVar
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agente import lecciones
+from agente import complementos, lecciones
 from agente.bucle import Agente
 from agente.contexto import MARCA_RECORTE, Contexto
 from agente.herramientas import INSTALACIONES, MIN_INSTALACION, Herramientas, archivos_pedidos, despachar, recortar
@@ -26,7 +26,13 @@ from agente.proyecto import Informe
 
 def sin_lecciones_reales():
     """setUpModule de las pruebas que hacen tareas: cada tarea lee motor/lecciones.md y anota en lecciones_uso.json
-    las que usa. Con el Aura de desarrollo, que usa este motor, serían las lecciones del usuario."""
+    las que usa. Con el Aura de desarrollo, que usa este motor, serían las lecciones del usuario.
+    Tampoco cuenta su botón de Stratum-KV: encendido añade una herramienta, y al reinstalar fallaban las pruebas."""
+    carpeta, activo = complementos.DIR, complementos.stratum_activo
+    boton = mock.patch.object(complementos, "stratum_activo", lambda cfg: activo(cfg) if complementos.DIR != carpeta
+                              else bool(cfg.get("memoria_stratum")))
+    boton.start()
+    unittest.addModuleCleanup(boton.stop)
     vacia = Path(tempfile.mkdtemp(prefix="agente_lecciones_"))
     for nombre, ruta in (("ARCHIVO", vacia / "lecciones.md"), ("USO", vacia / "lecciones_uso.json")):
         parche = mock.patch.object(lecciones, nombre, ruta)

@@ -306,13 +306,14 @@ Usa la primera que esté instalada; si ninguna lo está, ofrece instalar la prim
 ## Motores complementarios
 
 Capacidades opcionales que amplían al agente. Se gestionan en **Configuración → Motor → Motores complementarios**
-(o con `motor\.venv\Scripts\python.exe -m agente.complementos` `listar`, `activar ID`, `desactivar ID`). Aura no los
-incluye: al activarlos descarga cada herramienta de su origen y comprueba su SHA-256; si desactivas uno, reinstalar
-no lo vuelve a activar.
+(o con `motor\.venv\Scripts\python.exe -m agente.complementos` `listar`, `activar ID`, `desactivar ID`). Salvo
+`stratum`, Aura no los incluye: al activarlos descarga cada herramienta de su origen y comprueba su SHA-256; si
+desactivas uno, reinstalar no lo vuelve a activar.
 
 | Complemento | Qué aporta | Origen |
 | --- | --- | --- |
 | `sat-hibrido` (Sat-hibrido-rust), predeterminado | Resolvedor SAT y de restricciones lineales (CDCL con paridad GF(2), congruencia y ruptura de simetrías). Añade la herramienta `resolver_sat`: sudokus, horarios, coloreado, asignaciones y optimización con coste (`.opb`), con la solución comprobada contra el archivo | [yemsy26/Sat-hibrido-rust](https://github.com/yemsy26/Sat-hibrido-rust) |
+| `stratum` (opcional, apagado, experimental) | Memoria del texto exacto de la sesión: guarda lo que leen las herramientas y lo devuelve con `recordar`, sin releer. Solo CPU; no descarga nada. Se nota al reabrir Aura. Aún no se ha medido cuánto ayuda | Incluido en Aura: [yemsy26/Stratum-KV](https://github.com/yemsy26/Stratum-KV) |
 | `ghidra` (opcional) | Descompila y analiza binarios mediante [pyghidra-mcp](https://github.com/clearbluejar/pyghidra-mcp). Descarga unos 710 MB (Ghidra y JDK 25) | Terceros |
 | `seguridad` (opcional) | Análisis de seguridad con nuclei, httpx, subfinder, katana, ffuf, sqlmap y nmap (este solo en modo detección), expuestos como servidor MCP propio. Descarga unos 103 MB | Terceros |
 

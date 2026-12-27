@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block titulo %}Mi clave{% endblock %}
+{% block contenido %}
+<h1>Cambiar mi clave</h1>
+<form method="post" class="tarjeta angosta campos">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Clave actual <input type="password" name="actual" required autocomplete="current-password"></label>
+  <label>Clave nueva (8 o más) <input type="password" name="nueva" required minlength="8" autocomplete="new-password"></label>
+  <label>Repite la nueva <input type="password" name="repetir" required minlength="8" autocomplete="new-password"></label>
+  <button>Guardar clave</button>
+</form>
+{% endblock %}

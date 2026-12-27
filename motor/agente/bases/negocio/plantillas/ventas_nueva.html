@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block titulo %}Vender{% endblock %}
+{% block contenido %}
+<h1>Nueva venta</h1>
+{% if sin_precio %}<p class="aviso">{{ sin_precio }} producto(s) sin precio no aparecen aquí.</p>{% endif %}
+{% if productos %}
+<form method="post" data-venta>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="tabla"><table>
+    <thead><tr><th>Producto</th><th class="num">Precio</th><th class="num">Hay</th><th class="num">Cantidad</th></tr></thead>
+    <tbody>
+    {% for p in productos %}
+    <tr data-nombre="{{ p.nombre|lower }}">
+      <td>{{ p.nombre }}</td><td class="num">{{ p.precio|dinero }}</td>
+      {% if p.cantidad > 0 %}
+      <td class="num">{{ p.cantidad|cant }} {{ p.unidad }}</td>
+      <td class="num"><input type="hidden" name="producto_id" value="{{ p.id }}"><input class="cantidad" type="number" name="cantidad" min="0" max="{{ p.cantidad }}" step="any" inputmode="decimal" data-precio="{{ p.precio }}" aria-label="Cantidad de {{ p.nombre }}"></td>
+      {% else %}
+      <td class="num alerta">0</td><td class="num">Sin existencias</td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="cobro">
+    <label>Forma de pago <select name="medio">{% for m in medios %}<option value="{{ m }}">{{ m }}</option>{% endfor %}</select></label>
+    {% if not caja_abierta %}
+    <label>La caja está cerrada. ¿Con cuánto efectivo empieza? <input type="number" name="monto_inicial" min="0" step="0.01" value="0"></label>
+    {% endif %}
+    <p class="total" data-total data-moneda="{{ negocio.MONEDA }}" aria-live="polite"></p>
+    <button class="grande">Cobrar</button>
+  </div>
+</form>
+{% else %}
+<p class="vacio">Todavía no hay productos con precio.</p>
+{% if current_user.rol in ('admin', 'gerente') %}<p><a class="boton" href="{{ url_for('productos.nuevo') }}">Nuevo producto</a></p>{% endif %}
+{% endif %}
+{% endblock %}

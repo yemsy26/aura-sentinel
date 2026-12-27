@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block titulo %}Sucursales{% endblock %}
+{% block contenido %}
+<div class="titulo"><h1>Sucursales</h1><a class="boton" href="{{ url_for('sucursales.nueva') }}">Nueva sucursal</a></div>
+<div class="tabla"><table>
+  <thead><tr><th>Nombre</th><th>Dirección</th><th>Estado</th><th>Acciones</th></tr></thead>
+  <tbody>
+  {% for s in todas %}
+  <tr>
+    <td>{{ s.nombre }}</td><td>{{ s.direccion or '' }}</td><td>{{ 'Abierta' if s.activo else 'Cerrada' }}</td>
+    <td class="acciones">
+      <a href="{{ url_for('sucursales.editar', sucursal_id=s.id) }}">Editar</a>
+      {% if s.activo %}
+      <form method="post" action="{{ url_for('sucursales.desactivar', sucursal_id=s.id) }}" class="en-linea" data-confirmar="¿Cerrar {{ s.nombre }}?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="enlace">Cerrar</button>
+      </form>
+      {% else %}
+      <form method="post" action="{{ url_for('sucursales.activar', sucursal_id=s.id) }}" class="en-linea">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="enlace">Reabrir</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block titulo %}Usuarios{% endblock %}
+{% block contenido %}
+<div class="titulo"><h1>Usuarios</h1><a class="boton" href="{{ url_for('usuarios.nuevo') }}">Nuevo usuario</a></div>
+<div class="tabla"><table>
+  <thead><tr><th>Nombre</th><th>Usuario</th><th>Puesto</th><th>Sucursal</th><th>Estado</th><th>Acciones</th></tr></thead>
+  <tbody>
+  {% for u in usuarios %}
+  <tr>
+    <td>{{ u.nombre }}</td><td>{{ u.usuario }}</td><td>{{ puestos.get(u.rol, u.rol) }}</td><td>{{ u.sucursal or 'Todas' }}</td>
+    <td>{{ 'Activo' if u.activo else 'Sin acceso' }}</td>
+    <td class="acciones">
+      <a href="{{ url_for('usuarios.editar', usuario_id=u.id) }}">Editar</a>
+      {% if u.id|string != current_user.get_id() %}
+        {% if u.activo %}
+        <form method="post" action="{{ url_for('usuarios.desactivar', usuario_id=u.id) }}" class="en-linea" data-confirmar="¿Quitar el acceso a {{ u.nombre }}?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="enlace">Quitar acceso</button>
+        </form>
+        {% else %}
+        <form method="post" action="{{ url_for('usuarios.activar', usuario_id=u.id) }}" class="en-linea">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="enlace">Dar acceso</button>
+        </form>
+        {% endif %}
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

@@ -189,6 +189,28 @@ def _compara_sin_convertir(raiz: Path, arboles: dict[Path, ast.AST], inf) -> Non
                            "int()/float() dentro de try/except (TypeError, ValueError) y responde 400 con un mensaje claro")
 
 
+def _es_id_nuevo(v: ast.AST) -> bool:
+    """`cur.lastrowid`, o lo que devuelve la ayuda a la que se le pasa un INSERT."""
+    return isinstance(v, ast.Attribute) and v.attr == "lastrowid" or isinstance(v, ast.Call) and bool(v.args) \
+        and any(t.lstrip().upper().startswith("INSERT") for t in textos_de(v.args[0]))
+
+
+def _de_lo_recien_insertado(f: ast.AST) -> set[int]:
+    """Las consultas de `f` cuyo «id = ?» recibe el número de la fila que ella misma acaba de insertar: nadie puede cambiarlo desde fuera."""
+    nuevos = {t: None for n in ast.walk(f) if isinstance(n, ast.Assign) and _es_id_nuevo(n.value) for t in n.targets if isinstance(t, ast.Name)}
+    de_otra_cosa = {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n not in nuevos}
+    propios = {n.id for n in nuevos} - de_otra_cosa - {a.arg for a in ast.walk(f.args) if isinstance(a, ast.arg)}
+    res = set()
+    for c in ast.walk(f):
+        if isinstance(c, ast.Call) and len(c.args) > 1 and isinstance(c.args[1], (ast.Tuple, ast.List)):
+            m = POR_ID.match(" ".join(textos_de(c.args[0])).strip())
+            if m and (antes := m.string[:m.start(2)]).endswith(("?", "%s")):
+                k = antes.count("?") + antes.count("%s") - 1
+                if k < len(c.args[1].elts) and (_es_id_nuevo(v := c.args[1].elts[k]) or isinstance(v, ast.Name) and v.id in propios):
+                    res.add(id(c.args[0]))
+    return res
+
+
 def _de_otro_local(raiz: Path, arboles: dict[Path, ast.AST], sueltos: list[str], inf) -> None:
     """Quien trabaja en un local cambia o vende lo de otro poniendo su número: la fila se busca por id y nadie mira de qué local es."""
     columnas = {}
@@ -200,7 +222,13 @@ def _de_otro_local(raiz: Path, arboles: dict[Path, ast.AST], sueltos: list[str],
         return
     funciones = funciones_de(arboles)
     compara = {f.name for _, f in funciones for n in ast.walk(f) if isinstance(n, ast.Compare) and re.search(LOCAL, ast.unparse(n), re.IGNORECASE)}
-    sabe = {f.name for _, f in funciones if re.search(rf"\breturn\b[^\n]*{LOCAL}", ast.unparse(f), re.IGNORECASE)}
+    ayudantes: dict[str, set[str]] = {}  # `_abierta()` → `_orden()` → `de_mi_sucursal()`: la que compara puede estar varias llamadas abajo
+    for _, f in funciones:
+        if not f.decorator_list and f.name not in ("get", "pop", "setdefault", "add", "update", "append", "execute", "save"):  # no son solo de casa
+            ayudantes.setdefault(f.name, set()).update(nombre_llamado(n) for n in ast.walk(f) if isinstance(n, ast.Call))
+    while mas := {nombre for nombre, llama in ayudantes.items() if nombre not in compara and llama & compara}:
+        compara |= mas
+    sabe ={f.name for _, f in funciones if re.search(rf"\breturn\b[^\n]*{LOCAL}", ast.unparse(f), re.IGNORECASE)}
     casos = {}
     for p, f in funciones:
         puertas = " ".join(map(ast.unparse, f.decorator_list))
@@ -218,13 +246,16 @@ def _de_otro_local(raiz: Path, arboles: dict[Path, ast.AST], sueltos: list[str],
         textos = textos_de(f)
         if not any(re.search(r"\b(?:INSERT|UPDATE|DELETE)\b", t) for t in textos):
             continue
-        for t in textos:
-            m = POR_ID.match(t.strip())
-            if m and columnas.get(m.group(1).lower()) and not PERSONAS.search(m.group(1)) and not re.search(LOCAL, t, re.IGNORECASE):
-                casos.setdefault(f"{relativa(p, raiz)}:{f.lineno} {f.name}()", (m.group(1), columnas[m.group(1).lower()]))
+        fuera = _de_lo_recien_insertado(f) | {id(x) for n in ast.walk(f) if isinstance(n, ast.JoinedStr) for x in ast.walk(n) if x is not n}
+        for n in ast.walk(f):
+            if id(n) in fuera or not isinstance(n, (ast.Constant, ast.JoinedStr)) or not (dicho := textos_de(n)):
+                continue
+            m = POR_ID.match(dicho[0].strip())
+            if m and columnas.get(m.group(1).lower()) and not PERSONAS.search(m.group(1)) and not re.search(LOCAL, dicho[0], re.IGNORECASE):
+                casos.setdefault((p, f.lineno), (f"{relativa(p, raiz)}:{n.lineno} {f.name}()", m.group(1), columnas[m.group(1).lower()]))
     if casos:
-        tabla, columna = next(iter(casos.values()))
-        inf.errores.append("Se puede tocar lo de otro local: " + "; ".join(f"{d} busca en «{t}» solo por id" for d, (t, _) in list(casos.items())[:6])
+        _, tabla, columna = next(iter(casos.values()))
+        inf.errores.append("Se puede tocar lo de otro local: " + "; ".join(f"{d} busca en «{t}» solo por id" for d, t, _ in list(casos.values())[:6])
                            + (f" (y {len(casos) - 6} más)" if len(casos) > 6 else "")
                            + f". La pantalla solo enseña lo suyo, pero enviando otro número el cajero de un local vende o cambia lo de otro. Añade "
                            f"`AND {columna} = ?` con el local de quien ha entrado (o compara `{tabla}['{columna}']` y responde 403) y compruébalo con "

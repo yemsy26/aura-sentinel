@@ -11,6 +11,7 @@ Rust, Go, .NET, Node/TypeScript, Docker/Compose y YAML: en ecosistemas.py.
 import ast
 import difflib
 import html.parser
+import importlib.util
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import tempfile
 import threading
 import urllib.parse
 import urllib.request
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import cache, partial
@@ -31,12 +33,16 @@ from pathlib import Path
 from . import ecosistemas, mal_pintado
 from .acabado import acabado
 from .barrido_hostil import sin_probar as barrido_sin_probar
+from .base_en_servidor import aviso as aviso_de_servidor
+from .base_en_servidor import detectar as base_en_servidor
+from .base_sin_usar import base_sin_usar, pantallas_de_la_base
 from .bloques_jinja import bloque_mal, js_sin_jinja
 from .bloques_tirados import avisar as avisar_bloques
 from .borrados import aviso, peligrosos
-from .cierre_honesto import ULTIMOS_HECHOS, contar_pruebas
+from .cierre_honesto import ULTIMOS_HECHOS, contar_pruebas, pruebas_vaciadas
+from .cuentas_readme import no_entran
 from .cuentas_web import CAMPOS, NO_ES_CLAVE, parejas_con_etiqueta_fija, valor_etiquetado
-from .datos_sin_alta import datos_sin_alta
+from .datos_sin_alta import datos_sin_alta, es_prueba
 from .esquemas import ESQUEMAS
 from .estilo_web import paginas_sin_formato
 from .filas_de_prueba import correr_vigilando
@@ -44,7 +50,7 @@ from .guardar_igual import probar as guardar_sin_cambios
 from .idiomas import verificar_idiomas
 from .invariantes import documentos_sin_guardia
 from .pedido_web import CIFRAS, CORTOS, PEDIDO, VALIDA_APARTE, datos_del_pedido
-from .proteccion import entorno_protegido
+from .proteccion import entorno_protegido, rechazo_ajeno, sin_servidor
 from .proyecto import (
     IGNORAR,
     SALIDAS,
@@ -58,6 +64,7 @@ from .proyecto import (
     normalizar,
     relativa,
 )
+from .readme_miente import readme_miente
 from .recorrido_web import (
     campos_sin_formulario,
     plantillas_sin_sustituir,
@@ -68,8 +75,10 @@ from .recorrido_web import (
     variables_sin_pasar,
 )
 from .restricciones import de_disco as restricciones_al_empezar
+from .roles_mal import roles_mal
 from .seguridad import modo_depuracion, pruebas_borran_la_base, seguridad_web
 from .siembra_repetida import problemas as siembra_repetida
+from .sin_pantalla import formularios_sin_probar
 from .ui_miente import ui_que_miente
 from .version_python import comprobar as version_python_pedida
 
@@ -302,6 +311,14 @@ def _sobre_archivos(orden: list[str], rutas: list[Path], despues: list[str], des
     return None if codigo is None else salida
 
 
+def _repeticion_que_no_rompe(p: Path, num: int, raiz: Path) -> bool:
+    """[F811] de un import repetido, o en una prueba: la aplicación no cambia. Una función o una ruta pisada sí es un error."""
+    try:
+        return es_prueba(p, raiz) or any(isinstance(n, (ast.Import, ast.ImportFrom)) and n.lineno <= num <= n.end_lineno for n in ast.walk(_arbol(p)))
+    except (OSError, SyntaxError, ValueError):
+        return False
+
+
 def lint_python(raiz: Path, rutas: list[Path], inf: Informe, rapido: bool = False) -> None:
     ruff = BIN / "ruff.exe"
     if not ruff.exists() or not rutas:
@@ -318,10 +335,115 @@ def lint_python(raiz: Path, rutas: list[Path], inf: Informe, rapido: bool = Fals
             continue
         archivo, num, codigo, msg = m.groups()
         detalle = f"{relativa(Path(archivo), raiz)}:{num} {TEXTO_RUFF.get(codigo, '')} [{codigo}: {msg}]".replace("  ", " ")
-        if codigo.startswith(("E9", "PLE")) or codigo in RUFF_ERRORES:
+        if codigo == "F811" and _repeticion_que_no_rompe(raiz / archivo, int(num), raiz):
+            inf.avisos.append(detalle)
+        elif codigo.startswith(("E9", "PLE")) or codigo in RUFF_ERRORES:
             inf.errores.append(detalle)
         elif codigo != "F401":  # imports sin usar: inofensivos, y "arreglarlos" rompe código que funciona
             inf.avisos.append(detalle)
+
+
+LANZAR_PYLINT = Path(__file__).with_name("lanzar_pylint.py")
+TOPE_PYLINT = 200  # los 220 archivos del motor tardan 33 s: en un repositorio grande no compensa en cada verificación
+TEXTO_PYLINT = {"E0611": "Se importa un nombre que ese módulo no tiene (la aplicación no arranca o falla al llegar ahí)",
+                "E1101": "Se usa algo que ese módulo no tiene (falla al llegar ahí)"}
+TEXTO_ARGUMENTOS = "Llamada con argumentos que no encajan con la función (falla al llegar ahí: TypeError)"
+
+
+def _modulos_del_proyecto(raiz: Path) -> dict[str, list[Path]]:
+    """Nombres con los que se puede importar cada .py: `nucleo/caja.py` es `nucleo.caja` y `caja`."""
+    modulos = defaultdict(list)
+    for p in archivos(raiz, ".py"):
+        partes = p.relative_to(raiz).with_suffix("").parts
+        partes = partes[:-1] if partes[-1] == "__init__" else partes
+        for i in range(len(partes)):
+            modulos[".".join(partes[i:])].append(p)
+    return modulos
+
+
+# Un módulo así recibe nombres al ejecutarse: leyendo el código no se sabe cuáles.
+SE_RELLENA = re.compile(r"import \*|def __getattr__|globals\(\)|sys\.modules\[__name__\]")
+
+
+def _arbol(archivo: Path) -> ast.Module:
+    return ast.parse(archivo.read_text(encoding="utf-8-sig", errors="replace"))
+
+
+def _funcion_llamada(archivo: Path, fila: int, col: int, modulos: dict) -> tuple[Path, ast.FunctionDef] | None:
+    """La función de módulo sin decoradores llamada en esa posición, si por los import se sabe cuál es. Con decoradores
+    (click, inyectar un argumento) pylint mira la firma que no es."""
+    arbol = _arbol(archivo)
+    llamada = next((n for n in ast.walk(arbol) if isinstance(n, ast.Call) and (n.lineno, n.col_offset) == (fila, col)), None)
+    if llamada is None:
+        return None
+    importado = {}
+    for n in ast.walk(arbol):
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            base = f"{n.module}." if isinstance(n, ast.ImportFrom) and n.module else ""
+            importado.update({a.asname or a.name: base + a.name for a in n.names})
+    f = llamada.func
+    if isinstance(f, ast.Name) and f.id not in importado:
+        destino, nombre = archivo, f.id
+    elif isinstance(f, (ast.Name, ast.Attribute)):
+        if isinstance(f, ast.Name):
+            modulo, _, nombre = importado[f.id].rpartition(".")
+        else:
+            modulo, nombre = importado.get(ast.unparse(f.value), ""), f.attr
+        if len(modulos.get(modulo, ())) != 1:
+            return None
+        destino = modulos[modulo][0]
+    else:
+        return None
+    defs = [n for n in _arbol(destino).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == nombre]
+    return (destino, defs[-1]) if defs and not defs[-1].decorator_list else None
+
+
+def llamadas_imposibles(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """m4326: `caja.registrar(...)` sin que nucleo.caja tuviera `registrar` solo fallaba al pulsar el botón, y ruff no mira
+    entre archivos. Pylint sí, sin ejecutar nada del proyecto (lanzar_pylint.py)."""
+    if not rutas or importlib.util.find_spec("pylint") is None:
+        return
+    if len(rutas) > TOPE_PYLINT:
+        inf.avisos.append(f"No comprobé que existan las funciones llamadas: con más de {TOPE_PYLINT} archivos .py pylint tarda demasiado.")
+        return
+    orden = [str(BIN / "python.exe"), "-I", "-B", "-X", "utf8", str(LANZAR_PYLINT), str(raiz)]
+    salida = _sobre_archivos(orden, rutas, [], lambda lista: [*orden, f"@{lista}"], raiz, 90)
+    if salida is None:
+        inf.avisos.append("No pude comprobar que existan las funciones que se llaman (pylint no arrancó o tardó demasiado).")
+        return
+    modulos = None
+    for linea in salida.splitlines():
+        if not (m := re.match(r"(.+?)\|(\d+)\|(\d+)\|(E\d{4})\|(.*)", linea)):
+            continue
+        archivo, num, col, codigo, msg = m.groups()
+        donde = f"{relativa(Path(archivo), raiz)}:{num}"
+        if codigo not in TEXTO_PYLINT:  # E112x: argumentos de más, de menos o con un nombre que no existe
+            modulos = modulos or _modulos_del_proyecto(raiz)
+            if not (hallada := _funcion_llamada(Path(archivo), int(num), int(col), modulos)):
+                continue
+            destino, funcion = hallada
+            a = funcion.args
+            nombrado = re.search(r"[Aa]rgument '(\w+)'", msg)
+            existe = nombrado and nombrado[1] in {p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
+            if nombrado and existe == (codigo == "E1123"):
+                continue  # la firma no cuadra con el mensaje: pylint miraba otra función
+            inf.errores.append(f"{donde} {TEXTO_ARGUMENTOS} [{msg}] — {relativa(destino, raiz)}:{funcion.lineno} "
+                               f"def {funcion.name}({ast.unparse(a)})")
+            continue
+        # Solo módulos del proyecto: de instancias y bibliotecas pylint inventa («Instance of 'scoped_session' has no 'commit'»).
+        ajeno = re.match(r"(?:Module|No name '\w+' in module) '([\w.]+)'", msg)
+        if not ajeno:
+            continue
+        modulos = modulos or _modulos_del_proyecto(raiz)
+        nombre = ajeno[1]
+        # Dos `config.py` en carpetas distintas: pylint puede mirar el que no es.
+        if len(modulos.get(nombre, ())) != 1 or nombre in sys.stdlib_module_names \
+                or SE_RELLENA.search(modulos[nombre][0].read_text(encoding="utf-8", errors="replace")):
+            continue
+        define = [n.name for n in _arbol(modulos[nombre][0]).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                  and not n.name.startswith("_")]
+        tiene = f" — {nombre} define: {', '.join(define[:15])}" if define else ""
+        inf.errores.append(f"{donde} {TEXTO_PYLINT[codigo]} [{msg}]{tiene}")
 
 
 def _de_orm(nodo: ast.Assign | ast.AnnAssign) -> bool:
@@ -331,6 +453,15 @@ def _de_orm(nodo: ast.Assign | ast.AnnAssign) -> bool:
     return isinstance(nodo.value, ast.Call) and bool(re.search(
         r"(?:^|\.)(?:Column|column_property|relationship|mapped_column|backref|deferred|synonym|association_proxy|\w*Field|ForeignKey)$",
         ast.unparse(nodo.value.func)))
+
+
+def _usados_en_plantillas(raiz: Path) -> set[str]:
+    """Nombres que las plantillas piden tras un punto: vulture solo lee Python y daba por sin usar lo que pinta el HTML."""
+    usados: set[str] = set()
+    for h in archivos(raiz, ".html"):
+        for bloque in re.findall(r"\{\{.*?\}\}|\{%.*?%\}", h.read_text(encoding="utf-8", errors="replace"), re.DOTALL):
+            usados.update(re.findall(r"\.(\w+)", bloque))
+    return usados
 
 
 def codigo_muerto(raiz: Path, rutas: list[Path], inf: Informe, solo: Path | None = None, tope: int = 12,
@@ -363,6 +494,7 @@ def codigo_muerto(raiz: Path, rutas: list[Path], inf: Informe, solo: Path | None
             if isinstance(nodo, ast.ClassDef):  # las columnas y relaciones las usa el ORM, aunque nadie las nombre
                 lineas |= {x.lineno for x in nodo.body if isinstance(x, (ast.Assign, ast.AnnAssign)) and _de_orm(x)}
         decorados[str(r.resolve()).lower()] = lineas
+    en_plantillas = _usados_en_plantillas(raiz)
     n = 0
     for linea in salida.splitlines():
         m = re.match(r"(.+?):(\d+): unused (\w+(?: \w+)?) '([^']+)'", linea)
@@ -370,7 +502,8 @@ def codigo_muerto(raiz: Path, rutas: list[Path], inf: Informe, solo: Path | None
             continue
         archivo, num, tipo, nombre = m.groups()
         if (tipo == "import" or nombre.startswith("_") or nombre in ATRIBUTOS_DE_LIBRERIA or nombre.isupper()
-                or (tipo == "method" and re.match(r"(setUp|tearDown|do_|on_|handle_|visit_)", nombre))):
+                or (tipo == "method" and re.match(r"(setUp|tearDown|do_|on_|handle_|visit_)", nombre))
+                or (tipo not in ("class", "function") and nombre in en_plantillas)):
             continue
         ruta_abs = Path(archivo) if Path(archivo).is_absolute() else raiz / archivo  # vulture da rutas relativas a raiz
         if int(num) in decorados.get(str(ruta_abs.resolve()).lower(), set()):
@@ -1004,6 +1137,7 @@ def _es_de_pruebas(p: Path, raiz: Path) -> bool:
 FUERA_DE_PRUEBAS = (".venv", "venv", "env", "node_modules", ".git", "__pycache__", ".agente", "target", ".pytest_cache")
 
 
+@sin_servidor("las pruebas del proyecto")
 def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> None:
     # test.py y tests.py también, si definen pruebas: el nombre que eligió Aura en una entrega con 17 pruebas, que así nunca se
     # corrieron. Un test.py que solo lanza test_app.py (m4133_neg3, p3_neg3) no es una prueba: pytest lo importaría y fallaría.
@@ -1011,15 +1145,18 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
              or (p.name in NOMBRES_DE_PRUEBAS_SUELTOS and _con_pruebas(p))]
     sin_recoger = _pruebas_sin_recoger(raiz, rutas, tests)
     hechos = inf.hechos["pruebas"] = {"archivos": len(tests), "corridas": False, "sin_recoger": sin_recoger}
-    for rel in sin_recoger:
+    env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", PYTHONUTF8="1", MPLBACKEND="Agg")
+    # Con los datos en un servidor no se pide escribir ni arreglar pruebas: un modelo obediente las corre contra la base de verdad.
+    servidor = base_en_servidor(raiz, env)
+    for rel in [] if servidor else sin_recoger:
         inf.avisos.append(f"{rel} define pruebas pero pytest no lo recoge (el nombre debe ser test_*.py o *_test.py): "
                           "esas pruebas no se ejecutan nunca, y un «todos pasan» no las incluye.")
     if not tests:
-        if len([p for p in rutas if p.stem not in ("setup", "conftest")]) >= 1:
+        if not servidor and len([p for p in rutas if p.stem not in ("setup", "conftest")]) >= 1:
             inf.avisos.append("No hay tests (test_*.py). Crea tests que importen tu código y comprueben los requisitos.")
         return
     propios = _modulos_proyecto(rutas)
-    sin_llamar = []
+    sin_llamar, vaciadas = [], []
     for t in tests:
         try:
             arbol = ast.parse(t.read_text(encoding="utf-8", errors="replace"))
@@ -1027,6 +1164,9 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
             continue
         if t.name.startswith("test_") or t.name.endswith("_test.py") or t.name in NOMBRES_DE_PRUEBAS_SUELTOS:  # lo que recoge
             sin_llamar += [(relativa(t, raiz), *x) for x in preparacion_sin_llamar(arbol)]
+            vaciadas += [f"{relativa(t, raiz)}::{x}" for x in pruebas_vaciadas(arbol)]
+        if t.name in ("__init__.py", "conftest.py") or servidor:  # acompañan a las pruebas: no son una
+            continue
         importados = {n.module.split(".")[0] for n in ast.walk(arbol) if isinstance(n, ast.ImportFrom) and n.module}
         importados |= {a.name.split(".")[0] for n in ast.walk(arbol) if isinstance(n, ast.Import) for a in n.names}
         asserts = sum(isinstance(n, ast.Assert) for n in ast.walk(arbol)) + len(re.findall(r"\.assert\w+\(|pytest\.raises", t.read_text(encoding="utf-8", errors="replace")))
@@ -1034,13 +1174,23 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
             inf.avisos.append(f"{relativa(t, raiz)} no importa ningún módulo del proyecto: NO prueba tu código.")
         elif asserts == 0:
             inf.avisos.append(f"{relativa(t, raiz)} no tiene ningún assert: no comprueba nada.")
+    if not servidor and (aviso := formularios_sin_probar(raiz, rutas, tests)):
+        inf.avisos.append(aviso)
+    if vaciadas:
+        hechos["vaciadas"] = vaciadas
+        inf.avisos.append(f"Pruebas que se saltan siempre y no comprueban nada: {', '.join(vaciadas[:8])}. No cuentan como probado.")
     for rel, linea, clase, metodo in sin_llamar:
         inf.errores.append(f"{rel}:{linea}: pytest NO llama a {clase}.{metodo}() porque la clase no hereda de unittest.TestCase: "
                            "las pruebas pueden escribir o borrar los datos reales. Haz `class " + clase + "(unittest.TestCase):` "
                            "(o usa setup_method). No he ejecutado las pruebas.")
     if sin_llamar:
         return  # correrlas aquí es correrlas sobre el proyecto real
-    env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", PYTHONUTF8="1", MPLBACKEND="Agg")
+    if servidor:  # sus tablas son de verdad: un setUp o un tearDown puede vaciarlas
+        inf.aviso_arriba(f"SIN PROBAR las pruebas del proyecto: no las ejecuté porque la app guarda en un servidor de base de datos "
+                         f"({servidor}) y podrían borrar o cambiar datos de verdad. No es un fallo del código: no cambies nada por "
+                         "esto, ni escribas ni corras pruebas contra esa base; di que falta probarlo con una base de prueba.")
+        inf.hechos.setdefault("sin_probar_servidor", []).append("las pruebas del proyecto (podrían borrar datos de verdad)")
+        return
     # pytest solo recoge test_*.py y *_test.py: un test.py hay que dárselo por su nombre (y entonces, todos).
     suelto = [relativa(t, raiz) for t in tests] if any(t.name in NOMBRES_DE_PRUEBAS_SUELTOS for t in tests) else []
 
@@ -1057,7 +1207,15 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
         cmd = ([python, "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider", *suelto] if codigo == 0
                else [python, "-m", "unittest", "discover", "-p", "test*.py"])
         codigo, salida, escritas, _ = correr_vigilando(copia, cmd, 180, env, FUERA_DE_PRUEBAS, protegido)
+        # Un plugin instalado que importa un controlador sin «try» tumba pytest sin ejecutar nada del proyecto: se apaga ese
+        # y solo ese, que los demás pueden recoger pruebas o apuntarlas a otra base.
+        omitidos, ajeno = {}, None  # {plugin: controlador}
+        while "pytest" in cmd and codigo != 0 and (ajeno := rechazo_ajeno(salida)) and ajeno[1] and ajeno[1] not in omitidos:
+            omitidos[ajeno[1]] = ajeno[0]
+            cmd += ["-p", f"no:{ajeno[1]}"]
+            codigo, salida, escritas, _ = correr_vigilando(copia, cmd, 180, env, FUERA_DE_PRUEBAS, protegido)
         salida = sin_copia(salida, copia)
+    sin = ", ".join(f"«{p}»" for p in omitidos)
     if escritas is not None:
         hechos["base_vigilada"] = bool(escritas) or codigo == 0
     if escritas:
@@ -1065,12 +1223,26 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
                            "Las corrí sobre una copia, así que tus datos no cambiaron, pero cada vez que alguien las ejecute "
                            "los ensuciará. Haz que las pruebas usen una base aparte: cambia la ruta de la base por una temporal "
                            "ANTES de crear la app, y comprueba que el programa lee esa ruta y no una fija.")
+    if codigo != 0 and (omitidos or ajeno):
+        drivers = ", ".join(sorted({*omitidos.values(), *(ajeno[:1] if ajeno else ())}))
+        # Sin el plugin pueden fallar porque lo usan; si fallan por otra cosa, se enseña en vez de tirarlo.
+        if codigo == 1 and not ajeno and not re.search(r"fixture '[^']+' not found|unrecognized arguments|unknown option", salida):
+            inf.aviso_arriba(f"SIN PROBAR del todo las pruebas del proyecto: sin el plugin de pytest {sin} (carga {drivers}, que "
+                             "no permito) fallan estas. Corrige solo lo que no venga de que falte ese plugin, y no instales ni "
+                             f"quites nada:\n    {_resumen_fallo(salida)}")
+        else:  # las pruebas usan ese plugin: que fallen sin él no dice nada del código
+            inf.aviso_arriba("SIN PROBAR las pruebas del proyecto: un plugin de pytest instalado carga el controlador de un "
+                             f"servidor de base de datos ({drivers}) y no se lo permito, y sin él no pasan. No es un fallo del "
+                             "código: no cambies, instales ni quites nada por esto; di que falta probarlo.")
+        inf.hechos.setdefault("sin_probar_servidor", []).append(f"las pruebas del proyecto (un plugin quiso cargar {drivers})")
+        return
     if codigo not in (0, None) and falta_por_la_copia(salida, raiz, rutas):
         inf.avisos.append(_sin_comprobar("Las pruebas", _resumen_fallo(salida)))
         return
     if codigo is not None:
         hechos["corridas"] = True
         hechos.update(contar_pruebas(salida))
+        hechos["corrida"] = ("-x" if "-x" in cmd else "", codigo, salida)  # para pruebas_rotas.py
     if codigo is None:
         inf.errores.append("Los tests no terminan en 180 s (¿bucle infinito o esperan input()?).")
     elif codigo == 5 and "pytest" in cmd:
@@ -1082,7 +1254,8 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
         inf.errores.append(f"Tests FALLAN ({' '.join(cmd[2:4])}):\n    {_resumen_fallo(salida)}")
     else:
         resumen = next((l for l in reversed(salida.splitlines()) if re.search(r"passed|OK|Ran \d+", l)), "OK")
-        inf.ok.append(f"tests: {resumen.strip()}")
+        inf.ok.append(f"tests: {resumen.strip()}" + (f" (sin el plugin de pytest {sin}, que carga un controlador de "
+                                                     "servidor)" if omitidos else ""))
 
 
 def entrada_python(raiz: Path, rutas: list[Path]) -> Path | None:
@@ -1118,6 +1291,7 @@ def _pantalla_fija(d: dict) -> str:
             "poner el estado inicial). No es cosa del driver de vídeo: no toques SDL_VIDEODRIVER ni set_mode().")
 
 
+@sin_servidor("el programa")
 def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, segundos: int) -> None:
     entrada = entrada_python(raiz, rutas)
     if entrada is None:
@@ -1125,6 +1299,13 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
     fuente = entrada.read_text(encoding="utf-8", errors="replace")
     rel = relativa(entrada, raiz)
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+    es_web = any(WEB_PY.search(p.read_text(encoding="utf-8", errors="replace")) for p in rutas if not p.name.startswith("test"))
+    # Con los datos en un servidor no hay copia que los proteja y arrancar ya puede escribir en ellos: no se ejecuta nada,
+    # sea web, ventana, juego o consola.
+    if servidor := base_en_servidor(raiz, env):
+        inf.aviso_arriba(f"{rel}: {aviso_de_servidor(servidor)}")
+        inf.hechos.setdefault("sin_probar_servidor", []).append(f"el programa (guarda en un servidor de datos: {servidor})")
+        return
     if importa(rutas, "pygame"):  # por el import: con la palabra en un comentario, una web iba tres veces a la sonda (m4325)
         if "pygame" not in inf.tipos:
             inf.tipos.append("pygame")
@@ -1191,7 +1372,7 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
         inf.avisos.append(f"{rel}: app con ventana (GUI): no se abre aquí; prueba su lógica con tests.")
         return
     web, lanzado = False, None
-    if any(WEB_PY.search(p.read_text(encoding="utf-8", errors="replace")) for p in rutas if not p.name.startswith("test")):
+    if es_web:
         web, lanzado = True, entrada_bat(raiz)
         if probar_web(raiz, lanzado[1] if lanzado else entrada, python, inf):
             if SIN_COPIA not in inf.avisos:
@@ -1265,6 +1446,9 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
     r = sin_copia_en(r, copia)
     rel = relativa(entrada, raiz)
     nav, antes = r["navegador"], len(inf.errores)
+    with copia_de_trabajo(raiz) as limpia:  # otra copia, sin lo que dejó el recorrido: como recién instalado
+        if limpia is not None:
+            inf.errores += no_entran(raiz, limpia, entrada, python, accesos)
     for p in r["plantillas"][:4]:
         pista = (" En Jinja se escribe {{ '%.2f' % x }} o {{ '{:.2f}'.format(x) }}, no {{ x:.2f }}."
                  if "got ':'" in p["error"] else "")
@@ -1408,6 +1592,9 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
         inf.errores.append(f"{rel}: el enlace «{s['texto']}» de {s['desde']} no abre ningún formulario: {s['a']} vuelve a "
                            f"{s['desde']}, también con datos ya creados. Nadie puede hacer eso desde la web: {s['a']} "
                            "tiene que enseñar su formulario (GET) y guardarlo (POST).")
+    if r.get("sin_enlace"):
+        inf.errores.append(f"{rel}: {r['sin_enlace']}")
+    inf.errores.extend(f"{rel}: {falta}" for falta in r.get("campos_sin_dato", []))
     for frase in r.get("guardar_igual", []):
         inf.errores.append(f"{rel}: {frase}")
     if r.get("login_vacio"):
@@ -1442,21 +1629,25 @@ def probar_web(raiz: Path, entrada: Path, python: str, inf: Informe) -> bool:
                            f"(500) al abrir {', '.join(emp['error'][:4])}, donde el administrador la abre bien. Revisa lo que esa ruta "
                            "hace con un usuario que no es administrador: ¿lee una columna o una clave que no se carga para ese rol, o "
                            "una variable que solo existe para el administrador? Mira la traza en la consola de la web.")
-    abiertas = [a for a in emp.get("ajenas") or [] if a["motivo"] not in ("vendedor", "tabla")]
+    ajenas = emp.get("ajenas") or []
+    if ajenas:  # los pedidos y las cuentas de la base los ve quien atiende: sus pantallas sin tocar no se discuten
+        de_la_base = pantallas_de_la_base(raiz, [a["ruta"] for a in ajenas])
+        ajenas = [a for a in ajenas if a["ruta"] not in de_la_base]
+    abiertas = [a for a in ajenas if a["motivo"] not in ("vendedor", "tabla")]
     if abiertas:
         inf.avisos.append(f"{rel}: un empleado (creado con rol de empleado desde la pantalla de usuarios) abre "
                           f"{', '.join(a['ruta'] for a in abiertas[:4])}: ventas o facturas de otros usuarios (él no ha vendido "
                           "nada). Si cada empleado solo debe ver lo suyo, filtra por el vendedor en la lista y comprueba de quién es "
                           "en el detalle (403 o 404 si no es suyo); si en este negocio los empleados ven todas las ventas, ignora "
                           "este aviso.")
-    en_tabla = [a for a in emp.get("ajenas") or [] if a["motivo"] == "vendedor" and all(a["ruta"] != x["ruta"] for x in abiertas)]
+    en_tabla = [a for a in ajenas if a["motivo"] == "vendedor" and all(a["ruta"] != x["ruta"] for x in abiertas)]
     if en_tabla:  # el panel de inicio con «Últimas ventas» de todos aunque /ventas ya filtre por vendedor
         donde = ", ".join(f"{a['ruta']} (vendedor {', '.join(f'«{v}»' for v in a['vendedores'])})" for a in en_tabla[:4])
         inf.avisos.append(f"{rel}: un empleado (creado con rol de empleado desde la pantalla de usuarios) ve en {donde} una lista de "
                           "ventas de otros vendedores (él no ha vendido nada). Si cada empleado solo debe ver lo suyo, filtra también "
                           "esa lista por el vendedor (el panel de inicio suele enseñar «Últimas ventas» de todos aunque /ventas ya "
                           "filtre); si en este negocio los empleados ven todas las ventas, ignora este aviso.")
-    sin_columna = [a for a in emp.get("ajenas") or [] if a["motivo"] == "tabla" and all(a["ruta"] != x["ruta"] for x in abiertas + en_tabla)]
+    sin_columna = [a for a in ajenas if a["motivo"] == "tabla" and all(a["ruta"] != x["ruta"] for x in abiertas + en_tabla)]
     if sin_columna:  # la pantalla de venta con «ventas recientes» de todos (ferretería 22): sin columna de vendedor ni enlaces de detalle
         donde = ", ".join(f"{a['ruta']} ({a['filas']} {'fila' if a['filas'] == 1 else 'filas'}, por ejemplo con importe {a['importe']})"
                           for a in sin_columna[:4])
@@ -3146,10 +3337,16 @@ def bats(raiz: Path, lista: list[Path], inf: Informe) -> None:
 # ('Administrador', ...)): el texto que viene después no es su contraseña (m4134_neg1 probaba admin/Administrador).
 CLAVE_RESUMEN = re.compile(r"(?i)\b(?:contrase[ñn]a|clave|password|pass|pwd)\b(?!\s*[,)])[^`'\"\n]{0,15}?"
                            r"(?:`([^`\s]{1,40})`|\*\*([^*\s]{1,40})\*\*|\"([^\"\s]{1,40})\"|'([^'\s]{1,40})')")
+# «Usuario inicial: admin / admin123», «Contraseña: admin123»: se daba el acceso sin comillas y no se comprobaba (m4329: con
+# esa contraseña no se podía entrar). Sin comillas solo cuenta si lleva números: «contraseña: la del README» es prosa.
+CLAVE_SUELTA = re.compile(r"(?i)\b(?:(?:usuario|login|acceso|credencial(?:es)?)\b[^\n`'\"(:]{0,25}?:[\s*]*[\w.@-]{2,30}\s*/\s*"
+                          r"|(?:(?:contrase[ñn]a|password)\b[^\n`'\"(:]{0,25}?|clave\b\**):[\s*]*)"
+                          r"([A-Za-z][\w.@!#$%*-]{2,30}\d[\w.@!#$%*-]{0,10})(?![\w/\\(=])")
 # La 4.12.5 rechazó «empleada123», que estaba en hashlib.sha256("empleada123".encode()): también vale lo que se pasa a
-# una función de hash (sha256(, md5(, hashpw(b"...").
-CLAVE_CODIGO = re.compile(r"""(?i)(?:hash\w*|passw\w*|pass|pwd|contrase\w*|clave\w*|sha\d{0,3}|md5|blake2\w?|\w*crypt\w*|"""
-                          r"""pbkdf2\w*)['"]?\s*(?:\(|[:=,])\s*b?['"]([^'"\s]{1,40})['"]""")
+# una función de hash (sha256(, md5(, hashpw(b"..."). Y a una que la cifra: la base propia la crea con cifrar("...") y en la
+# m4335 se rechazó «solo aparece en los tests» la contraseña con la que de verdad se entraba.
+CLAVE_CODIGO = re.compile(r"""(?i)(?:(?:hash\w*|passw\w*|pass|pwd|contrase\w*|clave\w*|sha\d{0,3}|md5|blake2\w?|\w*crypt\w*|"""
+                          r"""pbkdf2\w*)['"]?\s*(?:\(|[:=,])|(?:cifrar|encriptar)\w*\s*\()\s*b?['"]([^'"\s]{1,40})['"]""")
 # crear_usuario("Administrador", "admin", "admin123", "admin"): la contraseña va sin nombre; se toma la que lleva números.
 CLAVE_LLAMADA = re.compile(r"""(?i)\b\w*(?:usuario|user|empleado|cuenta|account)\w*\s*\(([^()\n]*)\)""")
 CON_NUMERO = re.compile(r"""['"]([A-Za-z][^'"\s]{2,38}\d[^'"\s]{0,10}|\d[^'"\s]{3,39})['"]""")
@@ -3289,21 +3486,28 @@ def rutas_inventadas(raiz: Path, texto: str) -> list[str]:
     return sorted(d for d in pendientes if not any(t == d or t.endswith("/" + d) for t in todas))
 
 
+def claves_sin_respaldo(raiz: Path, resumen: str) -> tuple[list[str], list[str], set[str]]:
+    """De las contraseñas que da el resumen: (las que no están en el proyecto, las que solo están en los tests, las que da el
+    proyecto). Nada si el resumen no da ninguna o el proyecto no dice cuáles son."""
+    dichas = {next(g for g in m.groups() if g) for m in CLAVE_RESUMEN.finditer(resumen)}
+    dichas |= {c.rstrip(".*-") for c in CLAVE_SUELTA.findall(resumen)}
+    dichas = {d for d in dichas if not NO_ES_CLAVE.search(d)}
+    conocidas = set(claves_del_proyecto(raiz, con_env=True)) if dichas else set()
+    if not conocidas:
+        return [], [], set()
+    solo_tests = (dichas & conocidas) - set(claves_del_proyecto(raiz, sin_tests=True, con_env=True))
+    return sorted(dichas - conocidas), sorted(solo_tests), conocidas
+
+
 def claves_inventadas(raiz: Path, resumen: str) -> str:
     """Contraseñas que el resumen da al usuario y no aparecen en el proyecto; '' si están o si no se sabe cuáles son."""
-    dichas = {next(g for g in m.groups() if g) for m in CLAVE_RESUMEN.finditer(resumen)}
-    dichas = {d for d in dichas if not NO_ES_CLAVE.search(d)}
-    if not dichas:
-        return ""
-    conocidas = set(claves_del_proyecto(raiz, con_env=True))
-    if not conocidas:
-        return ""
+    malas, solo_tests, conocidas = claves_sin_respaldo(raiz, resumen)
     mensajes = []
-    if (malas := sorted(dichas - conocidas)):
+    if malas:
         mensajes.append(f"el resumen da la contraseña {', '.join(f'«{c}»' for c in malas)}, pero no aparece en el proyecto (allí "
                         f"están: {', '.join(f'«{c}»' for c in sorted(conocidas)[:6])}). Con la del resumen el usuario no podrá entrar. "
                         "Busca en el código cuál crea el programa y corrige el resumen.")
-    if (solo_tests := sorted((dichas & conocidas) - set(claves_del_proyecto(raiz, sin_tests=True, con_env=True)))):
+    if solo_tests:
         donde = sorted({relativa(p, raiz) for p, texto in _archivos_texto(raiz) if ES_DE_TEST.search(relativa(p, raiz))
                         and any(c in texto for c in solo_tests)})
         mensajes.append(f"el resumen da la contraseña {', '.join(f'«{c}»' for c in solo_tests)}, pero solo aparece en los tests "
@@ -3320,17 +3524,21 @@ PIDE_ENTRAR = re.compile(r"\blogin_required\b|\bLoginManager\b|session\[[\"'](?:
 PAGINA_DE_ENTRADA = re.compile(r"(?i)/(login|logout|acceso|entrar|signin|sign-in|ingresar|auth)\b")
 
 
+def interfaz_sin_ver(raiz: Path, resumen: str, vistas: list[str]) -> bool:
+    """¿El resumen da la interfaz por verificada en una web con inicio de sesión sin que se capturara nada de dentro?"""
+    if not DICE_INTERFAZ_VERIFICADA.search(resumen):
+        return False
+    if not any(PIDE_ENTRAR.search(t) for p, t in _archivos_texto(raiz) if p.suffix in (".py", ".js", ".html")
+               and not ES_DE_TEST.search(relativa(p, raiz))):
+        return False
+    return not any(not PAGINA_DE_ENTRADA.search(urllib.parse.urlparse(u).path)
+                   and urllib.parse.urlparse(u).path not in ("", "/") for u in vistas)
+
+
 def interfaz_dicha_sin_ver(raiz: Path, resumen: str, vistas: list[str]) -> str:
     """Un resumen que da la interfaz por verificada en una web con inicio de sesión de la que solo se capturó la pantalla de
     entrada (prueba 1, ferretería: «interfaz verificada» tras ver solo el login). '' si no aplica."""
-    if not DICE_INTERFAZ_VERIFICADA.search(resumen):
-        return ""
-    if not any(PIDE_ENTRAR.search(t) for p, t in _archivos_texto(raiz) if p.suffix in (".py", ".js", ".html")
-               and not ES_DE_TEST.search(relativa(p, raiz))):
-        return ""
-    internas = [u for u in vistas if not PAGINA_DE_ENTRADA.search(urllib.parse.urlparse(u).path)
-                and urllib.parse.urlparse(u).path not in ("", "/")]
-    if internas:
+    if not interfaz_sin_ver(raiz, resumen, vistas):
         return ""
     visto = f"solo capturaste {', '.join(dict.fromkeys(vistas))}" if vistas else "no capturaste ninguna pantalla"
     return ("tu resumen da la interfaz por verificada, pero el programa pide iniciar sesión y " + visto + ": no viste ninguna "
@@ -3358,6 +3566,7 @@ def verificar(raiz: Path, python: str, ruta: str = ".", segundos: int = 8, maxim
     if ya_estaba:
         inf.viejos = [e for e in inf.errores if ya_estaba(e)]
         inf.errores = [e for e in inf.errores if e not in inf.viejos]
+    inf.hechos.setdefault("pruebas", {})["registro"] = str(raiz / ".agente" / "registro.log")  # cierre_honesto: «probado a mano»
     ULTIMOS_HECHOS[str(raiz)] = inf.hechos
     return inf.texto(maximo), len(inf.errores)
 
@@ -3388,6 +3597,8 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         peligro = borrados_fuera(raiz, pys)
         inf.errores += peligro
         lint_python(raiz, pys, inf)
+        if sintaxis_ok:
+            llamadas_imposibles(raiz, pys, inf)
         pruebas_borran_la_base(raiz, pys, inf)
         datos_rotos_pisados(raiz, pys, inf)
         cifras_sin_validar(raiz, pys, inf)
@@ -3422,6 +3633,8 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
             ejecutar_python(raiz, pys, python, inf, segundos)
     if pys or jss:
         datos_sin_alta(raiz, base, inf)
+    # Las páginas sueltas también son código del proyecto: su JavaScript puede mandar altas y borrados a ese servidor.
+    servidor = base_en_servidor(raiz) if pys and htmls and inf.ejecutar else None
     if htmls or jss:
         inf.tipos.append("web")
         sueltas = [h for h in htmls if not es_plantilla(h, raiz)]
@@ -3433,7 +3646,10 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         librerias_cdn(raiz, htmls, inf)
         paginas_sin_formato(raiz, base, inf)
         directas = [h for h in sueltas if not fuente_vite(h)]
-        if directas and inf.ejecutar:
+        if directas and servidor:
+            inf.avisos.append(f"SIN PROBAR las páginas en el navegador: sus botones pueden escribir en el servidor de datos que usa "
+                              f"la app ({servidor}). No es un fallo del código.")
+        elif directas and inf.ejecutar:
             navegador(raiz, directas, inf)
         elif directas:
             inf.omitido.append("la página en el navegador")
@@ -3449,12 +3665,18 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
             manifiesto_bat(raiz, b, inf)
     if base == raiz:
         bat_citado_que_no_existe(raiz, inf)
+        readme_miente(raiz, inf, claves_del_proyecto(raiz, sin_tests=True, con_env=True))
         pip_suelto(raiz, inf)
+        roles_mal(raiz, inf)
     if pys:
         acabado(raiz, base, inf, foto)
+        if base == raiz:
+            base_sin_usar(raiz, inf)
     ecosistemas.verificar_todos(base, raiz, inf)
     if (vite := [h for h in htmls if fuente_vite(h)]):  # después de node(): su npm run build deja dist/
-        if inf.ejecutar:
+        if servidor:
+            inf.avisos.append(f"SIN PROBAR la página de Vite en el navegador: puede escribir en el servidor de datos ({servidor}).")
+        elif inf.ejecutar:
             paginas_vite(raiz, vite, inf)
         else:
             inf.omitido.append("la página en el navegador")

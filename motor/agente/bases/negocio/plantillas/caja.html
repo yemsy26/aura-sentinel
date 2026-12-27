@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block titulo %}Caja{% endblock %}
+{% block contenido %}
+<div class="titulo"><h1>Caja</h1>{% if current_user.rol in ('admin', 'gerente') %}<a href="{{ url_for('caja.historial') }}">Cierres anteriores</a>{% endif %}</div>
+{% if not caja %}
+<form method="post" action="{{ url_for('caja.abrir') }}" class="tarjeta angosta campos">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <p>La caja está cerrada.</p>
+  <label>Efectivo con el que empieza <input type="number" name="monto_inicial" min="0" step="0.01" value="0" required></label>
+  <button>Abrir caja</button>
+</form>
+{% else %}
+<div class="cifras">
+  <div class="cifra"><span>Empezó con</span><strong>{{ caja.monto_inicial|dinero }}</strong><small>{{ caja.abierta_en }}</small></div>
+  <div class="cifra"><span>Efectivo que debe haber</span><strong>{{ esperado|dinero }}</strong></div>
+</div>
+{% if resumen %}
+<div class="tabla"><table>
+  <thead><tr><th>Concepto</th><th>Pago</th><th class="num">Veces</th><th class="num">Total</th></tr></thead>
+  <tbody>{% for r in resumen %}<tr><td>{{ r.tipo }}</td><td>{{ r.medio }}</td><td class="num">{{ r.veces }}</td><td class="num">{{ r.total|dinero }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+<div class="columnas">
+  <form method="post" action="{{ url_for('caja.movimiento') }}" class="tarjeta campos">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Anotar gasto o ingreso</h2>
+    <label>Tipo <select name="tipo"><option value="gasto">Gasto (sale efectivo)</option><option value="ingreso">Ingreso (entra efectivo)</option></select></label>
+    <label>Monto <input type="number" name="monto" min="0.01" step="0.01" required></label>
+    <label>Motivo <input name="motivo" required maxlength="120"></label>
+    <button class="secundario">Anotar</button>
+  </form>
+  <form method="post" action="{{ url_for('caja.cerrar') }}" class="tarjeta campos" data-confirmar="¿Cerrar la caja con ese efectivo contado?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Cierre del día</h2>
+    <label>Efectivo contado <input type="number" name="contado" min="0" step="0.01" required></label>
+    <label>Nota (obligatoria si no cuadra) <input name="nota" maxlength="300"></label>
+    <button>Cerrar caja</button>
+  </form>
+</div>
+{% if movimientos %}
+<h2>Movimientos de esta caja</h2>
+<div class="tabla"><table>
+  <thead><tr><th>Hora</th><th>Concepto</th><th>Motivo</th><th>Pago</th><th>Quién</th><th class="num">Monto</th></tr></thead>
+  <tbody>{% for m in movimientos %}<tr><td>{{ m.fecha }}</td><td>{{ m.tipo }}</td><td>{{ m.motivo }}</td><td>{{ m.medio }}</td><td>{{ m.quien }}</td><td class="num">{{ m.monto|dinero }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% endif %}
+{% endblock %}

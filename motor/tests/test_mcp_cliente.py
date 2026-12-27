@@ -11,6 +11,8 @@ from unittest import mock
 
 MOTOR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(MOTOR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_agente import sin_lecciones_reales
 
 from agente import mcp_cliente, procesos
 from agente.bucle import CAMBIAN_ARCHIVOS, Agente
@@ -18,6 +20,8 @@ from agente.config import DEFECTO
 from agente.esquemas import ESQUEMAS, esquema_externo
 from agente.herramientas import Herramientas, despachar
 from agente.llamadas import coaccionar, llamadas_en_texto
+
+setUpModule = sin_lecciones_reales
 
 SERVIDOR = r'''
 import json, os, subprocess, sys

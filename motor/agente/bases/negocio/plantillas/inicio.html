@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block titulo %}Inicio{% endblock %}
+{% block contenido %}
+<h1>Hoy</h1>
+<div class="cifras">
+  {% if hoy is defined %}
+  <div class="cifra"><span>Vendido</span><strong>{{ hoy.ventas|dinero }}</strong><small>{{ hoy.cuantas }} {{ "venta" if hoy.cuantas == 1 else "ventas" }}</small></div>
+  <div class="cifra"><span>Ganancia del día</span><strong>{{ hoy.ganancia|dinero }}</strong></div>
+  {% endif %}
+  {% if mias is defined %}
+  <div class="cifra"><span>Mis ventas</span><strong>{{ mias.total|dinero }}</strong><small>{{ mias.cuantas }} {{ "venta" if mias.cuantas == 1 else "ventas" }}</small></div>
+  {% endif %}
+  {% if current_user.rol == 'cajero' and caja_abierta is defined %}
+  <div class="cifra"><span>Caja</span><strong>{{ 'Abierta' if caja_abierta else 'Cerrada' }}</strong><small><a href="{{ url_for('caja.ver') }}">Ver caja</a></small></div>
+  {% endif %}
+  {% if current_user.rol in ('admin', 'gerente', 'cajero') and por_cobrar is defined %}
+  <div class="cifra"><span>Por cobrar</span><strong>{{ por_cobrar|dinero }}</strong><small><a href="{{ url_for('cuentas.lista') }}">Ver cuentas</a></small></div>
+  {% endif %}
+  <div class="cifra"><span>Pedidos por entregar</span><strong>{{ pedidos|length }}</strong><small><a href="{{ url_for('pedidos.lista') }}">Ver pedidos</a></small></div>
+</div>
+
+<h2>Se está acabando</h2>
+{% if bajos %}
+<div class="tabla"><table>
+  <thead><tr><th>Producto</th><th class="num">Hay</th><th class="num">Mínimo</th></tr></thead>
+  <tbody>
+  {% for p in bajos %}<tr><td>{{ p.nombre }}</td><td class="num alerta">{{ p.cantidad|cant }} {{ p.unidad }}</td><td class="num">{{ p.minimo|cant }}</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">Nada por debajo del mínimo.</p>
+{% endif %}
+
+<h2>Próximos pedidos</h2>
+{% if pedidos %}
+<div class="tabla"><table>
+  <thead><tr><th>Para</th><th>Cliente</th><th>Estado</th></tr></thead>
+  <tbody>
+  {% for p in pedidos[:8] %}<tr><td>{{ p.para }}</td><td><a href="{{ url_for('pedidos.detalle', pedido_id=p.id) }}">{{ p.cliente }}</a></td><td><span class="estado {{ p.estado }}">{{ p.estado }}</span></td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">No hay pedidos pendientes.</p>
+{% endif %}
+{% endblock %}

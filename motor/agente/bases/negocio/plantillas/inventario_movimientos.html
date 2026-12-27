@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block titulo %}Movimientos{% endblock %}
+{% block contenido %}
+<h1>Movimientos de inventario</h1>
+{% if movimientos %}
+<div class="tabla"><table>
+  <thead><tr><th>Fecha</th><th>Qué pasó</th><th>Producto</th><th class="num">Cantidad</th><th>Nota</th><th>Quién</th></tr></thead>
+  <tbody>
+  {% for m in movimientos %}
+  <tr><td>{{ m.fecha }}</td><td>{{ m.tipo }}</td><td>{{ m.producto }}</td><td class="num">{{ m.cantidad|cant }} {{ m.unidad }}</td><td>{{ m.nota or '' }}</td><td>{{ m.quien or '' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">Sin movimientos todavía.</p>
+{% endif %}
+<p><a href="{{ url_for('inventario.ver') }}">Volver al inventario</a></p>
+{% endblock %}

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>{% block titulo %}{% endblock %} · {{ negocio.NOMBRE }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='estilo.css') }}">
+</head>
+<body>
+{% macro avisos() %}
+  {% for tipo, mensaje in get_flashed_messages(with_categories=true) %}
+    <p class="aviso {{ tipo }}" role="{{ 'alert' if tipo == 'error' else 'status' }}">{{ mensaje }}</p>
+  {% endfor %}
+{% endmacro %}
+{% if current_user.is_authenticated %}
+<div class="marco">
+  <nav class="lateral" aria-label="Principal">
+    <a class="marca" href="{{ url_for('inicio.ver') }}">{{ negocio.NOMBRE }}</a>
+    <ul>
+      <li><a href="{{ url_for('inicio.ver') }}" {% if request.endpoint == 'inicio.ver' %}aria-current="page"{% endif %}>Inicio</a></li>
+      {% for texto, destino, roles in config.MENU if current_user.rol == 'admin' or current_user.rol in roles %}
+      <li><a href="{{ url_for(destino) }}" {% if request.endpoint == destino %}aria-current="page"{% endif %}>{{ texto }}</a></li>
+      {% endfor %}
+    </ul>
+  </nav>
+  <div class="cuerpo">
+    <header class="barra">
+      {% if current_user.rol == 'admin' and sucursales|length > 1 %}
+      <form method="post" action="{{ url_for('inicio.sucursal_activa') }}" class="en-linea">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="sucursal-activa">Sucursal</label>
+        <select id="sucursal-activa" name="sucursal_id">
+          {% for s in sucursales %}<option value="{{ s.id }}" {% if sucursal and s.id == sucursal.id %}selected{% endif %}>{{ s.nombre }}</option>{% endfor %}
+        </select>
+        <button class="secundario">Cambiar</button>
+      </form>
+      {% elif sucursal %}
+      <span class="sucursal">{{ sucursal.nombre }}</span>
+      {% endif %}
+      <span class="quien">{{ current_user.nombre }} · {{ puestos.get(current_user.rol, current_user.rol) }}</span>
+      <a href="{{ url_for('entrar.clave') }}">Mi clave</a>
+      <form method="post" action="{{ url_for('entrar.salir') }}" class="en-linea">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="secundario">Salir</button>
+      </form>
+    </header>
+    <main>
+      {{ avisos() }}
+      {% if current_user.clave_de_fabrica %}
+      <p class="aviso error">Sigues con la clave que venía puesta. <a href="{{ url_for('entrar.clave') }}">Cámbiala ahora</a>.</p>
+      {% endif %}
+      {% block contenido %}{% endblock %}
+    </main>
+  </div>
+</div>
+{% else %}
+<main class="solo">
+  {{ avisos() }}
+  {{ self.contenido() }}
+</main>
+{% endif %}
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

@@ -4,7 +4,7 @@ import json
 import re
 import uuid
 
-from .esquemas import ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, ESQUEMAS, esquemas_mcp
+from .esquemas import ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, ESQUEMA_RECORDAR, ESQUEMAS, esquemas_mcp
 
 TIPOS: dict[str, dict] = {}
 
@@ -15,7 +15,7 @@ def registrar(esquemas: list) -> None:
                   for e in esquemas})
 
 
-registrar([*ESQUEMAS, ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, *esquemas_mcp([])])
+registrar([*ESQUEMAS, ESQUEMA_MAPA, ESQUEMA_PLAN_PARTES, ESQUEMA_RECORDAR, *esquemas_mcp([])])
 
 
 def argumentos(crudo: str | None) -> dict:

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block titulo %}Cierres de caja{% endblock %}
+{% block contenido %}
+<h1>Cierres de caja</h1>
+{% if cajas %}
+<div class="tabla"><table>
+  <thead><tr><th>Abierta</th><th>Cerrada</th><th class="num">Inicio</th><th class="num">Debía haber</th><th class="num">Contado</th><th class="num">Diferencia</th><th>Nota</th></tr></thead>
+  <tbody>
+  {% for c in cajas %}
+  <tr>
+    <td>{{ c.abierta_en }}<br><small>{{ c.abrio }}</small></td>
+    {% if c.cerrada_en %}
+    <td>{{ c.cerrada_en }}<br><small>{{ c.cerro }}</small></td><td class="num">{{ c.monto_inicial|dinero }}</td>
+    <td class="num">{{ c.esperado|dinero }}</td><td class="num">{{ c.contado|dinero }}</td>
+    <td class="num {% if (c.contado - c.esperado)|abs > 0.004 %}alerta{% endif %}">{{ (c.contado - c.esperado)|dinero }}</td><td>{{ c.nota or '' }}</td>
+    {% else %}
+    <td>Sigue abierta</td><td class="num">{{ c.monto_inicial|dinero }}</td><td></td><td></td><td></td><td></td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">Todavía no hay cierres.</p>
+{% endif %}
+<p><a href="{{ url_for('caja.ver') }}">Volver a la caja</a></p>
+{% endblock %}

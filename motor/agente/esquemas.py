@@ -83,6 +83,13 @@ ESQUEMAS = [
     _f("experimentar", "Prueba mínima fuera del proyecto (.agente/experimento) para comprobar una API, una librería o "
                        "una idea antes de usarla: python, node, powershell o bat. Si funciona, aplícalo y guárdalo con "
                        "aprender(leccion, tema).", {"codigo": S, "lenguaje": S, "segundos": I}, ["codigo"]),
+    _f("herramienta", "Programas ya probados (de fábrica o tuyos), para no repetir a mano lo que se puede "
+                      "automatizar (auditar una carpeta, buscar archivos, convertir o comprobar datos). accion='guardar': guarda un .py del proyecto ya "
+                      "escrito (un solo archivo, que reciba argumentos e imprima el resultado) con nombre, archivo, "
+                      "descripcion (qué hace, cuándo usarla y qué argumentos lleva) y argumentos de prueba; solo se "
+                      "guarda si la prueba termina bien. accion='usar' (nombre, argumentos) la corre en la carpeta del "
+                      "proyecto actual. accion='listar' las muestra.",
+       {"accion": S, "nombre": S, "archivo": S, "descripcion": S, "argumentos": LISTA, "segundos": I}, ["accion"]),
     _f("abrir_android_studio", "Abre un proyecto Android o Flutter en Android Studio para que sincronice Gradle e "
                                "instale los componentes del SDK que falten. Úsalo al crear el proyecto o si verificar "
                                "dice que falta el SDK, una plataforma o el wrapper.", {"ruta": S}, []),
@@ -98,6 +105,11 @@ ESQUEMAS = [
     _f("terminar", "Termina la tarea cuando todo está hecho, verificado y revisado. Resume qué se hizo y cómo usarlo.",
        {"resumen": S}, ["resumen"]),
 ]
+# Fuera de ESQUEMAS: recordar solo con la memoria activada (complementos.stratum_activo).
+ESQUEMA_RECORDAR = _f("recordar", "Busca en la memoria de este proyecto el texto exacto que ya pasó por la conversación "
+                      "(archivos leídos o escritos, salidas de órdenes y peticiones del usuario), aunque ya no esté en el "
+                      "historial. Devuelve bloques con ruta y líneas. Busca por palabras: usa nombres de funciones o "
+                      "variables, o el texto del error.", {"consulta": S}, ["consulta"])
 # Fuera de ESQUEMAS: mapa solo se ofrece en repos grandes (en los pequeños la petición al modelo no cambia) y plan_partes
 # solo en la fase de plan del modo grande.
 ESQUEMA_MAPA = _f("mapa", "Mapa del repositorio desde una caché al día: módulos, archivos, líneas y clases/funciones de "

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block titulo %}Nueva cuenta{% endblock %}
+{% block contenido %}
+<h1>Nueva cuenta</h1>
+<form method="post" class="tarjeta campos">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Cliente <input name="cliente" required maxlength="120"></label>
+  <label>Teléfono <input name="telefono" type="tel" maxlength="30"></label>
+  <button>Abrir cuenta</button>
+</form>
+<p><a href="{{ url_for('cuentas.lista') }}">Volver a las cuentas</a></p>
+{% endblock %}

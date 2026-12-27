@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block titulo %}Pedidos{% endblock %}
+{% block contenido %}
+{% set ve_dinero = current_user.rol != 'operario' %}
+<div class="titulo"><h1>Pedidos</h1>{% if ve_dinero %}<a class="boton" href="{{ url_for('pedidos.nuevo') }}">Nuevo pedido</a>{% endif %}</div>
+<p>{% if todos %}<a href="{{ url_for('pedidos.lista') }}">Ver solo los pendientes</a>{% else %}<a href="{{ url_for('pedidos.lista', ver='todos') }}">Ver también los entregados y cancelados</a>{% endif %}</p>
+{% if pedidos %}
+<div class="tabla"><table>
+  <thead><tr><th>Para</th><th>Cliente</th><th>Entrega</th><th>Estado</th>{% if ve_dinero %}<th class="num">Total</th><th class="num">Falta cobrar</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for p in pedidos %}
+  <tr>
+    <td>{{ p.para }}</td>
+    <td><a href="{{ url_for('pedidos.detalle', pedido_id=p.id) }}">{{ p.cliente }}</a></td>
+    <td>{{ 'A domicilio' if p.a_domicilio else 'En el local' }}</td>
+    <td><span class="estado {{ p.estado }}">{{ p.estado }}</span></td>
+    {% if ve_dinero %}<td class="num">{{ p.total|dinero }}</td><td class="num">{{ (p.total - p.anticipo if p.estado in ('pendiente', 'listo') else 0)|dinero }}</td>{% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">No hay pedidos.</p>
+{% endif %}
+{% endblock %}

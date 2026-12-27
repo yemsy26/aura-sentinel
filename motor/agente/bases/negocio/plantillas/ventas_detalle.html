@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block titulo %}Venta {{ venta.id }}{% endblock %}
+{% block contenido %}
+<h1>Venta N.º {{ venta.id }}</h1>
+<p>{{ venta.fecha }} · {{ venta.sucursal }} · vendió {{ venta.vendedor }} · pago: {{ venta.medio }}</p>
+{% if venta.anulada %}<p class="aviso error">Anulada: {{ venta.motivo_anulacion }}</p>{% endif %}
+<div class="tabla"><table>
+  <thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Precio</th><th class="num">Importe</th></tr></thead>
+  <tbody>
+  {% for l in lineas %}<tr><td>{{ l.nombre }}</td><td class="num">{{ l.cantidad|cant }} {{ l.unidad }}</td><td class="num">{{ l.precio|dinero }}</td><td class="num">{{ l.subtotal|dinero }}</td></tr>{% endfor %}
+  </tbody>
+  <tfoot><tr><th colspan="3">Total</th><th class="num">{{ venta.total|dinero }}</th></tr></tfoot>
+</table></div>
+{% if not venta.anulada and current_user.rol in ('admin', 'gerente') %}
+<form method="post" action="{{ url_for('ventas.anular', venta_id=venta.id) }}" class="tarjeta angosta campos" data-confirmar="¿Anular esta venta? Los productos vuelven a las existencias.">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Motivo <input name="motivo" required maxlength="120"></label>
+  <button class="peligro">Anular venta</button>
+</form>
+{% endif %}
+<p><a href="{{ url_for('ventas.lista') }}">Volver a las ventas</a></p>
+{% endblock %}

@@ -5,9 +5,11 @@ m4325: «Ajustar» (a12) era un <a href> a una ruta que solo acepta POST, y la c
 request.get_json(): 415 en cada envío. No se cuenta un rechazo de validación (400/422 con la propia página y su mensaje: el recorrido rellena datos
 inventados), ni los 401/403, ni lo que puede estar manejando el JavaScript (entonces el navegador no enviaría lo mismo que el recorrido)."""
 import functools
+import html
 import html.parser
 import json
 import re
+import unicodedata
 import urllib.parse
 
 SCRIPT = re.compile(r"(?is)<script\b([^>]*)>(.*?)</script\s*>")
@@ -34,7 +36,15 @@ TODO_ENLACE = re.compile(
     r"""|(?:target|this|currentTarget)\.(?:href|pathname)\b|getAttribute\s*\(\s*["'`]href""")
 ATRIBUTO_JS = re.compile(r"(?i)^(?:on|hx-|x-|v-|ng-|data-|wire:|@|:)")  # el formulario o el enlace lo toma una librería o un atributo on...
 FICHA = re.compile(r"(?i)csrf|token|nonce")
+# onclick="return confirm('…')" solo pregunta: se envía lo mismo
+SOLO_CONFIRMA = re.compile(r"""(?i)^\s*return\s+(?:window\.)?confirm\s*\(\s*(?:'[^'\\]*'|"[^"\\]*"|`[^`$\\]*`)\s*\)\s*;?\s*$""")
+# Lo que a un botón sin campos no se le puede pedir: «Fecha: escribe una fecha válida.», «Falta Nota.», «Elige Mecánico.» (no «Falta el pago»)
+PIDE_AL_BOTON = re.compile(r"[^:\d]{2,40}: (?i:escribe (?:un número|una fecha)(?: válida)?)\.?$"
+                           r"|(?:Faltan?|Elige) (?!(?:el|la|los|las|un|una|unos|unas)\b)[A-ZÁÉÍÓÚÑ][^\d,.]{1,40}\.?$")
 CREA_CAMPOS = re.compile(r"createElement\s*\(|innerHTML|insertAdjacentHTML|appendChild|cloneNode|\.(?:append|prepend)\s*\(|\.html\s*\(")
+# m4331: el app.js de la base crea un buscador sin name; con eso ningún rechazo contaba en las apps hechas sobre ella.
+NOMBRA_CAMPOS = re.compile(r"""(?i)\.name\s*=(?!=)|(?:setAttribute|attr|prop)\s*\(\s*["'`]name["'`]|\bname\s*=\s*\\?["'`$]|[{,]\s*["']?name["']?\s*:|cloneNode|formdata""")
+CON_MARCA = re.compile(r"""(?i)(?<![\w.#-])(?:form|button)\[\s*(data-[\w-]+)[^\]]*\]""")  # form[data-venta] no son todos los formularios
 POR_DEFECTO = "The browser (or proxy) sent a request that this server could not understand."
 EVENTO = {e: re.compile(rf"""["'`]{e}["'`]|\bon{e}\s*=|\.{e}\s*\(\s*(?:async\b|function\b|\(|[\w$]+\s*=>)""") for e in ("submit", "click")}
 FRENA = re.compile(r"preventDefault|return\s+false")
@@ -196,14 +206,18 @@ def que_paso(estado: int, texto: str) -> str | None:
     return None
 
 
+def _sin_confirmar(atributos: dict) -> dict:
+    return {k: v for k, v in atributos.items() if not (ATRIBUTO_JS.match(k) and SOLO_CONFIRMA.match(str(v)))}
+
+
 def puede_ser_de_javascript(motivo: str, form: dict, accion: str, texto: str, codigo: str | None, nombres_enviados: list) -> bool:
     """¿Puede ser que el navegador no envíe este formulario como lo envió el recorrido? Ante la duda, sí."""
-    atributos, campos = form.get("atributos") or {}, form["campos"]
+    atributos, campos = _sin_confirmar(form.get("atributos") or {}), [_sin_confirmar(c) for c in form["campos"]]
     if codigo is None or any(ATRIBUTO_JS.match(k) for k in atributos) or atributos.get("action", "").lower().startswith(("javascript:", "#")):
         return True
     if atributos.get("target", "").lower() not in ("", "_self", "_top", "_blank"):
         return True  # la respuesta va a un marco oculto: nadie la ve
-    if motivo == "400" and CREA_CAMPOS.search(codigo):
+    if motivo == "400" and CREA_CAMPOS.search(codigo) and NOMBRA_CAMPOS.search(codigo):
         return True  # un script puede poner en la página el campo que la ruta echa en falta
     if re.search(r"(?i)\bhx-boost\b|\bdata-turbo|@hotwired|\bturbo(?:\.min)?\.js|\bunpoly", texto):
         return True
@@ -226,7 +240,8 @@ def puede_ser_de_javascript(motivo: str, form: dict, accion: str, texto: str, co
     camino = re.sub(r"/\d+(?=/|$).*", "", urllib.parse.urlsplit(accion).path.rstrip("/"))
     ocultos = [c for c in campos if c["tipo"] == "hidden" or "readonly" in c or "disabled" in c]  # los que un script rellena antes de enviar
     nombre = atributos.get("name", "")
-    lo_nombra = (TODO_FORM.search(codigo)
+    marcas = {k for c in [atributos, *botones] for k in c}
+    lo_nombra = (TODO_FORM.search(CON_MARCA.sub(lambda m: m[0] if m[1].lower() in marcas else "_otro_", codigo))
                  or _nombra(codigo, [ident] + [c.get("id", "") for c in botones + ocultos] + [c.get("name", "") for c in ocultos],
                             atributos.get("class", "").split() + [k for c in botones for k in c.get("class", "").split()])
                  or camino and re.search(rf"""["'`]{re.escape(camino)}(?![\w-])""", codigo)
@@ -271,24 +286,250 @@ def _no_lo_deja_enviar(campos: list, datos: list) -> bool:
     return False
 
 
-def de_formulario(r, que: str, ruta: str, final: str, accion: str, form: dict, datos: list, pagina, estado: int, texto: str) -> dict | None:
+# Un «Falta X» o «X es obligatorio» cuando la prueba rellenó todo el formulario: la ruta pide algo que la pantalla no envía. m4331: dar de alta un
+# empleado respondía «Falta puesto» (el formulario no tenía ese campo), volvía con el aviso y se daba por bueno. Los demás rechazos (repetido, sin
+# stock, una fecha que no vale) siguen sin contar: el recorrido rellena datos inventados.
+PIDE = r"(?:debes?|deben|tienes que|hay que) (?:de )?"  # «Debes completar…», «Debe seleccionar…»
+FALTA_DATO = re.compile(
+    r"(?i)^(?:por favor,? *)?(?:faltan? [^\d]{2,60}"
+    rf"|(?:elige|elija|selecciona|seleccione|{PIDE}(?:elegir|seleccionar)) [^\d]{{2,60}}"
+    r"|[^\d]{0,60}\b(?:es|son) (?:un |unos )?(?:campos? )?(?:obligatori[oa]s?|requerid[oa]s?)\b[^\d]{0,40}"
+    rf"|(?:completa|complete|rellena|rellene|llena|llene|{PIDE}(?:completar|rellenar|llenar)) (?:todos )?(?:los |este )?campos?\b[^\d]{{0,40}}"
+    r"|[^\d]{2,60}(?:,| y\b)[^\d]{2,40}\b(?:obligatori[oa]s|requerid[oa]s)[.!]*"  # «Nombre y puesto obligatorios»
+    r"|(?:campos?|datos) obligatorios?(?: (?:incompletos?|vac[ií]os?|faltantes|sin (?:completar|rellenar|llenar)))?[.!]*"
+    r"|missing [^\d]{2,60}|[^\d]{0,60}\b(?:is|are) required\b[^\d]{0,40})$")
+DE_NEGOCIO = re.compile(r"(?i)\b(?:(?:in)?suficientes?|en caja|por (?:pagar|cobrar)|para (?:pagar|completar)|en stock|con (?:stock|saldo|existencias)|"
+                        r"disponibles?|libres?|otr[oa]s?|distint[oa]s?|diferentes?|posterior|anterior|futur[oa]|mayor|menor|m[aá]s|"
+                        # «Este campo es obligatorio» sí habla del formulario
+                        r"es[ea](?! (?:campo|dato)\b)|est[ea](?! (?:campo|dato|informaci[oó]n)\b)|ya existe|ya est[aá]|cambi\w+|more|not enough|insufficient"
+                        # reglas de fechas, horas y cantidades: «Elige una fecha a partir de mañana», «Selecciona al menos un producto»
+                        r"|a partir|dentro|fuera|entre|despu[eé]s|antes|desde (?:el|la|las|los)|hasta|al menos|como m[ií]nimo|como m[aá]ximo|hoy|"
+                        r"ma[nñ]ana|pasad[oa]s?|sin reservas?|ocupad[oa]s?|reservad[oa]s?|after|before|between|future|at least)\b"
+                        r"|^faltan? (?:abrir|cerrar|aprobar|confirmar|pagar|cobrar|registrar|asignar|entregar|recibir|guardar|crear|a[nñ]adir|"
+                        r"agregar|hacer|terminar|completar|validar|revisar|autorizar|configurar|iniciar)\b"
+                        # permisos y sesión: «Es obligatorio abrir la caja», «Login is required»
+                        r"|^(?:por favor,? *)?(?:es|son) (?:obligatori[oa]s?|requerid[oa]s?) (?:tener|contar|disponer|haber|abrir|cerrar|iniciar|"
+                        r"registrar|pagar|cobrar)\b|\biniciar sesi[oó]n\b"
+                        r"|\b(?:authentication|authorization|log ?in|sign ?in|approval|permissions?|privileges|rights)\b[^.]{0,30}\b(?:is|are) required\b")
+# Lo que se gasta o se cobra no es un campo: «Falta efectivo», «Faltan ingredientes para preparar el plato». Solo en «Falta» y «Elige»:
+# «El saldo inicial es obligatorio» y «Las existencias son obligatorias» sí lo son.
+DE_RECURSOS = re.compile(
+    rf"(?i)^(?:por favor,? *)?(?:(?:elige|elija|selecciona|seleccione|{PIDE}(?:elegir|seleccionar))\b.*\b(?:existencias|saldo|stock de)\b"
+    r"|faltan? .*\b(?:existencias|saldo|stock(?! (?:m[ií]nimo|m[aá]ximo|inicial|actual)\b)|ingredientes|materias? primas?|materiales|insumos|"
+    r"mercader[ií]as?|mercanc[ií]as?|efectivo|dinero|plata|fondos)\b"
+    r"|faltan? (?!.*\b(?:datos|campos?|informaci[oó]n|formulario)\b).*\b(?:para|en)\b)")
+# «… (el DNI solo admite números)», «… y debe tener diez dígitos»: además dice una regla, y la prueba escribe datos inventados
+DE_FORMATO = re.compile(
+    r"(?i)\b(?:correct(?:[oa]s?|amente|ly)?|incorrect\w*|(?:in)?v[aá]lid(?:[oa]s?)?|num[eé]ric(?:[oa]s?)?|d[ií]gitos|digits|caracteres|characters|"
+    r"letras|letters|integer|solo|s[oó]lo|solamente|[uú]nicamente|only|positiv\w+|negativ\w+|coincid\w+|longer|shorter|greater|less than|"
+    r"(?:en|con) n[uú]meros|(?:en|con) (?:el |un )?formato|formato (?:dd|yyyy|aaaa|hh)\w*|in [\w/-]+ format|(?:not|n't) match|"
+    r"(?:debe[sn]?|deber[aá]n?|tiene[sn]? que|no puede[n]?) (?:de )?(?:ser|tener|contener|incluir|empezar|comenzar|terminar|llevar|medir)|"
+    r"must (?:be|have|contain|include|start|end))\b")
+CLASE_AVISO = r"(?:aviso|flash|alert|error|danger|mensaje|message|msg)"
+# La clase puede ir sin comillas: <ul class=flashes>
+MARCA_AVISO = (rf"""(?:\bclass\s*=\s*(?:["'][^"']*?{CLASE_AVISO}[^"']*["']|[^\s"'>]*?{CLASE_AVISO})"""
+               r"""|\brole\s*=\s*(?:["']alert["']|alert(?![\w-])))""")
+AVISO = re.compile(rf"""(?is)<(p|div|li|span|strong|section|aside)\b([^>]*?{MARCA_AVISO}[^>]*)>(.*?)</\1\s*>""")
+# El patrón de la documentación de Flask: la clase la lleva la lista (<ul class=flashes>), no cada <li>.
+LISTA = re.compile(rf"""(?is)<(ul|ol)\b([^>]*?{MARCA_AVISO}[^>]*)>(.*?)</\1\s*>""")
+ELEMENTO = re.compile(r"(?is)<li\b([^>]*)>(.*?)</li\s*>")
+ESCONDIDO = re.compile(r"""(?i)\bhidden\b|display\s*:\s*none|\bd-none\b""")
+
+
+def _con_atributos(texto: str) -> list[tuple[str, str]]:
+    """(atributos, texto sin etiquetas) de los avisos que la página enseña (flash, alertas y mensajes de error)."""
+    limpio = re.sub(r"(?is)<!--.*?-->|<(script|style|template|button)\b.*?</\1\s*>", " ", texto)
+    dichos = []
+    hallados = [(m[2], m[3]) for m in AVISO.finditer(limpio)]
+    hallados += [(f"{m[2]} {li[1]}", li[2]) for m in LISTA.finditer(limpio) for li in ELEMENTO.finditer(m[3])]
+    for atributos, cuerpo in hallados:
+        if not ESCONDIDO.search(atributos):
+            dicho = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", cuerpo)).split())
+            dichos.append((atributos, re.sub(r"(?i)^(?:(?:error|atenci[oó]n|aviso) *: *|[^\w¿¡]+)+", "", dicho)))
+    return dichos
+
+
+def _avisos(texto: str) -> list[str]:
+    return [dicho for _, dicho in _con_atributos(texto)]
+
+
+CLASE_BIEN = re.compile(r"(?i)\b(?:ok|success|exito|éxito)\b")
+CLASE_INFO = re.compile(r"(?i)\binfo\b")
+# «-- Seleccione un cliente --», «Elige...», «---»: la opción que pide elegir no es un dato, tenga el value que tenga (0, -1 o ninguno)
+OPCION_PIDE = re.compile(r"(?i)^\W*(?:(?:seleccion[ae]\w*|elige|elija|elijan|elegir|escoge\w*|escoja\w*|choose|select)\b|$)")
+HECHO = re.compile(r"(?i)\b(?:guardad|registrad|cread|agregad|a[nñ]adid|actualizad)[oa]s?\b|\bcorrectamente\b|\bcon [eé]xito\b|\b(?:saved|created)\b")
+
+
+def _dio_por_hecho(fijos: set, texto: str) -> bool:
+    """¿La respuesta trae además un aviso nuevo de que salió bien? Entonces lo otro es una nota de esa pantalla y no un rechazo."""
+    return any(dicho not in fijos and not FALTA_DATO.match(dicho)
+               and (CLASE_BIEN.search(atributos) or HECHO.search(dicho) and not re.search(r"(?i)\b(?:no|sin)\b", dicho))
+               for atributos, dicho in _con_atributos(texto))
+
+
+CLASE_MAL = re.compile(r"(?i)(?<![a-z])(?:errors?|errores|danger|peligro|invalid)(?![a-z])")
+# «text-danger», «bg-danger»… son un color (una cuota en rojo, un saldo vencido), no la web rechazando
+DE_COLOR = re.compile(r"(?i)(?<![\w-])(?:text|bg|text-bg|border|btn|btn-outline|badge|table|link)-danger(?![\w-])")
+
+
+def rechazado(r, antes: str, estado: int, texto: str, destino: str) -> str | None:
+    """Con qué contestó la web si no aceptó un envío: el mensaje de un 400/409/422, o un aviso nuevo pintado como error.
+    No es un fallo (el recorrido rellena datos inventados): sirve para volver a intentarlo y para decir qué quedó sin probar."""
+    if estado in (400, 409, 422):
+        return next(iter(_avisos(texto)), f"respondió {estado}")[:120]
+    if estado >= 400 or not estado:
+        return None
+    vistos = set(_avisos(antes))
+    for atributos, dicho in _con_atributos(texto):
+        if not dicho or dicho in vistos or not CLASE_MAL.search(DE_COLOR.sub(" ", atributos)):
+            continue
+        salida = r.salida
+        _, _, otra = r.pedir(_sin_el_aviso(destino, dicho))  # un texto fijo de la página («Errores: 0») vuelve a salir
+        r.salida = salida
+        fijos = vistos | set(_avisos(otra))
+        if dicho not in fijos and not _dio_por_hecho(fijos, texto):
+            return dicho[:120]
+    return None
+
+
+SIN_PESO = frozenset({
+    "falta", "faltan", "elige", "elija", "selecciona", "seleccione", "favor", "debe", "debes", "obligatorio",
+    "obligatoria", "obligatorios", "obligatorias", "requerido", "requerida", "requeridos", "requeridas", "missing",
+    "required", "elegir", "seleccionar", "completar", "rellenar", "llenar", "llena", "llene"})
+
+
+def _puede_ser_el_vacio(dicho: str, texto: str, vacios: list) -> bool:
+    """¿Puede el aviso estar hablando de un campo que la prueba dejó vacío? Ante la duda, sí."""
+    def llano(t: str) -> str:
+        return unicodedata.normalize("NFD", t.lower()).encode("ascii", "ignore").decode()
+
+    palabras = [p.rstrip("s") for p in re.findall(r"[a-z]{4,}", llano(dicho)) if p not in SIN_PESO]
+    if not palabras or "campo" in palabras:
+        return True
+    for nombre in vacios:
+        m = re.search(rf"""(?i)\bname\s*=\s*["']{re.escape(nombre)}["']""", texto)
+        desde = texto.rfind("<label", max(0, m.start() - 400), m.start()) if m else -1
+        if desde < 0:
+            return True  # sin etiqueta no se sabe cómo se llama en la pantalla
+        cerca = llano(nombre + " " + re.sub(r"<[^>]*>?", " ", texto[desde:m.end() + 200].split("</select>")[0].split("</label>")[0]))
+        if any(p in cerca for p in palabras):
+            return True
+    return False
+
+
+PARAMETRO_AVISO = re.compile(r"(?i)^(?:error(?:es)?|err|msg|mensaje|message|aviso|alerta|flash|warning)$")
+
+
+def _sin_el_aviso(destino: str, dicho: str) -> str:
+    """La dirección de llegada sin lo que trae el aviso (?error=Falta+puesto, ?error=1): si no, volvería a salir y pasaría por texto fijo."""
+    partes = urllib.parse.urlsplit(destino)
+    quedan = []
+    for par in partes.query.split("&"):
+        nombre, _, valor = par.partition("=")
+        if not (PARAMETRO_AVISO.match(urllib.parse.unquote_plus(nombre)) or dicho in " ".join(urllib.parse.unquote_plus(valor).split())):
+            quedan.append(par)
+    return urllib.parse.urlunsplit(partes._replace(query="&".join(quedan)))
+
+
+def _era_por_el_valor(r, falta: str, ruta: str, final: str, accion: str, form: dict, datos: list, pagina) -> bool:
+    """«Completa todos los campos» tras un int("Prueba") fallido: si el aviso puede hablar de un campo escrito y con cifras en vez de texto ya
+    no sale, era el dato inventado y no un campo que falte."""
+    libres = {c.get("name") for c in form["campos"] if c["tipo"] in ("text", "search", "tel", "textarea")}
+    escritos = [k for k, v in datos if k in libres and v]
+    if not escritos or not _puede_ser_el_vacio(falta, pagina.texto, escritos):
+        return False
+    cifras = [(k, "1000000000" if k in escritos else v) for k, v in datos]
+    salida = r.salida
+    _, _, nueva = r.pedir(ruta)
+    _, _, otra = r.pedir(accion, _con_fichas(cifras, nueva), form["metodo"], desde=final)
+    r.salida = salida
+    return falta not in _avisos(otra)
+
+
+CONTROL = re.compile(r"""(?is)<(?:input|select|textarea)\b(?:"[^"]*"|'[^']*'|[^'">])*>""")
+
+
+def _vuelve_a_pintar(texto: str, nombres: set) -> bool:
+    """¿La respuesta trae otra vez alguno de esos campos a la vista? El paso 2 de un asistente arrastra los datos en campos ocultos."""
+    for etiqueta in CONTROL.findall(texto):
+        nombre = re.search(r"""(?i)\sname\s*=\s*["']?([^"'\s>]+)""", etiqueta)
+        if nombre and nombre[1] in nombres and not re.search(r"""(?i)\stype\s*=\s*["']?hidden\b""", etiqueta):
+            return True
+    return False
+
+
+def _dice_que_falta(r, form: dict, datos: list, pagina, destino: str, estado: int, texto: str) -> str | None:
+    """El aviso de dato que falta con el que la web contestó a este envío, o None."""
+    if form["metodo"] != "post" or estado in (401, 403, 404, 405) or estado >= 500 or estado == 0:
+        return None
+    tipos = {c.get("name"): c["tipo"] for c in form["campos"]}
+    visibles = [(k, v.strip()) for k, v in datos if tipos.get(k) not in ("hidden", "submit", "button", "image", "reset")]
+    # sin nada que rellenar (un botón de cambiar de estado), «falta el pago» es del negocio; con algo vacío, puede que falte eso.
+    # m4334: pero «Fecha: escribe una fecha válida.» le pide al botón un dato que no tiene dónde escribirse: «Entregar» nunca funcionaba
+    boton = not visibles and all(v for k, v in datos if tipos.get(k) == "hidden")  # un oculto vacío lo puede llenar un script
+    if not boton and not any(v for _, v in visibles):
+        return None
+    # Sin redirigir y sin volver a pintar el formulario es otra pantalla (una confirmación con sus notas): repetirlo daría de alta dos veces
+    pintado = _vuelve_a_pintar(texto, {k for k, _ in visibles})
+    if not getattr(r, "redirigido", True) and not pintado:
+        return None
+    # un <select> que solo traía «Seleccione…» (aún no hay clientes) se envía con su value="0": eso es no haber elegido
+    pide = {(c.get("name"), (o["texto"] if o["valor"] is None else o["valor"]).strip())
+            for c in form["campos"] if c["tipo"] == "select" for o in c.get("opciones", ()) if OPCION_PIDE.search(o["texto"])}
+    vacios = [k for k, v in visibles if not v or (k, v) in pide]
+    antes = set(_avisos(pagina.texto))
+    for atributos, dicho in _con_atributos(texto):
+        descartan = (DE_NEGOCIO, DE_RECURSOS) if boton else (DE_NEGOCIO, DE_RECURSOS, DE_FORMATO)
+        if dicho in antes or not (PIDE_AL_BOTON if boton else FALTA_DATO).match(dicho) or any(p.search(dicho) for p in descartan):
+            continue
+        # Pintado como éxito, o como información en una pantalla que ya no pide esos datos, es el paso siguiente («Selecciona los productos»)
+        if CLASE_BIEN.search(atributos) or CLASE_INFO.search(atributos) and not pintado:
+            continue
+        if "<datalist" in pagina.texto and re.match(rf"(?i)(?:por favor,? *)?(?:{PIDE})?(?:eli|eleg|selec)", dicho):  # de una lista que no se lee
+            continue
+        if vacios and _puede_ser_el_vacio(dicho, pagina.texto, vacios):
+            continue
+        salida = r.salida
+        _, _, otra_vez = r.pedir(_sin_el_aviso(destino, dicho))  # un aviso de un solo uso ya no está; un texto fijo de la página, sí
+        r.salida = salida
+        fijos = antes | set(_avisos(otra_vez))
+        if dicho not in fijos:
+            return None if _dio_por_hecho(fijos, texto) else dicho
+    return None
+
+
+def de_formulario(r, que: str, ruta: str, final: str, accion: str, form: dict, datos: list, pagina, estado: int, texto: str,
+                  destino: str = "") -> dict | None:
     """El error que sufre quien envía este formulario como lo envía el navegador, o None. r es el recorrido (pedir, salida, base, js_leidos)."""
-    motivo = que_paso(estado, texto)
+    motivo, falta = que_paso(estado, texto), None
+    if not motivo and destino and (falta := _dice_que_falta(r, form, datos, pagina, destino, estado, texto)):
+        motivo = "boton" if all(c["tipo"] in ("hidden", "submit", "button", "image", "reset") for c in form["campos"]) else "falta"
     if not motivo or "Traceback (most recent call last)" in r.salida:  # una traza ya la cuenta el recorrido
         return None
     if motivo != "415" and _no_lo_deja_enviar(form["campos"], datos):
         return None
     codigo = codigo_de(pagina.texto, final, r.base, r.js_leidos)
-    if puede_ser_de_javascript(motivo, form, accion, pagina.texto, codigo, [k for k, _ in datos]):
+    # «falta» se mira como un 400: lo que falta también puede ponerlo un script antes de enviar
+    if puede_ser_de_javascript("400" if falta else motivo, form, accion, pagina.texto, codigo, [k for k, _ in datos]):
         return None
-    if motivo == "400" and any(FICHA.search(k) for k, _ in datos):  # una ficha que cambia en cada carga: se repite con la página recién abierta
+    # Se repite con la página recién abierta: la ficha CSRF puede cambiar en cada carga, y un aviso puede ser de un envío anterior cuya
+    # página no llegó a enseñarlo (m4330: tras un 500, «Elige Mecánico.» salía en el formulario siguiente).
+    if falta or (motivo == "400" and any(FICHA.search(k) for k, _ in datos)):
         salida = r.salida
         _, _, nueva = r.pedir(ruta)
-        de_nuevo, _, otra = r.pedir(accion, _con_fichas(datos, nueva), form["metodo"])
+        de_nuevo, _, otra = r.pedir(accion, _con_fichas(datos, nueva), form["metodo"], desde=final)
         r.salida = salida
-        if que_paso(de_nuevo, otra) != "400":
+        if (falta not in _avisos(otra)) if falta else (que_paso(de_nuevo, otra) != "400"):
+            return None
+        if falta and _era_por_el_valor(r, falta, ruta, final, accion, form, datos, pagina):
             return None
     pistas = {
+        "falta": f"la web no guarda nada y contesta «{falta}» aunque la prueba rellenó todos los campos del formulario: la ruta exige un dato "
+                 "que este formulario no envía (o lo lee con otro name). Añade al formulario el campo, con el mismo name que lee la ruta, o deja de "
+                 "exigirlo",
+        "boton": f"el botón nunca funciona: la web no guarda nada y contesta «{falta}», y este formulario no tiene ningún campo donde escribir "
+                 "eso. En la ruta no leas del formulario un dato que el botón no envía (calcúlalo ahí), o añade el campo al formulario con el "
+                 "mismo name",
         "422": "la web responde 422: la ruta espera JSON en el cuerpo (un modelo de Pydantic), pero este formulario envía campos normales, como hace "
                "el navegador, y nunca funciona. En la ruta recibe cada campo con Form(...) (o envía el formulario desde un script con fetch en JSON y "
                "preventDefault)",

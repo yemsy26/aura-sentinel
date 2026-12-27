@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block titulo %}{{ 'Editar sucursal' if local else 'Nueva sucursal' }}{% endblock %}
+{% block contenido %}
+<h1>{{ 'Editar sucursal' if local else 'Nueva sucursal' }}</h1>
+<form method="post" class="tarjeta angosta campos">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Nombre <input name="nombre" required maxlength="60" value="{{ local.nombre if local else '' }}"></label>
+  <label>Dirección <input name="direccion" maxlength="200" value="{{ (local.direccion or '') if local else '' }}"></label>
+  <button>Guardar sucursal</button>
+</form>
+<p><a href="{{ url_for('sucursales.lista') }}">Volver a las sucursales</a></p>
+{% endblock %}

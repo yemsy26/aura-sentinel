@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block titulo %}Inventario{% endblock %}
+{% block contenido %}
+{% set manda = current_user.rol in ('admin', 'gerente') %}
+<h1>Inventario</h1>
+<p class="botones">
+  {% if manda %}<a class="boton" href="{{ url_for('inventario.compra') }}">Registrar compra</a>{% endif %}
+  <a class="boton" href="{{ url_for('inventario.produccion') }}">Registrar producción</a>
+  <a class="boton secundario" href="{{ url_for('inventario.merma') }}">Registrar merma</a>
+  {% if manda %}<a class="boton secundario" href="{{ url_for('inventario.ajuste') }}">Ajustar conteo</a>
+  <a href="{{ url_for('inventario.movimientos') }}">Ver movimientos</a>{% endif %}
+</p>
+{% if productos %}
+<div class="tabla"><table data-filtrable>
+  <thead><tr><th>Nombre</th><th>Tipo</th><th class="num">Hay</th><th class="num">Mínimo</th>{% if manda %}<th class="num">Valor al costo</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for p in productos %}
+  <tr data-nombre="{{ p.nombre|lower }}"><td>{{ p.nombre }}</td><td>{{ p.tipo }}</td>
+    <td class="num {% if p.cantidad < p.minimo %}alerta{% endif %}">{{ p.cantidad|cant }} {{ p.unidad }}</td><td class="num">{{ p.minimo|cant }}</td>
+    {% if manda %}<td class="num">{{ (p.cantidad * p.costo)|dinero }}</td>{% endif %}</tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">Todavía no hay productos.</p>
+{% endif %}
+{% endblock %}

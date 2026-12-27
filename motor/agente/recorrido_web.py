@@ -6,30 +6,41 @@ sus 12 tests pasaban, la revisión lo aprobó y verificar solo comprobaba que el
 modelo: cuenta lo que responde el servidor (500, una traza, un formulario que va a una ruta que no existe)."""
 import ast
 import difflib
+import html
 import html.parser
 import http.cookiejar
 import json
+import operator
 import os
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from . import mal_pintado, procesos, rechazos
 from .barrido_hostil import avisos as avisos_del_barrido
 from .barrido_hostil import probar as probar_valores_hostiles
 from .bloques_tirados import bloques_tirados
+from .campos_sin_dato import campos_sin_dato
 from .cuentas_web import con_que_entrar, cuentas_de_la_base, nombres_de_la_base, parejas_con_etiqueta_fija
 from .datos_malos import probar as probar_datos_malos
+from .deshacer_web import RECORRIDO
+from .deshacer_web import probar as probar_deshacer
 from .proteccion import entorno_protegido
+from .sin_enlace import sin_enlace
+from .sin_pantalla import direcciones_propias
 
+RECORRIDO[:] = [sys.modules[__name__]]  # deshacer_web no puede importar este módulo: se lo presta aquí
 ARRANQUE = Path(__file__).resolve().parent / "sondas" / "web_arranque.py"
 # Ni se siguen ni se envían: cerrarían la sesión o borrarían los datos con los que se prueba lo demás.
 NO_TOCAR = re.compile(r"(?i)log-?out|salir|cerrar[-_ ]?sesi|sign[-_ ]?out|eliminar|borrar|delete|remove|quitar|vaciar|"
@@ -49,8 +60,37 @@ POR_NOMBRE = ((r"descuento|discount|iva|impuesto|tax|porcentaje|recargo", 0.0), 
               (r"m[ií]nimo|min", 5.0), (r"stock|existencia|inventario", 20.0),
               (r"venta|pvp|sale|precio|price|importe|monto|amount|total|pago", 15.0))
 CERO_VALE = re.compile(POR_NOMBRE[0][0])  # en un descuento, 0 es lo normal
+# Campos de texto que piden número y no son una cantidad: un teléfono, un año, un documento
+ES_TELEFONO = re.compile(r"(?i)(?<![a-z])tel(?![a-z])|tel[eé]f|m[oó]vil|celular|phone|whatsapp")
+ES_ANIO = re.compile(r"(?i)(?<![a-z])(?:a[nñ]o|anio|year)(?![a-z])")
+ES_DOCUMENTO = re.compile(r"(?i)(?<![a-z])(?:dni|c[eé]dula|documento|ci|nit|ruc|rfc|nif|cp|postal|zip|c[oó]digo|pin|tarjeta)(?![a-z])")
+PIDE_NUMERO = re.compile(r"(?i)(?:escrib[ea]|introdu[cz]c?[ea]|ingres[ea]|pon|indi(?:ca|que)) (?:solo )?un n[uú]mero|"
+                         r"(?:debe|tiene que) ser (?:un )?n[uú]mero|must be (?:a )?number")
 MAX_PAGINAS, MAX_FORMULARIOS, MAX_SEGUNDOS, MAX_SEGUNDOS_REINTENTO, MAX_SEGUNDOS_LINEAS = 60, 25, 75, 15, 25
+MAX_FORMULARIOS_PENDIENTES = 8  # m4330: de reserva para los que la primera vuelta aún no podía enviar
 MAX_SEGUNDOS_ALTAS = 40  # el navegador para las altas por modal: neg3 dio sus dos 500 en 20 s
+# Insistir con lo que no entró, con tiempo y tope aparte: m4332 no creó ni una orden de trabajo (al probar su alta aún no
+# había vehículos) y nada de lo que cuelga de ella se miró.
+MAX_SEGUNDOS_INSISTIR, MAX_FORMULARIOS_INSISTIR = 20, 25
+MAX_ELECCIONES, MAX_FICHAS = 4, 5  # otras opciones para un alta rechazada; fichas nuevas a las que se les añade algo
+CLAVE_ACTUAL = re.compile(r"(?i)actual|current|old|anterior|antigua")
+YA_ESTABA = re.compile(r"(?i)\bya\b|\balready\b")  # «Ya existe un cliente con ese nombre»: el alta funciona, se repitió
+# Volver a enviar lo ya enviado solo sirve si el rechazo dice que faltaba, sobraba o no casaba algo (al insistir puede que ya
+# lo haya). Y nunca lo que sale de la app: repetirlo manda otro SMS o cobra otra vez.
+PUEDE_CAMBIAR = re.compile(r"(?i)\b(?:primero|antes|first|no hay|no existen?|no se encontr\w+|no encontrad[oa]s?|not found|faltan?|"
+                           r"missing|elige|elija|selecciona|seleccione|select|choose|ya|already|taken|duplicad[oa]|repetid[oa]|"
+                           r"no pertenece|no corresponde|no es de|no quedan?|insuficientes?|no (?:est[aá] )?disponibles?|"
+                           r"ocupad[oa]s?|agotad[oa]s?|sin (?:stock|existencias|cupo))\b")
+SALE_DE_LA_APP = re.compile(r"(?i)(?<![a-z])(?:re)?(?:send|sms|whats ?app|e-?mail|mail|correo|env[ií]|notif|avis[ao]|cobr|pay|"
+                            r"pag[ao]|charge|remind|recordatorio)")
+# Con contraseña, o eligiendo un usuario, un rol o un estado, lo que se cambia es algo que ya existe: no se prueban otras opciones
+SOBRE_LO_QUE_HAY = re.compile(r"(?i)usuario|user|estado|status|(?<![a-z])(?:rol(?:es?)?|activ[oae])(?![a-z])")
+# Lo que deshace o apaga algo (en inglés también): ni se elige en una lista ni se manda a la ficha recién creada
+DESHACE = re.compile(r"(?i)(?<![a-z])(?:quita|elimin|borr|delet|remov|void|cancel|close|cerra[rd]|deactivat|disable|desactiv|"
+                     r"inactiv|bloque|block|refund|archiv|baja|anul|devol|vuelto)")
+# Lo que a una ficha se le añade (un cargo, una línea). Lo demás ya enviado desde otra ficha no se repite en la nueva.
+ANADE = re.compile(r"(?i)(?<![a-z])(?:agreg|a[nñ]ad|(?:add|nuev[oa]s?|new|carg[oa]r?s?|charges?|l[ií]neas?|lines?|items?|detalles?|"
+                   r"conceptos?|productos?|products?|servicios?|services?|repuestos?|material(?:es)?|insumos?|consumos?|mano)(?![a-z]))")
 # Una venta cuyas líneas arma JavaScript («+ Agregar Producto» añade un select y una cantidad): sin JavaScript, el recorrido
 # solo enviaba el cliente y recibía «Agrega al menos un producto». La ruta de venta, la más importante del negocio, no se
 # probaba, y una entrega salió con «'sqlite3.Connection' object has no attribute 'last_insert_rowid'» al vender.
@@ -301,16 +341,22 @@ def valor_de_campo(campo: dict, hoy: str) -> str | None:
         return None
     if tipo == "select":
         opciones = [o for o in campo["opciones"] if not o["desactivada"]]
-        valores = [o["texto"].strip() if o["valor"] is None else o["valor"] for o in opciones]
+        # «-- Seleccione un cliente --» con value="0" no es un cliente: quien usa la web elige otra, si la hay
+        opciones = [o for o in opciones if not rechazos.OPCION_PIDE.search(o["texto"])] or opciones
+        valores = [_valor_opcion(o) for o in opciones]
         elegida = [v for o, v in zip(opciones, valores) if o.get("seleccionada") and v.strip()]
         # como el navegador: la que el formulario trae marcada (editar un usuario no le cambia el rol)
         return elegida[0] if elegida else next((v for v in valores if v.strip()), valores[0] if valores else "")
     if tipo in ("hidden", "checkbox", "radio"):
         return campo.get("value") or ("on" if tipo != "hidden" else "")
-    numerico = tipo in ("number", "range") or (tipo == "text" and NUMERO.search(nombre))
+    # inputmode: el teclado numérico que pide la web ya dice que espera un número («Año», «Kilometraje»; m4333)
+    teclado = tipo == "text" and (campo.get("inputmode") or "").lower() in ("numeric", "decimal")
+    numerico = tipo in ("number", "range") or (tipo == "text" and NUMERO.search(nombre)) or teclado
     cero = numerico and re.fullmatch(r"\s*0+(?:[.,]0+)?\s*", campo.get("value", "")) and not CERO_VALE.search(nombre)
     if campo.get("value") and not VACIO.match(campo["value"]) and not cero:
         return campo["value"]  # formularios de editar: lo que ya tiene
+    if teclado and not NUMERO.search(nombre):
+        return _numero_suelto(nombre, hoy)
     if numerico:  # stock inicial value="0": quien da de alta un producto pone el que tiene
         valor = next((v for patron, v in POR_NOMBRE if re.search(patron, nombre)), 1.0)
         try:
@@ -329,6 +375,127 @@ def valor_de_campo(campo: dict, hoy: str) -> str | None:
         if re.search(patron, nombre):
             return valor
     return "Prueba"
+
+
+def _numero_suelto(nombre: str, hoy: str) -> str:
+    """El número para un campo que no es una cantidad ni un precio."""
+    if ES_TELEFONO.search(nombre):
+        return "600000000"
+    if ES_ANIO.search(nombre):
+        return hoy[:4]
+    return "12345678" if ES_DOCUMENTO.search(nombre) else "1"
+
+
+def _con_numero(form: dict, datos: list, motivo: str, hoy: str) -> list | None:
+    """Los mismos datos con un número en el campo de texto del que se quejó la web («Kilos: escribe un número»)."""
+    def plano(texto: str) -> str:
+        return unicodedata.normalize("NFKD", texto.lower()).encode("ascii", "ignore").decode().replace("_", " ")
+
+    textos = {c.get("name") for c in form["campos"] if c["tipo"] == "text"}
+    candidatos = [k for k, v in datos if k in textos and v == "Prueba"]
+    if not candidatos:
+        return None
+    elegido = next((k for k in candidatos if plano(k) in plano(motivo)), candidatos[0])
+    return [(k, _numero_suelto(k.lower(), hoy) if k == elegido else v) for k, v in datos]
+
+
+def _valor_opcion(opcion: dict) -> str:
+    return opcion["texto"].strip() if opcion["valor"] is None else opcion["valor"]
+
+
+# Lo que pide el JavaScript de la página (m4330: los vehículos del cliente elegido): fetch, $.get, $.getJSON o axios.get con la
+# dirección escrita, sola o sumada a variables.
+_TROZO_JS = r"""(?:"[^"\n]*"|'[^'\n]*'|`[^`]*`|[\w$.]+(?:\([^()\n]*\))?(?:\.[\w$]+)*)"""
+_SUMA_JS = rf"{_TROZO_JS}(?:\s*\+\s*{_TROZO_JS})*"
+PIDE_JS = re.compile(rf"(?:\bfetch|\$\.(?:get|getJSON)|\baxios\.get)\s*\(\s*({_SUMA_JS})")
+
+
+def _direccion(expresion: str, codigo: str, valor: str) -> str | None:
+    """La dirección que pediría esa expresión de JavaScript con «valor» en el lugar de cada variable; None si no se sabe."""
+    if re.fullmatch(r"[\w$]+", expresion):  # fetch(url), con «const url = ...» antes: la última escrita
+        definida = re.findall(rf"(?:const|let|var)\s+{re.escape(expresion)}\s*=\s*({_SUMA_JS})", codigo)
+        expresion = definida[-1] if definida else expresion
+    trozos = re.findall(_TROZO_JS, expresion)
+    if not trozos or trozos[0][0] not in "\"'`":
+        return None
+    valor = urllib.parse.quote(valor, safe="")
+    return "".join(re.sub(r"\$\{[^}]*\}", lambda _: valor, t[1:-1]) if t[0] == "`" else t[1:-1] if t[0] in "\"'" else valor
+                   for t in trozos)
+
+
+def _valores_json(texto: str, nombre: str) -> list[str]:
+    """Lo que ofrecería un <select> llenado con esa respuesta: el id (o value) de cada elemento de la lista JSON."""
+    try:
+        datos = json.loads(texto)
+    except ValueError:
+        return []
+    if isinstance(datos, dict):
+        datos = next((v for v in datos.values() if isinstance(v, list)), [])
+    valores = []
+    for e in datos if isinstance(datos, list) else []:
+        if isinstance(e, dict):
+            e = e.get("id", e.get("value", e.get("valor", e.get(nombre))))
+        if isinstance(e, (int, str)) and not isinstance(e, bool) and str(e).strip():
+            valores.append(str(e))
+    return valores
+
+
+def _menciona(codigo: str, campo: dict) -> bool:
+    return any(re.search(rf"(?<![\w-]){re.escape(s)}(?![\w-])", codigo) for s in (campo.get("name"), campo.get("id")) if s)
+
+
+# «const lista = document.getElementById('vehiculo_id')»: después el JavaScript la llama «lista»
+DECLARA_ELEMENTO = re.compile(r"""(?:\b(?:const|let|var)\s|,)\s*([\w$]+)\s*=\s*(?:document\.(?:getElementById|querySelector)|\$)\s*\(\s*"""
+                              r"""("[^"\n]*"|'[^'\n]*'|`[^`\n]*`)""")
+
+
+def _lo_que_sigue(codigo: str, inicio: int) -> str:
+    """Lo que hace con su respuesta la petición que empieza en «inicio»: la llamada y sus .then(...); con await, el resto de su bloque."""
+    espera, nivel, i = re.search(r"\bawait\s*$", codigo[:inicio]), 0, inicio
+    while i < len(codigo):
+        if codigo[i] in "([{":
+            nivel += 1
+        elif codigo[i] in ")]}":
+            nivel -= 1
+            if nivel < 0:
+                break
+            if nivel == 0 and codigo[i] == ")" and not espera and not re.match(r"\s*\.\s*[\w$]+\s*\(", codigo[i + 1:]):
+                return codigo[inicio:i + 1]
+        i += 1
+    return codigo[inicio:i]
+
+
+def _se_llama_como(direccion: str, lista: dict) -> bool:
+    """El último tramo fijo de la dirección lleva el nombre de la lista: «/api/clientes/0/vehiculos» y «vehiculo_id»."""
+    raiz = re.sub(r"(?i)^id_|_?id$", "", lista["name"]).lower()
+    tramos = [t for t in direccion.split("?")[0].split("/") if t and t != "0"]
+    return len(raiz) >= 3 and bool(tramos) and raiz in tramos[-1].lower()
+
+
+def _peticiones_de(lista: dict, otras: list[dict], trozos: list[str]) -> list[tuple[str, int, str]]:
+    """Las peticiones de ese JavaScript que llenan «lista»: (código, dónde empieza, dirección escrita). Con dos listas en la
+    página, la de vehículos recibía los servicios, la primera en responder: con varias y sin saber cuál es la suya, ninguna."""
+    todas = []  # (petición, su código nombra la lista, nombra otra, la dirección lleva su nombre)
+    for codigo in trozos:
+        for m in PIDE_JS.finditer(codigo):
+            sigue = _lo_que_sigue(codigo, m.start())
+            if re.search(r"""(?i)\bmethod\s*:\s*["'](?:post|put|patch|delete)""", sigue):
+                continue  # guarda algo: no trae opciones
+            variables = dict(DECLARA_ELEMENTO.findall(codigo[:m.start() + len(sigue)]))
+
+            def nombra(campo: dict, sigue: str = sigue, variables: dict = variables) -> bool:
+                return _menciona(sigue, campo) or any(re.search(rf"(?<![\w$.]){re.escape(v)}(?![\w$])", sigue)
+                                                      for v, elemento in variables.items() if _menciona(elemento, campo))
+
+            direccion = _direccion(m[1], codigo[:m.start()], "0")
+            todas.append(((codigo, m.start(), m[1]), nombra(lista), any(map(nombra, otras)),
+                          _se_llama_como(direccion or "", lista)))
+    if len(todas) < 2:
+        return [p for p, *_ in todas]
+    nombran = [t for t in todas if t[1]]
+    elegidas = ([t for t in nombran if t[3]] or [t for t in nombran if not t[2]] or (nombran if len(nombran) == 1 else [])
+                if nombran else [t for t in todas if t[3]])
+    return [p for p, *_ in elegidas]
 
 
 def _rellenar(form: dict, hoy: str, usuario: str | None = None, clave: str | None = None) -> list[tuple[str, str]] | None:
@@ -416,11 +583,27 @@ def _clave_de(form: dict, accion: str | None) -> tuple:
     return accion and _forma(accion), form["metodo"], tuple(sorted(c.get("name", "") for c in form["campos"]))
 
 
+def _botones(form: dict) -> str:
+    return " ".join(c.get("value", "") + " " + c.get("name", "") + " " + c.get("texto", "") for c in form["campos"]
+                    if c["tipo"] in ("submit", "button", "image"))
+
+
+class _Redirecciones(urllib.request.HTTPRedirectHandler):
+    """Cuenta las redirecciones: un envío que contesta sin redirigir puede estar enseñando su propia pantalla de confirmación."""
+    veces = 0
+
+    def redirect_request(self, *args):
+        nueva = super().redirect_request(*args)
+        self.veces += nueva is not None
+        return nueva
+
+
 class _Recorrido:
     def __init__(self, base: str, log: Path, accesos: list[tuple[str, str]]):
         self.base, self.log, self.accesos, self.hoy = base, log, accesos, date.today().isoformat()
+        self.redirecciones, self.redirigido = _Redirecciones(), False
         self.abridor = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                                   urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+                                                   urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), self.redirecciones)
         self.errores, self.rotos, self.raros, self.enviados = [], [], [], []
         self.hechos: list[tuple] = []  # (página, clave, datos, respuesta) de los formularios POST que funcionaron
         self.paginas = self.formularios = 0
@@ -440,12 +623,25 @@ class _Recorrido:
         self.abre: dict[str, tuple[str, str]] = {}  # destino -> (texto del enlace, página donde está)
         self.sin_formulario: dict[str, list[bool]] = {}  # destino -> en cada vuelta, ¿volvió sin formulario?
         self.js_leidos: dict[str, str] = {}  # script del mismo origen -> su texto (cada uno se pide una vez)
+        self.tope = MAX_FORMULARIOS
+        self.sin_llenar: dict = {}  # clave del formulario -> aviso: nunca se envió porque su lista la llena JavaScript
+        self.propias: list[re.Pattern] | None = None  # direcciones que la app añade a su base; None: no está hecha sobre una
+        self.insistiendo = False
+        self.cargadas: set[str] = set()  # fichas y acciones a las que ya se les intentó añadir algo
+        self.sin_enviar: dict[tuple, tuple] = {}  # clave -> (página, por qué no entró o None, acción, ¿es un alta?)
+        self.logrados: set[tuple] = set()  # claves de los POST que la web aceptó
+        self.fichas: list[tuple[str, str]] = []  # (página de lo recién dado de alta, /pedidos/3, y el formulario que lo creó)
+        self.anadidos = 0  # lo que se añadió a esas fichas
+        self.menus_repetidos: dict[str, tuple[str, str]] = {}  # texto de una entrada del menú -> las dos rutas a las que lleva
+        self.menus_mirados: set[tuple[str, ...]] = set()  # las ya comprobadas: el menú se repite en cada página
+        self.nones: dict[str, tuple[str, str]] = {}  # forma de la ruta -> (ruta, trozo de la pantalla que enseña «None»)
         self.caidas: list[tuple[str, int, str]] = []  # (página, estado, traza) de las que explorar() vio caer con un 5xx
         self.de_js: set[str] = set()  # rutas que solo conoce el JavaScript: si no existen (404, 405) no son un enlace roto, puede ser un trozo
         self.enlaces_sueltos: dict[str, tuple[str, str]] = {}  # ruta de un <a> corriente -> (su texto, la página donde está)
 
-    def pedir(self, ruta: str, datos: list | None = None, metodo: str = "get") -> tuple[int, str, str]:
-        """(estado, url final, html). Cada petición deja su salida del servidor en self.salida."""
+    def pedir(self, ruta: str, datos: list | None = None, metodo: str = "get", desde: str | None = None) -> tuple[int, str, str]:
+        """(estado, url final, html). Cada petición deja su salida del servidor en self.salida. desde: la página del formulario que se
+        envía; el navegador la manda en Referer y muchas apps vuelven a ella (redirect(request.referrer))."""
         antes = self.log.stat().st_size if self.log.exists() else 0
         # Un enlace con un espacio o una ñ sin codificar hacía saltar InvalidURL/UnicodeEncodeError, que ningún except de aquí
         # atrapa (m4174). «%» va en safe: lo ya codificado no se codifica otra vez.
@@ -453,13 +649,19 @@ class _Recorrido:
         cuerpo = urllib.parse.urlencode(datos or []).encode() if metodo == "post" else None
         if metodo != "post" and datos:
             url = url.split("?")[0] + "?" + urllib.parse.urlencode(datos)
+        cabeceras = {}
+        if desde:
+            pagina = urllib.parse.urldefrag(urllib.parse.urljoin(self.base, desde))[0]
+            cabeceras["Referer"] = urllib.parse.quote(pagina, safe="%/:?=&#+;@,!$'()*[]")
+        veces = self.redirecciones.veces
         try:
-            with self.abridor.open(urllib.request.Request(url, data=cuerpo), timeout=15) as r:
+            with self.abridor.open(urllib.request.Request(url, data=cuerpo, headers=cabeceras), timeout=15) as r:
                 estado, final, texto = r.status, r.geturl(), r.read(400_000).decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             estado, final, texto = e.code, url, e.read(400_000).decode("utf-8", "replace")
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             estado, final, texto = 0, url, f"sin respuesta: {e}"
+        self.redirigido = self.redirecciones.veces > veces
         time.sleep(0.05)  # el servidor escribe la traza después de responder
         with open(self.log, "rb") as f:
             f.seek(antes)
@@ -471,7 +673,8 @@ class _Recorrido:
         traza = _traza(self.salida) or _traza(texto)
         if estado >= 500 or estado == 0 or traza or (estado in (404, 405) and que.startswith("enviar")):
             enviado = ", ".join(f"{k}={v}" for k, v in (datos or [])[:8] if not re.search(r"(?i)csrf|token", k))
-            if not any(e["que"] == que and e["traza"] == traza for e in self.errores):  # la 2.ª vuelta no lo repite
+            if not any(e["traza"] == traza and (e["que"] == que or traza and e["que"].startswith(f"{que} después de "))
+                       for e in self.errores):  # la 2.ª vuelta no lo repite
                 self.errores.append({"que": que, "estado": estado, "traza": traza, "datos": enviado})
             return False
         if estado == 404 and que not in self.rotos:
@@ -488,7 +691,7 @@ class _Recorrido:
         accion =self.dentro(form["accion"] or ruta, urllib.parse.urljoin(self.base, ruta)) or ruta
         for usuario, clave in self.accesos[:12]:
             datos = _rellenar(form, self.hoy, usuario, clave) or []
-            estado, final, texto = self.pedir(accion, datos, form["metodo"])
+            estado, final, texto = self.pedir(accion, datos, form["metodo"], desde=ruta)
             if not self.mirar(f"entrar como {usuario}", estado, texto):
                 self.entrar_fallo = True  # ese error ya lo dice todo
                 return
@@ -525,11 +728,8 @@ class _Recorrido:
             pass
         return p
 
-    def enlaces_js(self, texto: str, final: str, html: list[str]) -> list[str]:
-        """Las rutas a las que apunta el JavaScript de la página (un menú, un `location.href`): en sus scripts y en los del mismo origen. Las que
-        ya enlaza el HTML no se repiten (y dejan de ser «solo de JavaScript»)."""
-        for h in html:
-            self.de_js.discard(self.dentro(h, final) or "")
+    def _codigo_js(self, texto: str, final: str) -> list[str]:
+        """El JavaScript de la página: sus scripts y los del mismo origen."""
         codigo = [c for atributos, c in SCRIPT_CUERPO.findall(texto)
                   if not re.search(r"""(?i)type\s*=\s*["']?(?:application/(?:ld\+)?json|text/template)""", atributos)]
         for src in SCRIPT_SRC.findall(texto):
@@ -543,8 +743,60 @@ class _Recorrido:
                 except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
                     self.js_leidos[url] = ""
             codigo.append(self.js_leidos[url])
+        return codigo
+
+    def llenar_desde_js(self, form: dict, final: str, texto: str) -> str | None:
+        """Un <select> obligatorio sin opciones que llena el JavaScript (m4330: los vehículos del cliente elegido; sin ellos no se
+        creaba ninguna orden y el panel caído no se veía). Sin navegador, se pide lo mismo que pediría la página y se deja elegido
+        lo primero que llegue. Devuelve el nombre de la lista que el JavaScript señala y no se pudo llenar, o None."""
+        vacias = [c for c in form["campos"] if c["tipo"] == "select" and c.get("name") and "required" in c
+                  and not any(_valor_opcion(o).strip() for o in c["opciones"] if not o["desactivada"])]
+        if not vacias:
+            return None
+        codigo, sin_llenar = self._codigo_js(texto, final), None
+        for lista in vacias:
+            trozos = [c for c in codigo if _menciona(c, lista)]
+            if not trozos:
+                continue  # el JavaScript no la toca: está vacía porque aún no hay nada que elegir
+            if valores := self._opciones_que_pide(form, lista, _peticiones_de(lista, [c for c in vacias if c is not lista], trozos), final):
+                lista["opciones"] = [{"valor": v, "texto": v, "desactivada": False, "seleccionada": False} for v in valores]
+                lista.pop("disabled", None)
+            else:
+                sin_llenar = lista["name"]
+        return sin_llenar
+
+    def _opciones_que_pide(self, form: dict, lista: dict, peticiones: list[tuple[str, int, str]], final: str) -> list[str]:
+        """Pide esas direcciones con cada valor de la lista de la que depende; deja esa lista marcada."""
+        for codigo, inicio, expresion in peticiones:
+            antes = codigo[:inicio]
+            selects = [c for c in form["campos"] if c["tipo"] == "select" and c is not lista]
+            padres = [c for c in selects if _menciona(codigo, c)] or selects
+            if _direccion(expresion, antes, "1") == _direccion(expresion, antes, "2"):
+                padres = []  # no depende de otra lista: no se cambia lo elegido en ninguna
+            for padre in padres or [None]:
+                opciones = [o for o in padre["opciones"] if not o["desactivada"] and _valor_opcion(o).strip()] if padre else [None]
+                for opcion in opciones[:5]:
+                    direccion = _direccion(expresion, antes, _valor_opcion(opcion) if opcion else "")
+                    ruta = self.dentro(direccion, final) if direccion else None
+                    if not ruta:
+                        continue
+                    estado, _, respuesta = self.pedir(ruta)
+                    if estado >= 500:
+                        self.mirar(f"abrir {ruta}", estado, respuesta)
+                        break
+                    if estado < 400 and (valores := _valores_json(respuesta, lista["name"])):
+                        for o in padre["opciones"] if padre else []:
+                            o["seleccionada"] = o is opcion
+                        return valores
+        return []
+
+    def enlaces_js(self, texto: str, final: str, html: list[str]) -> list[str]:
+        """Las rutas a las que apunta el JavaScript de la página (un menú, un `location.href`): en sus scripts y en los del mismo origen. Las que
+        ya enlaza el HTML no se repiten (y dejan de ser «solo de JavaScript»)."""
+        for h in html:
+            self.de_js.discard(self.dentro(h, final) or "")
         nuevas = []
-        for c in codigo:
+        for c in self._codigo_js(texto, final):
             for _, ruta in JS_HREF.findall(c):
                 if ruta == "/" or (ruta.endswith("/") and len(ruta) > 1):
                     continue  # la raíz ya se abre; una ruta que acaba en «/» es el principio de otra («'/productos/editar/' + id»)
@@ -596,8 +848,9 @@ class _Recorrido:
     def recorrer(self, limite: float) -> None:
         self.enviados_claves, self.orden = set(), []
         pendientes = self.vuelta(deque(["/"]), limite)
+        self.tope += MAX_FORMULARIOS_PENDIENTES  # crean lo que rompe otras pantallas (una orden) y la primera vuelta gasta el tope en editar
         for ruta in pendientes:  # al final ya hay productos, clientes... que elegir
-            if time.time() >= limite or self.formularios >= MAX_FORMULARIOS:
+            if time.time() >= limite or self.formularios >= self.tope:
                 break
             estado, final, texto = self.pedir(ruta)
             if self.mirar(f"abrir {ruta}", estado, texto):
@@ -605,6 +858,121 @@ class _Recorrido:
         # Segunda vuelta: lo que crearon los formularios cambia las páginas (la de vender, con productos que elegir) y
         # trae enlaces nuevos (la venta recién hecha). Una web abría bien «nueva venta» vacía y daba 500 con productos.
         self.vuelta(deque(self.orden), limite)
+        self.insistir(time.time() + MAX_SEGUNDOS_INSISTIR)
+
+    def insistir(self, limite: float) -> None:
+        """Repite lo que no entró mientras alguna pasada avance, primero los formularios de la propia app: al principio puede no
+        haber todavía qué elegir. A lo recién dado de alta se le añade algo y se vuelve a abrir lo ya visto."""
+        self.tope, antes, self.insistiendo = self.formularios + MAX_FORMULARIOS_INSISTIR, None, True
+        while time.time() < limite and antes != (len(self.logrados), self.anadidos):
+            antes = len(self.logrados), self.anadidos
+            self.cola = deque()
+            pendientes = sorted(self.sin_enviar.items(), key=lambda x: (not self._es_propia(x[1][2]), not x[1][3]))
+            for clave, (ruta, motivo, accion, alta, _) in pendientes:
+                if time.time() >= limite or self.formularios >= self.tope:
+                    break
+                # lo que no cupo y es de editar en la base no se envía ahora (ver _vale_insistir)
+                if motivo is None and not (alta or self._es_propia(accion)):
+                    continue
+                self._reintentar(clave, ruta, limite)
+            self._cargar_fichas(limite)
+            if antes != (len(self.logrados), self.anadidos):  # hay datos nuevos: lo que antes abría puede fallar ahora
+                self.vuelta(deque([*self.cola, *self.orden]), limite)
+        self.insistiendo = False
+
+    def _es_propia(self, accion: str) -> bool:
+        return self.propias is None or any(p.search(accion.split("?")[0]) for p in self.propias)
+
+    def _reintentar(self, clave: tuple, ruta: str, limite: float) -> None:
+        estado, final, texto = self.pedir(ruta)
+        if not self.mirar(f"abrir {ruta}", estado, texto):
+            return
+        pagina = self._leer(texto)
+        for form in pagina.formularios:
+            accion = self.dentro(form["accion"] or final, final)
+            if _clave_de(form, accion) != clave or not self._se_puede_enviar(form, accion):
+                continue
+            alta = _es_alta(form, accion)
+            if not alta and any(c["tipo"] == "password" for c in form["campos"]):
+                continue  # cambiar una contraseña dejaría sin entrar a lo que viene después
+            datos, _ = self._datos(form, final, pagina)
+            if datos is None:
+                self._pendiente(clave, ruta, _lista_vacia(form, self.hoy), form, accion)
+                return
+            self.sin_llenar.pop(clave, None)
+            for otros in [datos, *(_otras_elecciones(form, datos) if alta else ())]:
+                if time.time() >= limite or self.formularios >= self.tope:
+                    break
+                if clave in self.enviados_claves and not self._vale_repetir(clave, form, accion):
+                    break
+                self.enviados_claves.add(clave)
+                self._enviar(ruta, final, pagina, form, accion, clave, otros, juzgar=otros is datos)
+                if clave not in self.sin_enviar:
+                    break
+            return
+
+    def _vale_repetir(self, clave: tuple, form: dict, accion: str) -> bool:
+        """El rechazo dice que faltaba, sobraba o no casaba algo (puede que ahora lo haya) y el envío no sale de la app."""
+        motivo = self.sin_enviar[clave][1]
+        return bool(motivo and PUEDE_CAMBIAR.search(motivo)) and not SALE_DE_LA_APP.search(f"{accion} {_botones(form)}")
+
+    def _cargar_fichas(self, limite: float) -> None:
+        """A cada ficha recién dada de alta se le añade algo con cantidad o precio (un cargo en su cuenta, una línea), solo con
+        los formularios que la web ofrece en ella o en lo que enlaza, y se vuelve a abrir: vacía, una ficha que pinta una
+        columna que no existe abre bien (m4332)."""
+        for ficha, _ in sorted(self.fichas, key=lambda f: not self._es_propia(f[1])):
+            if ficha in self.cargadas:
+                continue
+            if time.time() >= limite or len([c for c, _ in self.fichas if c in self.cargadas]) >= MAX_FICHAS:
+                return
+            self.cargadas.add(ficha)
+            estado, final, texto = self.pedir(ficha)
+            if not self.mirar(f"abrir {ficha}", estado, texto):
+                continue
+            vecinas = dict.fromkeys(r for h in self._leer(texto).enlaces
+                                    if (r := self.dentro(h, final)) and r != ficha and re.search(r"/\d+$", r))
+            self._anadir_a(ficha, [ficha, *list(vecinas)[:3]], limite)
+
+    def _anadir_a(self, ficha: str, paginas: list[str], limite: float) -> None:
+        for donde in paginas:
+            estado, final, texto = self.pedir(donde)
+            if not self.mirar(f"abrir {donde}", estado, texto):
+                continue
+            pagina = self._leer(texto)
+            for form in pagina.formularios:
+                accion = self.dentro(form["accion"] or final, final)
+                if not (form["metodo"] == "post" and self._se_puede_enviar(form, accion) and accion.startswith(donde + "/")
+                        and accion not in self.cargadas
+                        and any(c["tipo"] in ("number", "text") and NUMERO.search(c.get("name") or "") for c in form["campos"])):
+                    continue
+                clave, resto = _clave_de(form, accion), accion[len(donde):]
+                # anular o cerrar no se le hace a lo recién creado; y lo ya enviado solo se repite si le añade una línea
+                if DESHACE.search(resto) or clave in self.enviados_claves and not ANADE.search(resto):
+                    continue
+                datos, _ = self._datos(form, final, pagina)
+                if datos is None or time.time() >= limite or self.formularios >= self.tope:
+                    continue
+                self.cargadas.add(accion)
+                self.enviados_claves.add(clave)
+                if self._enviar(donde, final, pagina, form, accion, clave, datos):
+                    self.anadidos += 1
+                    estado, _, texto = self.pedir(ficha)
+                    if not self.mirar(f"abrir {ficha} después de añadir algo en {donde}", estado, texto):
+                        return
+
+    def sin_probar(self) -> list[str]:
+        """Las altas de la propia app que se intentaron y nunca entraron, cada una con el porqué."""
+        return [f"enviar el formulario de {ruta} (POST {accion}): {motivo}"
+                for clave, (ruta, motivo, accion, _, contar) in self.sin_enviar.items()
+                if motivo and contar and clave not in self.logrados and clave not in self.sin_llenar and self._es_propia(accion)
+                and not (YA_ESTABA.search(motivo) or rechazos.DE_FORMATO.search(motivo))][:3]
+
+    def avisos_de_pantalla(self) -> list[str]:
+        """Lo que _a_la_vista encontró, dicho para quien tiene que arreglarlo."""
+        return [*(f"la pantalla {ruta} muestra «None» donde va un dato («{trozo}»): el valor está vacío y se pinta tal cual; en la "
+                  "plantilla usa {{ valor or '' }} (o un 0 o un «—»)." for ruta, trozo in self.nones.values()),
+                *(f"el menú tiene dos entradas «{texto}» que llevan a sitios distintos ({a} y {b}): quien lo usa no sabe cuál es "
+                  "cuál; ponles nombres distintos o júntalas." for texto, (a, b) in self.menus_repetidos.items())]
 
     def vuelta(self, cola: deque, limite: float) -> list[str]:
         """Recorre desde cola: abre cada página, sigue sus enlaces y envía sus formularios nuevos. Devuelve las páginas
@@ -635,6 +1003,7 @@ class _Recorrido:
             pagina = self._leer(texto)
             pagina.enlaces += self.enlaces_js(texto, final, pagina.enlaces)
             self._etiquetas_de_python(final, pagina)
+            self._a_la_vista(ruta, final, texto)
             destino = self.dentro(final, final) or ""
             if ruta == "/" and destino.split("?")[0] != "/" and LOGIN_RUTA.search(destino) and _pagina_vacia(texto, pagina):
                 self.login_vacio = destino  # el login.html no rellena el bloque de la plantilla base: ni formulario ni nada
@@ -682,6 +1051,22 @@ class _Recorrido:
                 if nueva not in self.etiquetas:
                     self.etiquetas.append(nueva)
 
+    def _a_la_vista(self, ruta: str, final: str, texto: str) -> None:
+        """Lo que se ve mal en una página que abre bien: un «None» donde va un dato y dos entradas del menú con el mismo nombre."""
+        donde = (self.dentro(final, final) or ruta).split("?")[0]
+        if len(self.nones) < 3 and _forma(donde) not in self.nones and (trozo := _none_a_la_vista(texto)):
+            self.nones[_forma(donde)] = (donde, trozo)
+        for etiqueta, *enlaces in _entradas_de_menu_repetidas(texto):
+            destinos = list(dict.fromkeys(d.split("?")[0].rstrip("/") or "/" for h in enlaces if (d := self.dentro(h, final))))
+            if len(destinos) > 1 and len(self.menus_repetidos) < 2 and (etiqueta, *destinos[:2]) not in self.menus_mirados:
+                llegan = [self.pedir(d)[1:] for d in destinos[:2]]  # (dónde acaba, lo que pinta)
+                distintos = len({f.split("?")[0].rstrip("/") for f, _ in llegan}) > 1  # «/» suele llevar a /panel
+                if distintos and len({_visible(t) for _, t in llegan}) == 1:
+                    continue  # dos rutas de una vista, o dos listas aún vacías: se vuelve a mirar cuando haya más datos
+                self.menus_mirados.add((etiqueta, *destinos[:2]))
+                if distintos:
+                    self.menus_repetidos[etiqueta] = (destinos[0], destinos[1])
+
     def _sin_permiso(self, ruta: str, estado: int, final: str, texto: str) -> None:
         """Al administrador que acaba de entrar la web le cierra una página: un 403, o lo manda a otra con «No tienes permiso»."""
         # Solo antes de enviar ningún formulario POST: el recorrido edita usuarios (rellena el rol con la primera opción) y
@@ -706,35 +1091,193 @@ class _Recorrido:
             if form["metodo"] == "post" and any(c["tipo"] == "button" and AGREGAR_FILA.search(
                     f"{c.get('texto', '')} {c.get('value', '')}") for c in form["campos"]):
                 self.filas_js.setdefault((self.dentro(final, final) or ruta).split("?")[0], accion or ruta)
-            # m4323: el texto de un <button>Desactivar</button> no está en value ni en name: sin él el recorrido se desactivaba
-            # a sí mismo (POST /usuarios/1/toggle como admin) y todo lo que venía después —incluido el barrido— iba sin sesión.
-            botones = " ".join(c.get("value", "") + " " + c.get("name", "") + " " + c.get("texto", "") for c in form["campos"]
-                               if c["tipo"] in ("submit", "button", "image"))
             clave = _clave_de(form, accion)
-            if (accion is None or clave in self.enviados_claves or _es_entrar(form) or NO_TOCAR.search(botones) or CERRAR_MI_CUENTA.search(accion)
-                    or any(c["tipo"] == "file" for c in form["campos"])
-                    or self.formularios >= MAX_FORMULARIOS or time.time() >= limite):
+            if clave in self.enviados_claves or not self._se_puede_enviar(form, accion):
                 continue
-            datos = _rellenar(form, self.hoy)
+            if self.insistiendo and not self._vale_insistir(form, accion):
+                continue
+            if self.formularios >= self.tope or time.time() >= limite:
+                if form["metodo"] == "post" and clave not in self.sin_enviar:
+                    self._pendiente(clave, ruta, None, form, accion)
+                continue
+            datos, lista = self._datos(form, final, pagina)
             if datos is None:
                 quedan = True  # un select obligatorio sin opciones: quizá más tarde haya productos que elegir
-                continue
-            self.enviados_claves.add(clave)
-            estado, final_f, texto_f = self.pedir(accion, datos, form["metodo"])
-            self.formularios += 1
-            self.posts += form["metodo"] == "post"
-            self.enviados.append(f"{form['metodo'].upper()} {accion} -> {estado}")
-            que = f"enviar el formulario de {ruta} ({form['metodo'].upper()} {accion})"
-            if malo := rechazos.de_formulario(self, que, ruta, final, accion, form, datos, pagina, estado, texto_f):
-                self.errores.append(malo)
-                continue
-            if self.mirar(que, estado, texto_f, datos):
+                if lista:
+                    self.sin_llenar[clave] = (f"enviar el formulario de {ruta} ({form['metodo'].upper()} {accion}): su lista "
+                                              f"obligatoria «{lista}» quedó vacía y la usa su JavaScript: la prueba no consiguió qué elegir")
                 if form["metodo"] == "post":
-                    self.hechos.append((ruta, clave, datos, texto_f))
-                for href in self._leer(texto_f).enlaces:
-                    if (nueva := self.dentro(href, final_f)) and nueva not in self.vistas:
-                        self.cola.append(nueva)
+                    self._pendiente(clave, ruta, _lista_vacia(form, self.hoy), form, accion)
+                continue
+            self.sin_llenar.pop(clave, None)
+            self.enviados_claves.add(clave)
+            self._enviar(ruta, final, pagina, form, accion, clave, datos)
         return quedan
+
+    def _se_puede_enviar(self, form: dict, accion: str | None) -> bool:
+        # m4323: el texto de un <button>Desactivar</button> no está en value ni en name: sin él el recorrido se desactivaba
+        # a sí mismo (POST /usuarios/1/toggle como admin) y todo lo que venía después —incluido el barrido— iba sin sesión.
+        return not (accion is None or _es_entrar(form) or NO_TOCAR.search(_botones(form)) or CERRAR_MI_CUENTA.search(accion)
+                    or any(c["tipo"] == "file" for c in form["campos"]))
+
+    def _vale_insistir(self, form: dict, accion: str) -> bool:
+        """Lo que se envía al insistir: las altas y lo que la app añade a su base. Editar de la base (un usuario, un ajuste) tan
+        tarde puede dejar sin permisos a la cuenta con la que se está dentro."""
+        return _es_alta(form, accion) or self._es_propia(accion)
+
+    def _datos(self, form: dict, final: str, pagina: _Pagina) -> tuple[list | None, str | None]:
+        """Los datos a enviar (None si aún no se puede) y el nombre de la lista que usa el JavaScript y quedó vacía."""
+        datos, lista = _rellenar(form, self.hoy), None
+        if datos is None:
+            lista = self.llenar_desde_js(form, final, pagina.texto)
+            datos = _rellenar(form, self.hoy)
+        return datos, lista
+
+    def _pendiente(self, clave: tuple, ruta: str, motivo: str | None, form: dict, accion: str) -> None:
+        """Apunta un formulario que aún no entró. Solo se cuenta como SIN PROBAR un alta que no pida la contraseña actual."""
+        alta = _es_alta(form, accion)
+        pide_la_actual = any(c["tipo"] == "password" and CLAVE_ACTUAL.search(c.get("name") or "") for c in form["campos"])
+        self.sin_enviar[clave] = (ruta, motivo, accion, alta, alta and not pide_la_actual)
+
+    def _enviar(self, ruta: str, final: str, pagina: _Pagina, form: dict, accion: str, clave: tuple, datos: list,
+                juzgar: bool = True) -> bool:
+        """Envía el formulario y apunta lo que pase. True si la web lo aceptó. juzgar: False con datos que no son los de
+        siempre (otra opción de una lista), de cuyo rechazo no se puede culpar a la web."""
+        metodo = form["metodo"]
+        estado, final_f, texto_f = self.pedir(accion, datos, metodo, desde=final)
+        self.formularios += 1
+        self.posts += metodo == "post"
+        self.enviados.append(f"{metodo.upper()} {accion} -> {estado}")
+        if estado == 404 and not juzgar:
+            return False  # los datos los combinó el recorrido (un vehículo de otro cliente): el 404 es la web haciendo bien
+        que = f"enviar el formulario de {ruta} ({metodo.upper()} {accion})"
+        if juzgar and (malo := rechazos.de_formulario(self, que, ruta, final, accion, form, datos, pagina, estado, texto_f, final_f)):
+            if not any(e["que"] == que and e["estado"] == estado for e in self.errores):
+                self.errores.append(malo)
+            self.sin_enviar.pop(clave, None)
+            return False
+        motivo = rechazos.rechazado(self, pagina.texto, estado, texto_f, final_f) if metodo == "post" else None
+        # «escribe un número» en un campo que el nombre no delataba: otro intento con un número, un campo cada vez
+        if estado < 500 and motivo and PIDE_NUMERO.search(motivo) and (otros := _con_numero(form, datos, motivo, self.hoy)):
+            return self._enviar(ruta, final, pagina, form, accion, clave, otros, juzgar=False)
+        if not self.mirar(que, estado, texto_f, datos):
+            self.sin_enviar.pop(clave, None)  # ya se cuenta como error
+            return False
+        destino = (self.dentro(final_f, final_f) or "").split("?")[0]
+        alta = _es_alta(form, accion)
+        ficha = self._ficha_de(destino, final_f, texto_f) if alta and estado < 400 else None
+        aceptado = estado < 400 and (not motivo or ficha is not None and ficha == destino != ruta.split("?")[0])
+        if aceptado:
+            self.sin_enviar.pop(clave, None)
+            if metodo == "post":
+                self.logrados.add(clave)
+            if ficha and ficha not in [f for f, _ in self.fichas]:
+                self.fichas.append((ficha, accion))
+        elif metodo == "post":
+            self._pendiente(clave, ruta, motivo and f"al enviarlo la web contestó «{motivo}»", form, accion)
+        if metodo == "post" and (aceptado or not self.insistiendo):
+            self.hechos.append((ruta, clave, datos, texto_f))
+        for href in [*self._leer(texto_f).enlaces, *([ficha] if ficha and self.insistiendo else [])]:
+            if (nueva := self.dentro(href, final_f)) and nueva not in self.vistas:
+                self.cola.append(nueva)
+        return aceptado
+
+    def _ficha_de(self, destino: str, final: str, texto: str) -> str | None:
+        """La página de lo recién dado de alta: a la que llevó el envío (/pedidos/3) o, si volvió a la lista, la de id más alto."""
+        if re.search(r"/\d+$", destino):
+            return destino
+        patron = re.compile(re.escape(destino.rstrip("/")) + r"/(\d+)$")
+        halladas = [(int(m[1]), r) for h in self._leer(texto).enlaces
+                    if (r := self.dentro(h, final)) and (m := patron.match(r.split("?")[0]))]
+        return max(halladas)[1] if destino and halladas else None
+
+
+def _lista_vacia(form: dict, hoy: str) -> str | None:
+    """Por qué no se puede enviar: la primera lista obligatoria sin nada que elegir."""
+    for c in form["campos"]:
+        if c["tipo"] == "select" and c.get("name") and "required" in c and "disabled" not in c and valor_de_campo(c, hoy) == "":
+            return f"su lista obligatoria «{c['name']}» no tiene nada que elegir"
+    return None
+
+
+def _otras_elecciones(form: dict, datos: list) -> list[list]:
+    """Los mismos datos con otra opción en sus listas: primero las parejas en las que una nombra a la otra (el vehículo «ABC123
+    (Ana Pérez)» con el cliente «Ana Pérez»: con lo primero de cada lista la web contesta que no es suyo).
+    Ninguna si el formulario cambia algo que ya existe (ver SOBRE_LO_QUE_HAY), y nunca una opción que apague o anule."""
+    if any(c["tipo"] == "password" or c["tipo"] == "select" and SOBRE_LO_QUE_HAY.search(c.get("name") or "") for c in form["campos"]):
+        return []
+    listas = {}
+    for c in form["campos"]:
+        if c["tipo"] == "select" and c.get("name") and "disabled" not in c:
+            listas[c["name"]] = [(v, " ".join(o["texto"].split())) for o in c["opciones"]
+                                 if not o["desactivada"] and not rechazos.OPCION_PIDE.search(o["texto"])
+                                 and not DESHACE.search(o["texto"]) and (v := _valor_opcion(o)).strip()]
+    parejas = []
+    for a, unas in listas.items():
+        for b, otras in listas.items():
+            if a != b:
+                parejas += [(len(t), {a: v, b: w}) for v, t in unas[:30] if len(t) >= 3 for w, u in otras[:60]
+                            if t != u and re.search(rf"(?i)(?<!\w){re.escape(t)}(?!\w)", u)]
+    cambios = [c for _, c in sorted(parejas, key=lambda x: -x[0])]
+    cambios += [{nombre: opciones[i][0]} for i in (1, 2) for nombre, opciones in listas.items() if i < len(opciones)]
+    salida = []
+    for cambio in cambios:
+        nuevos = [(k, cambio.get(k, v)) for k, v in datos]
+        if nuevos != datos and nuevos not in salida:
+            salida.append(nuevos)
+    return salida[:MAX_ELECCIONES]
+
+
+# «None» donde va un dato: un trozo de texto que empieza o acaba por él, o que lo pone tras «:», «$», un guion... o junto a un número
+NONE_A_LA_VISTA = re.compile(r"^None(?![\w-])|(?<![\w-])None[.,;:!?)]?$|[:$€·|(–—/=-]\s*None(?![\w-])|(?<![\w-])None\s*[%€·|)/]"
+                             r"|\d\s+None(?![\w-])|(?<![\w-])None\s+\d")
+NO_ES_DATO = re.compile(r"(?is)<!--.*?-->|<head\b.*?</head>|<(script|style|code|pre|kbd|samp|var|template|option|label|legend)"
+                        r"\b[^>]*>.*?</\1\s*>")
+
+
+def _none_a_la_vista(texto: str) -> str:
+    """El trozo de pantalla (en español) que enseña «None» donde va un dato, o ''."""
+    if not texto.lstrip().startswith("<") or "None" not in texto:
+        return ""
+    idioma = re.search(r"""(?i)<html\b[^>]*\slang\s*=\s*["']?([a-z]+)""", texto)
+    if not idioma or idioma[1].lower() != "es":
+        return ""  # en una pantalla en inglés «None» es una palabra, y sin lang no se sabe (un «Café» no la hace española)
+    limpio = NO_ES_DATO.sub(" ", texto)
+    trozos = [" ".join(html.unescape(x).split()) for x in re.split(r"<[^<>]*>", limpio)]
+    for trozo in trozos:
+        if NONE_A_LA_VISTA.search(trozo):
+            return trozo[:60]
+    for campo in re.findall(r"(?is)<input\b[^>]*>", limpio):
+        if re.search(r"""\svalue\s*=\s*["']None["']""", campo) and not re.search(
+                r"""(?i)\stype\s*=\s*["']?(?:hidden|radio|checkbox|submit|button|image|reset)""", campo):
+            return "un campo ya escrito con None"
+    return "un campo ya escrito con None" if re.search(r"(?i:<textarea\b)[^>]*>\s*None\s*</", limpio) else ""
+
+
+MENU_CON_NIVELES = re.compile(r"(?i)<(?:nav|h[1-6]|summary|details)\b|dropdown|sub-?menu|breadcrumb|pagination")
+MARCA_DEL_SITIO = re.compile(r"""(?i)\bclass\s*=\s*["'][^"']*(?<![a-z])(?:marca|brand|logo)(?![a-z])""")
+GENERICAS = frozenset({"nuevo", "nueva", "ver", "editar", "agregar", "añadir", "crear", "lista", "listado", "todos", "todas",
+                       "historial", "reporte", "configuración", "ver todos", "ver todas", "ver más", "más", "volver"})
+
+
+def _entradas_de_menu_repetidas(texto: str) -> list[list[str]]:
+    """[texto, dirección, dirección...] de las entradas con el mismo nombre dentro de un mismo <nav> sin niveles."""
+    salida = []
+    limpio = re.sub(r"(?is)<!--.*?-->|<(script|template)\b.*?</\1\s*>", " ", texto)
+    for atributos, cuerpo in re.findall(r"(?is)<nav\b([^>]*)>(.*?)</nav\s*>", limpio):
+        if MENU_CON_NIVELES.search(atributos) or MENU_CON_NIVELES.search(cuerpo) or len(re.findall(r"(?i)<[uo]l\b", cuerpo)) > 1:
+            continue  # con secciones, el mismo nombre en dos de ellas no confunde
+        entradas: dict[str, list[str]] = {}
+        for atributos, dentro in re.findall(r"(?is)<a\b([^>]*)>(.*?)</a\s*>", cuerpo):
+            href = re.search(r"""(?i)\shref\s*=\s*["']([^"'#]+)""", atributos)
+            # el nombre del negocio arriba del menú (la marca, que lleva al inicio) no es una entrada de él
+            if not href or href[1] == "/" or MARCA_DEL_SITIO.search(atributos):
+                continue
+            etiqueta = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", dentro)).split())
+            if len(re.findall(r"[^\W\d_]", etiqueta)) >= 3 and etiqueta.lower() not in GENERICAS:
+                entradas.setdefault(etiqueta.lower(), [etiqueta]).append(href[1])
+        salida += [e for e in entradas.values() if len(e) > 2]
+    return salida
 
 
 def _visible(texto: str) -> str:
@@ -783,13 +1326,13 @@ def _empleado(r: _Recorrido, limite: float) -> dict | None:
             nombres = [c.get("name") or "" for c in form["campos"]]
             con_clave = any(c["tipo"] == "password" for c in form["campos"])
             if usuario is None and con_clave and any(CAMPO_ROL.search(n) for n in nombres):
-                usuario = (accion, form)
+                usuario = (accion, form, final)
             elif producto is None and not con_clave and any(CAMPO_COSTO.search(n) for n in nombres):
-                producto = (accion, form)
+                producto = (accion, form, final)
     if usuario is None:
         r.sin_empleado = "ninguna página tiene un formulario de alta de usuarios con contraseña y rol"
         return None
-    accion, form = usuario
+    accion, form, pantalla = usuario
     campos = {c["name"]: c for c in form["campos"] if c.get("name")}
     datos = _rellenar(form, r.hoy)
     if datos is None:
@@ -828,7 +1371,7 @@ def _empleado(r: _Recorrido, limite: float) -> dict | None:
         return None
     producto_ok = False
     if producto is not None:
-        paccion, pform = producto
+        paccion, pform, pantalla_producto = producto
         pcampos = {c["name"]: c for c in pform["campos"] if c.get("name")}
         pdatos = _rellenar(pform, r.hoy)
         if pdatos is not None:
@@ -839,9 +1382,9 @@ def _empleado(r: _Recorrido, limite: float) -> dict | None:
                 if valor == "Prueba":  # el recorrido de después crea el suyo con «Prueba»: si choca (código único), da un 500 falso
                     valor = "Producto Aura"
                 ajustados.append((nombre, valor))
-            estado, _, _ = r.pedir(paccion, ajustados, "post")
+            estado, _, _ = r.pedir(paccion, ajustados, "post", desde=pantalla_producto)
             producto_ok = estado < 400
-    estado, _, _ = r.pedir(accion, nuevo, "post")
+    estado, _, _ = r.pedir(accion, nuevo, "post", desde=pantalla)
     if estado >= 400:
         r.sin_empleado = f"el alta del empleado respondió {estado} (CSRF, permiso o validación)"
         return None
@@ -1951,7 +2494,7 @@ def _producto_de_prueba(r: _Recorrido, limite: float) -> bool:
                 if valor == "Prueba":  # el recorrido de después crea el suyo con «Prueba»: si choca (código único), da un 500 falso
                     valor = "Producto Aura"
                 ajustados.append((nombre, valor))
-            estado, _, _ = r.pedir(accion, ajustados, "post")
+            estado, _, _ = r.pedir(accion, ajustados, "post", desde=final)
             return estado < 400
     return False
 
@@ -2189,14 +2732,112 @@ CAMPOS_SCRIPT_LOCAL = re.compile(r"""(?is)<script\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)
 # Lo que en una plantilla es código y puede nombrar un campo: scripts, expresiones y etiquetas de Jinja y atributos on...= (el resto es HTML plano)
 CAMPOS_CODIGO = re.compile(r"""(?is)<script\b[^>]*>.*?</script\s*>|\{\{.*?\}\}|\{%.*?%\}|\bon\w+\s*=\s*(?:"[^"]*"|'[^']*')""")
 CAMPOS_NOMBRE_ATRIBUTO = re.compile(r"""(?i)\bname\s*=\s*["']?([\w.-]+)""")
+# En Jinja, literales que no nombran un campo: claves (session['usuario'], .get('rol')), lo comparado o buscado y el endpoint de url_for
+CAMPOS_JINJA_NO_ES_CAMPO = re.compile(r"""(?<=[\w)\]])\[\s*(["'])[^"'\]]*\1\s*\]|(?:\.get|\burl_for)\(\s*(["'])[^"']*\2"""
+                                      r"""|[=!]=\s*(["'])[^"']*\3|(["'])[^"']*\4(?=\s*(?:[=!]=|(?:not\s+)?in\b))""")
 CAMPOS_SI_POST = re.compile(r"""^(?:request\.method\s*==\s*["']POST["']|["']POST["']\s*==\s*request\.method)$""")
+CAMPOS_BLOQUE_EN_FORM = re.compile(r"(?is)<form\b(?:(?!</form).)*?\{%-?\s*block\b")
+# Lo que dice una rama que rechaza lo escrito (su aviso, su categoría), para no confundirla con una que termina bien
+CAMPOS_RECHAZO = re.compile(r"(?i)\bfalta|ya (?:existe|est[aá])|no (?:se )?(?:pued|existe|encontr|hay|coincid|es v[aá]lid)|inv[aá]lid|\berror\b"
+                            r"|\bdanger\b|\bwarning\b|obligatori|requerid|\bdebe|\belige\b|\bescribe\b|incorrect|insuficiente")
 
 
 def _es_request_form(nodo) -> bool:
     return isinstance(nodo, ast.Attribute) and nodo.attr == "form" and isinstance(nodo.value, ast.Name) and nodo.value.id == "request"
 
 
-def _form_exigidos(funcion) -> set[str]:
+def _nombre_llamado(llamada: ast.Call) -> str:
+    return getattr(llamada.func, "id", getattr(llamada.func, "attr", ""))
+
+
+# Llamadas con las que se busca algo: `existe = db.execute(..., request.form["codigo"]).fetchone()` no es el campo, es lo encontrado
+CAMPOS_BUSCA = {"execute", "fetchone", "fetchall", "first", "one", "one_or_none", "scalar", "count", "exists", "filter", "filter_by"}
+# Lo que delata a una rama que hace el trabajo antes de volver (guarda, borra, cambia la sesión) y no solo avisa
+CAMPOS_SQL_ESCRIBE = re.compile(r"(?i)^\s*(?:insert\s+(?:or\s+\w+\s+)?into|update\s+\S+\s+set|delete\s+from|replace\s+into)\b")
+CAMPOS_SOLO_AVISA = re.compile(r"(?i)(?:^|_)(?:flash|print|abort|close|rollback|debug|info|warn|warning|error|errores|exception|critical|"
+                               r"log|logger|avis\w*|notif\w*|alert\w*|mensaje\w*|append|extend)(?:_|$)")
+
+
+def _rama_guarda(sentencias) -> bool:
+    for n in (x for s in sentencias for x in ast.walk(s)):
+        if isinstance(n, ast.Call) and (_nombre_llamado(n) == "commit" or _nombre_llamado(n) == "flash" and "success" in map(_literal, n.args[1:])):
+            return True
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and CAMPOS_SQL_ESCRIBE.match(n.value):
+            return True
+        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and not CAMPOS_SOLO_AVISA.search(_nombre_llamado(n.value)):
+            return True  # una llamada de la que no se usa el resultado: `borrar(pid)`
+        if isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)) and getattr(n.value, "id", "") == "session":
+            return True
+    return False
+
+
+def _parametros_y_del_formulario(funcion) -> tuple[set[str], dict[str, bool]]:
+    """Los argumentos de la ruta y las variables que salen de request.form (True: es lo que se encontró buscando con él)."""
+    args = funcion.args
+    parametros = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
+    del_formulario = {}
+    for n in ast.walk(funcion):
+        if isinstance(n, ast.Assign) and any(_es_request_form(x) for x in ast.walk(n.value)):
+            busca = any(isinstance(x, ast.Call) and _nombre_llamado(x) in CAMPOS_BUSCA for x in ast.walk(n.value))
+            del_formulario.update({t.id: busca for t in n.targets if isinstance(t, ast.Name)})
+    return parametros, del_formulario
+
+
+def _vuelve(si: ast.If) -> bool:
+    ultima = si.body[-1]
+    return isinstance(ultima, ast.Return) and isinstance(ultima.value, ast.Call) and _nombre_llamado(ultima.value) in ("redirect", "jsonify")
+
+
+def _clave_del_atajo(si: ast.If) -> tuple[str, str | None] | None:
+    """`if "eliminar" in request.form:` (o `request.form["accion"] == "eliminar"`) que guarda y vuelve: la clave que lleva por esa rama y, si la
+    compara, con qué valor."""
+    test = si.test
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and _vuelve(si) and _rama_guarda(si.body)):
+        return None
+    if isinstance(test.ops[0], ast.In) and _es_request_form(test.comparators[0]):
+        return (_literal(test.left), None) if _literal(test.left) else None
+    if isinstance(test.ops[0], ast.Eq) and isinstance(test.left, ast.Subscript) and _es_request_form(test.left.value):
+        clave, valor = _literal(test.left.slice), _literal(test.comparators[0])
+        return (clave, valor) if clave and valor else None
+    return None
+
+
+def _manda_siempre_otra_cosa(formulario: str, clave: str, valor: str) -> bool:
+    """El alta con `<input type="hidden" name="accion" value="crear">` no va por `accion == "eliminar"`: todo lo que manda esa clave tiene un
+    valor fijo y es otro."""
+    etiquetas = re.findall(rf"""(?is)<(?:input|button)\b[^>]*?\bname\s*=\s*["']?{re.escape(clave)}(?![\w.-])[^>]*>""", formulario)
+    fijos = [re.search(r"""(?i)\bvalue\s*=\s*["']([^"'{}]*)["']""", e) for e in etiquetas]
+    return bool(fijos) and all(v and v.group(1) != valor for v in fijos)
+
+
+def _sale_por_otro_camino(si: ast.If, parametros: set[str], del_formulario: dict[str, bool], atajos_paran: bool = False) -> bool:
+    """`if pid: guardar(); return redirect(...)`: la misma ruta edita y da de alta, y lo que viene después solo se lee al dar de alta.
+    Un atajo (`_clave_del_atajo`) solo aparta al formulario que manda su clave: para los demás se sigue leyendo (`atajos_paran`: para aquel)."""
+    if not _vuelve(si):
+        return False
+    if _clave_del_atajo(si):
+        return atajos_paran
+    guarda = _rama_guarda(si.body)  # «Cliente eliminado» con la categoría «danger» ha borrado: no rechaza nada
+    if not guarda and any(isinstance(c, ast.Constant) and isinstance(c.value, str) and CAMPOS_RECHAZO.search(c.value)
+                          for s in si.body for c in ast.walk(s)):
+        return False  # rechaza lo escrito y vuelve: no es otro camino
+    test = si.test
+    if guarda:  # `pid and pid.isdigit()`, `int(pid or 0) > 0`, `"eliminar" not in request.form`: basta con que pregunte por lo que llega
+        return any(_es_request_form(n) or isinstance(n, ast.Name) and (n.id in parametros or n.id in del_formulario) for n in ast.walk(test))
+    negado = isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not)
+    if negado:
+        test = test.operand
+    if (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], (ast.Is, ast.IsNot, ast.Eq, ast.NotEq))
+            and isinstance(test.comparators[0], ast.Constant)):
+        if isinstance(test.ops[0], (ast.Is, ast.Eq)) and test.comparators[0].value in ("", None):
+            negado = not negado  # `== ""` y `is None` preguntan si falta
+        test = test.left
+    if isinstance(test, ast.Name):
+        return test.id in parametros or (not negado and test.id in del_formulario and not del_formulario[test.id])
+    return not negado and _clave_del_get(test) is not None
+
+
+def _form_exigidos(funcion, atajos_paran: bool = False) -> set[str]:
     """Campos `request.form["k"]` que la función lee siempre que se hace el POST (sin if, bucle, try ni expresión condicional de por medio)
     y que no se comprueban en ningún sitio de la función (`"k" in request.form`, `request.form.get("k")`)."""
     protegidos = set()
@@ -2217,15 +2858,22 @@ def _form_exigidos(funcion) -> set[str]:
         for hijo in ast.iter_child_nodes(nodo):
             expresion(hijo)
 
-    def cuerpo(sentencias) -> None:
+    parametros, del_formulario = _parametros_y_del_formulario(funcion)
+
+    def cuerpo(sentencias) -> bool:  # True: desde aquí ya no se lee siempre
         for s in sentencias:
             if isinstance(s, ast.If):
                 if CAMPOS_SI_POST.match(ast.unparse(s.test).strip()):
-                    cuerpo(s.body)
+                    if cuerpo(s.body):
+                        return True
+                elif _sale_por_otro_camino(s, parametros, del_formulario, atajos_paran):
+                    return True
             elif isinstance(s, ast.With):
-                cuerpo(s.body)
+                if cuerpo(s.body):
+                    return True
             elif not isinstance(s, saltar):
                 expresion(s)
+        return False
 
     cuerpo(funcion.body)
     return exigidos - protegidos
@@ -2245,11 +2893,219 @@ def _clave_del_get(nodo) -> str | None:
     return _literal(nodo.args[0])
 
 
-def _form_validados(funcion) -> set[str]:
+# Las ayudas de un proyecto (el de la base: nucleo/formulario.py) que rechazan el campo vacío: `texto(request.form.get("puesto"), "puesto")`.
+# Solo cuenta la que lanza por todos sus caminos cuando el valor llega vacío: se recorre su código con ese valor, sin ejecutarlo.
+CAMPOS_AYUDAS = ("texto", "numero", "positivo", "dinero", "identificador", "opcion", "fecha")
+_NO_SE = object()  # cualquier valor que no se puede saber sin ejecutar el proyecto
+_METODOS_DE_TEXTO = ("strip", "lstrip", "rstrip", "lower", "upper", "title", "capitalize", "split", "replace", "join", "isdigit", "isdecimal",
+                     "isnumeric", "startswith", "endswith")
+_COMPARAR = {ast.Is: operator.is_, ast.IsNot: operator.is_not, ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+             ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge, ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}
+
+
+class _Lanza(Exception):
+    """Con el campo vacío, esa línea falla seguro."""
+
+
+class _ConElVacio:
+    """Recorre las ayudas de un proyecto con los valores que les llegan."""
+
+    def __init__(self, funciones: dict):
+        self.funciones, self.pasos, self.hondo = funciones, 400, 0
+
+    def parametros(self, definicion: ast.FunctionDef, posiciones: list, nombrados: dict) -> dict:
+        args = definicion.args
+        posicionales = [a.arg for a in args.posonlyargs + args.args]
+        sabidos = {a: _NO_SE for a in posicionales + [a.arg for a in args.kwonlyargs]}
+        por_defecto = list(zip(posicionales[len(posicionales) - len(args.defaults):], args.defaults))
+        for nombre, d in por_defecto + [(a.arg, d) for a, d in zip(args.kwonlyargs, args.kw_defaults) if d is not None]:
+            sabidos[nombre] = self.valor(d, {})
+        sabidos.update(zip(posicionales, posiciones))
+        sabidos.update(nombrados)
+        return sabidos
+
+    def lanza_siempre(self, sentencias: list, env: dict) -> bool:
+        """¿Todos los caminos acaban en error? Un `return`, o llegar al final, es un camino que acepta el vacío."""
+        self.pasos -= 1
+        if not sentencias or self.pasos < 0:
+            return False
+        s, resto = sentencias[0], list(sentencias[1:])
+        try:
+            if isinstance(s, ast.Raise):
+                return True
+            if isinstance(s, ast.Return):
+                if s.value is not None:
+                    self.valor(s.value, env)
+                return False
+            if isinstance(s, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                nuevo = _NO_SE if s.value is None else self.valor(s.value, env)
+                env = dict(env)
+                for destino in s.targets if isinstance(s, ast.Assign) else [s.target]:
+                    for x in ast.walk(destino):
+                        if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store):
+                            env[x.id] = nuevo if x is destino and not isinstance(s, ast.AugAssign) else _NO_SE
+            elif isinstance(s, ast.Expr):
+                self.valor(s.value, env)
+            elif isinstance(s, ast.If):
+                cierto = self.verdad(s.test, env)
+                if cierto is not None:
+                    return self.lanza_siempre(list(s.body if cierto else s.orelse) + resto, env)
+                return self.lanza_siempre(list(s.body) + resto, env) and self.lanza_siempre(list(s.orelse) + resto, env)
+            elif isinstance(s, ast.Try):
+                if self.lanza_siempre(s.body, env):  # el cuerpo falla seguro: deciden los except
+                    return all(self.lanza_siempre(list(h.body) + s.finalbody + resto, env) for h in s.handlers)
+                return self.lanza_siempre(list(s.body) + s.orelse + s.finalbody + resto, env)
+            elif isinstance(s, ast.With):
+                return self.lanza_siempre(list(s.body) + resto, env)
+            elif not isinstance(s, (ast.Pass, ast.Import, ast.ImportFrom)):
+                return False
+        except _Lanza:
+            return True
+        return self.lanza_siempre(resto, env)
+
+    def verdad(self, nodo, env: dict) -> bool | None:
+        if isinstance(nodo, ast.BoolOp):
+            es_o, duda = isinstance(nodo.op, ast.Or), False
+            for v in nodo.values:
+                try:
+                    x = self.verdad(v, env)
+                except _Lanza:
+                    if not duda:
+                        raise
+                    x = None  # quizá ni se llega a evaluar
+                if x is es_o:
+                    return es_o
+                duda = duda or x is None
+            return None if duda else not es_o
+        if isinstance(nodo, ast.UnaryOp) and isinstance(nodo.op, ast.Not):
+            x = self.verdad(nodo.operand, env)
+            return None if x is None else not x
+        x = self.valor(nodo, env)
+        return None if x is _NO_SE else bool(x)
+
+    def valor(self, nodo, env: dict):
+        if isinstance(nodo, ast.Constant):
+            return nodo.value
+        if isinstance(nodo, ast.Name):
+            return env.get(nodo.id, _NO_SE)
+        if isinstance(nodo, ast.BoolOp):
+            x = _NO_SE
+            for v in nodo.values:
+                x = self.valor(v, env)
+                if x is _NO_SE or bool(x) is isinstance(nodo.op, ast.Or):
+                    return x
+            return x
+        if isinstance(nodo, ast.UnaryOp):
+            x = self.valor(nodo.operand, env)
+            if x is _NO_SE:
+                return x
+            if isinstance(nodo.op, ast.Not):
+                return not x
+            return -x if isinstance(nodo.op, ast.USub) and isinstance(x, (int, float)) else _NO_SE
+        if isinstance(nodo, ast.Compare) and len(nodo.ops) == 1:
+            return self.comparacion(self.valor(nodo.left, env), nodo.ops[0], self.valor(nodo.comparators[0], env))
+        if isinstance(nodo, ast.IfExp):
+            cierto = self.verdad(nodo.test, env)
+            return _NO_SE if cierto is None else self.valor(nodo.body if cierto else nodo.orelse, env)
+        if isinstance(nodo, (ast.Tuple, ast.List, ast.Set)):
+            elementos = [self.valor(e, env) for e in nodo.elts]
+            return _NO_SE if _NO_SE in elementos else tuple(elementos)
+        return self.llamada(nodo, env) if isinstance(nodo, ast.Call) else _NO_SE
+
+    def comparacion(self, a, op, b):
+        if isinstance(op, (ast.In, ast.NotIn)) and b is _NO_SE and a in ("", None):
+            return isinstance(op, ast.NotIn)  # una lista de opciones que no se ve aquí: el vacío no es una de ellas
+        if a is _NO_SE or b is _NO_SE:
+            sabido, mayor = (a, ast.Gt) if b is _NO_SE else (b, ast.Lt)
+            return False if sabido == 0 and isinstance(op, mayor) else _NO_SE  # `len(vacío) > máximo`
+        try:
+            return _COMPARAR[type(op)](a, b)
+        except TypeError:
+            raise _Lanza from None
+
+    def llamada(self, nodo: ast.Call, env: dict):
+        args = [self.valor(a, env) for a in nodo.args]
+        nombrados = {k.arg: self.valor(k.value, env) for k in nodo.keywords if k.arg}
+        nombre = _nombre_llamado(nodo)
+        if nombre == "abort":
+            raise _Lanza
+        if isinstance(nodo.func, ast.Attribute):
+            base = self.valor(nodo.func.value, env)
+            if nombre in _METODOS_DE_TEXTO and base is None:
+                raise _Lanza  # None.strip()
+            if nombre in _METODOS_DE_TEXTO and isinstance(base, str) and _NO_SE not in args and not nombrados:
+                try:
+                    return getattr(base, nombre)(*args)
+                except (TypeError, ValueError):
+                    return _NO_SE
+            if nombre in ("fromisoformat", "strptime") and args[:1] == [""]:
+                raise _Lanza
+            if (getattr(nodo.func.value, "id", "") == "re" and nombre in ("match", "fullmatch", "search") and len(args) == 2
+                    and all(isinstance(a, str) for a in args) and args[1] == ""):
+                try:
+                    return bool(getattr(re, nombre)(*args)) or None
+                except re.error:
+                    return _NO_SE
+        if nombre == "str" and not nombrados and len(args) < 2:
+            return "" if not args else _NO_SE if args[0] is _NO_SE else str(args[0])
+        if nombre == "len" and len(args) == 1 and isinstance(args[0], (str, list, tuple)):
+            return len(args[0])
+        if nombre in ("int", "float", "Decimal") and args and args[0] is not _NO_SE:
+            try:
+                return {"int": int, "float": float, "Decimal": Decimal}[nombre](args[0])
+            except (TypeError, ValueError, ArithmeticError):
+                raise _Lanza from None
+        # positivo() y dinero() llaman a numero(): se sigue con lo que le pasen
+        if isinstance(nodo.func, ast.Name) and nombre in self.funciones and self.hondo < 3 and args and args[0] is not _NO_SE and not args[0]:
+            self.hondo += 1
+            try:
+                if all(self.lanza_siempre(d.body, self.parametros(d, args, nombrados)) for d in self.funciones[nombre]):
+                    raise _Lanza
+            finally:
+                self.hondo -= 1
+        return _NO_SE
+
+
+def _funciones_del_proyecto(arboles) -> dict[str, list[ast.FunctionDef]]:
+    funciones: dict[str, list[ast.FunctionDef]] = {}
+    for arbol in arboles:
+        for n in arbol.body:
+            if isinstance(n, ast.FunctionDef):
+                funciones.setdefault(n.name, []).append(n)
+    return funciones
+
+
+def _ayuda_exige(llamada: ast.Call, vacio, funciones: dict) -> bool:
+    """¿Esta llamada rechaza el campo vacío? `vacio=0`, `obligatorio=False`, `requerido=False`... hacen que la ayuda lo acepte. Con dos
+    definiciones del mismo nombre, las dos tienen que rechazarlo."""
+    definiciones = funciones.get(_nombre_llamado(llamada))
+    if (not definiciones or _nombre_llamado(llamada) not in CAMPOS_AYUDAS or any(isinstance(a, ast.Starred) for a in llamada.args)
+            or any(k.arg is None for k in llamada.keywords)):
+        return False
+    recorrido = _ConElVacio(funciones)
+    try:
+        posiciones = [vacio] + [recorrido.valor(a, {}) for a in llamada.args[1:]]
+        nombrados = {k.arg: recorrido.valor(k.value, {}) for k in llamada.keywords}
+        return all(recorrido.lanza_siempre(d.body, recorrido.parametros(d, posiciones, nombrados)) for d in definiciones)
+    except (_Lanza, RecursionError):
+        return False
+
+
+def _vacio_del_get(nodo):
+    """Lo que llega si el formulario no manda el campo: None, el valor por defecto de get(), o "" tras .strip() y compañía."""
+    if nodo.func.attr != "get":
+        return ""
+    return nodo.args[1].value if len(nodo.args) == 2 else None
+
+
+def _form_validados(funcion, funciones: dict | None = None, atajos_paran: bool = False) -> set[str]:
     """Campos que la función lee con `request.form.get("k")` en una variable y rechaza si vienen vacíos, siempre que se hace el POST:
     `if not v: ... return|raise|abort` o `if not v or not w: ...` (con `or` cada uno es obligatorio; con `and`, ninguno). La ferretería (18)
-    leía `password` y el formulario enviaba `contrasena`: cada envío acababa en «usuario y contraseña son obligatorios»."""
-    variables: dict[str, str] = {}
+    leía `password` y el formulario enviaba `contrasena`: cada envío acababa en «usuario y contraseña son obligatorios».
+    También los que pasa a una ayuda que rechaza el vacío (ver _ayuda_exige)."""
+    funciones = funciones or {}
+    variables: dict[str, tuple] = {}  # variable -> (campo, lo que vale si el formulario no lo manda)
+    parametros, del_formulario = _parametros_y_del_formulario(funcion)
     validados: set[str] = set()
 
     def rechaza(sentencias) -> bool:
@@ -2264,30 +3120,96 @@ def _form_validados(funcion) -> set[str]:
             return [v for x in test.values for v in vacias(x)]
         return []
 
-    def cuerpo(sentencias) -> None:
+    def por_ayuda(nodo) -> None:  # solo lo que se evalúa siempre
+        if isinstance(nodo, (ast.IfExp, ast.BoolOp, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            return
+        if isinstance(nodo, ast.Call) and nodo.args:
+            valor = nodo.args[0]
+            if isinstance(valor, ast.Name):
+                campo = variables.get(valor.id)
+            else:
+                clave = _clave_del_get(valor)
+                campo = (clave, _vacio_del_get(valor)) if clave else None
+            if campo and _ayuda_exige(nodo, campo[1], funciones):
+                validados.add(campo[0])
+        for hijo in ast.iter_child_nodes(nodo):
+            por_ayuda(hijo)
+
+    def olvida(sentencia) -> None:  # `if not cuando: cuando = hoy`: desde ahí la variable ya no es el campo del formulario
+        for x in ast.walk(sentencia):
+            if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store):
+                variables.pop(x.id, None)
+
+    def cuerpo(sentencias) -> bool:  # True: desde aquí ya no se hace siempre
         for s in sentencias:
             if isinstance(s, ast.If):
                 if CAMPOS_SI_POST.match(ast.unparse(s.test).strip()):
-                    cuerpo(s.body)
-                elif rechaza(s.body):
-                    validados.update(variables[v] for v in vacias(s.test) if v in variables)
-            elif isinstance(s, ast.With):
-                cuerpo(s.body)
-            elif isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+                    if cuerpo(s.body):
+                        return True
+                    continue
+                if rechaza(s.body) and not _rama_guarda(s.body):  # `if not pid: INSERT; return` es el alta, no un rechazo
+                    validados.update(variables[v][0] for v in vacias(s.test) if v in variables)
+                if _sale_por_otro_camino(s, parametros, del_formulario, atajos_paran):
+                    return True
+                olvida(s)
+                continue
+            if isinstance(s, ast.With):
+                if cuerpo(s.body):
+                    return True
+                continue
+            if isinstance(s, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Expr, ast.Return)):
+                por_ayuda(s)
+            olvida(s)
+            if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
                 clave = _clave_del_get(s.value)
                 if clave:
-                    variables[s.targets[0].id] = clave
-                else:
-                    variables.pop(s.targets[0].id, None)  # ya no es el campo del formulario
+                    variables[s.targets[0].id] = (clave, _vacio_del_get(s.value))
+        return False
 
     cuerpo(funcion.body)
     return validados
 
 
-def _rutas_con_exigidos(carpetas) -> tuple[list[dict], dict[str, int]] | None:
-    """Las rutas Flask que aceptan POST y leen campos con request.form["k"], y cuántas rutas hay por nombre de endpoint (para saber si url_for es ambiguo).
+def _planos(arbol) -> dict[str, str]:
+    """`bp = Blueprint("ventas", __name__)`: variable -> nombre del blueprint."""
+    return {t.id: _literal(n.value.args[0]) for n in ast.walk(arbol)
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and _nombre_llamado(n.value) == "Blueprint"
+            and n.value.args and _literal(n.value.args[0]) for t in n.targets if isinstance(t, ast.Name)}
+
+
+def _plantillas_de_ayuda(nombre: str, locales: dict, vistas: set) -> set:
+    """Lo que pinta una función del módulo, con las que ella llama (None: una plantilla que no es un literal)."""
+    funcion = locales.get(nombre)
+    if funcion is None or nombre in vistas:
+        return set()
+    vistas.add(nombre)
+    salida = set()
+    for c in ast.walk(funcion):
+        if isinstance(c, ast.Call) and _nombre_llamado(c) == "render_template":
+            salida.add(_literal(c.args[0]) if c.args else None)
+        elif isinstance(c, ast.Call) and isinstance(c.func, ast.Name):
+            salida |= _plantillas_de_ayuda(c.func.id, locales, vistas)
+    return salida
+
+
+def _vueltas(sentencias: list) -> list[str]:
+    """Las funciones de `return ayuda(...)` en el cuerpo o bajo `if request.method`; no las de una guarda (la página de «sin permiso»)."""
+    salida = []
+    for s in sentencias:
+        if isinstance(s, ast.Return):
+            v = s.value.elts[0] if isinstance(s.value, ast.Tuple) and s.value.elts else s.value
+            if isinstance(v, ast.Call) and isinstance(v.func, ast.Name):
+                salida.append(v.func.id)
+        elif isinstance(s, ast.If) and re.fullmatch(r"request\.method [=!]= '(?:GET|POST)'", ast.unparse(s.test)):
+            salida += _vueltas(s.body) + _vueltas(s.orelse)
+    return salida
+
+
+def _rutas_con_exigidos(carpetas) -> tuple[list[dict], dict[str, int], dict[str, int]] | None:
+    """Las rutas Flask que aceptan POST y leen campos con request.form["k"], y cuántas rutas hay por nombre de endpoint y por «blueprint.endpoint»
+    (para saber si url_for es ambiguo).
     None si la web usa flask_wtf/wtforms (sus campos no se ven en la plantilla)."""
-    rutas, por_endpoint = [], {}
+    rutas, por_endpoint, arboles = [], {}, []
     for _, f in _archivos(carpetas, {".py"}):
         try:
             if f.stat().st_size > 400_000:
@@ -2298,7 +3220,20 @@ def _rutas_con_exigidos(carpetas) -> tuple[list[dict], dict[str, int]] | None:
             continue
         if CAMPOS_WTF.search(texto):
             return None
-        apps = set()
+        arboles.append(arbol)
+    funciones = _funciones_del_proyecto(arboles)
+    fijas: set[str] = set()  # las reglas de app sin <> que reciben POST
+    por_clave: dict[str, int] = {}
+    importados: dict[str, set[str]] = {}  # el blueprint puede estar en otro archivo que sus rutas
+    for arbol in arboles:
+        for variable, nombre in _planos(arbol).items():
+            importados.setdefault(variable, set()).add(nombre)
+    for arbol in arboles:
+        apps, planos = set(), _planos(arbol)
+        por_url: dict[tuple[str, str], list] = {}  # (app o blueprint, regla) -> [(endpoint, plantillas)] de las funciones de esa URL
+        del_archivo = []
+        locales = {n.name: n for n in arbol.body if isinstance(n, ast.FunctionDef)
+                   and not any(isinstance(d, ast.Call) and getattr(d.func, "attr", "") in RUTA_METODOS for d in n.decorator_list)}
         for n in ast.walk(arbol):
             if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
                 llamada = n.value.func
@@ -2307,40 +3242,109 @@ def _rutas_con_exigidos(carpetas) -> tuple[list[dict], dict[str, int]] | None:
         for n in ast.walk(arbol):
             if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            reglas_post, endpoint, es_ruta, desconocida = [], n.name, False, False
+            reglas_post, endpoint, es_ruta, desconocida, urls, claves, sirve_get = [], n.name, False, False, [], set(), False
             for d in n.decorator_list:
                 if not (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in RUTA_METODOS):
                     continue
                 es_ruta = True
                 endpoint = _literal(_argumento(d, "endpoint")) or _literal(_argumento(d, "name")) or endpoint
+                dueno = getattr(d.func.value, "id", "")
+                plano = planos.get(dueno) or (min(importados[dueno]) if len(importados.get(dueno, ())) == 1 else None)
+                if plano and dueno not in apps:
+                    claves.add(f"{plano}.{_literal(_argumento(d, 'endpoint')) or n.name}")
                 regla = _literal(d.args[0]) if d.args else None
+                if regla is not None:
+                    urls.append((ast.unparse(d.func.value), regla))
                 if d.func.attr == "route":
                     metodos = _argumento(d, "methods")
                     if metodos is None:
+                        sirve_get = True
                         continue
                     if not isinstance(metodos, (ast.List, ast.Tuple, ast.Set)) or not all(_literal(e) for e in metodos.elts):
                         desconocida = True
                         continue
                     lleva_post = any(_literal(e).upper() == "POST" for e in metodos.elts)
+                    sirve_get = sirve_get or any(_literal(e).upper() == "GET" for e in metodos.elts)
                 else:
                     lleva_post = d.func.attr == "post"
+                    sirve_get = sirve_get or d.func.attr == "get"
                 if lleva_post and regla is not None:
                     reglas_post.append((regla, isinstance(d.func.value, ast.Name) and d.func.value.id in apps))
             if not es_ruta:
                 continue
             por_endpoint[endpoint] = por_endpoint.get(endpoint, 0) + 1
+            fijas.update(regla.rstrip("/") for regla, es_app in reglas_post if es_app and "<" not in regla)
+            for clave in claves:
+                por_clave[clave] = por_clave.get(clave, 0) + 1
             exigidos = _form_exigidos(n) if reglas_post and not desconocida else set()
-            validados = _form_validados(n) - exigidos if reglas_post and not desconocida else set()
+            validados = _form_validados(n, funciones) - exigidos if reglas_post and not desconocida else set()
+            dibuja = {_literal(c.args[0]) for c in ast.walk(n) if isinstance(c, ast.Call) and c.args and _literal(c.args[0])
+                      and getattr(c.func, "id", getattr(c.func, "attr", "")) == "render_template"}
+            for ayuda in _vueltas(n.body) if sirve_get else []:  # `return _pantalla("compra")`: solo si la ayuda pinta una sola plantilla
+                suyas = _plantillas_de_ayuda(ayuda, locales, set())
+                if len(suyas) == 1 and None not in suyas:
+                    dibuja |= suyas
+            for url in urls:
+                por_url.setdefault(url, []).append((endpoint, dibuja, claves))
             if exigidos or validados:
-                dibuja = {_literal(c.args[0]) for c in ast.walk(n) if isinstance(c, ast.Call) and c.args and _literal(c.args[0])
-                          and getattr(c.func, "id", getattr(c.func, "attr", "")) == "render_template"}
-                rutas.append({"funcion": n.name, "endpoint": endpoint, "reglas": reglas_post, "exigidos": exigidos, "validados": validados,
-                              "dibuja": dibuja})
-    return rutas, por_endpoint
+                atajos = {_clave_del_atajo(s) for s in ast.walk(n) if isinstance(s, ast.If)} - {None}
+                # al formulario que va por un atajo solo se le pide lo que se lee antes de él
+                antes = _form_exigidos(n, True) | _form_validados(n, funciones, True) if atajos else set()
+                del_archivo.append(({"funcion": n.name, "endpoint": endpoint, "reglas": reglas_post, "exigidos": exigidos,
+                                     "validados": validados, "dibuja": set(dibuja), "fijas": fijas, "atajos": atajos, "antes": antes}, urls))
+        # La base separa el GET que pinta el formulario (orden_nueva) del POST que lo recibe en la misma URL (crear_orden)
+        for ruta, urls in del_archivo:
+            vecinas = [v for url in urls for v in por_url[url]]
+            ruta["dibuja"].update(*[d for _, d, _ in vecinas])
+            ruta["alias"] = {e.rsplit(".", 1)[-1] for e, _, _ in vecinas}
+            ruta["claves"] = {c for _, _, suyas in vecinas for c in suyas}
+            rutas.append(ruta)
+    return rutas, por_endpoint, por_clave
 
 
-def _regla_a_regex(regla: str) -> re.Pattern:
-    return re.compile(re.sub(r"<[^>]+>", "[^/]+", re.escape(regla)).rstrip("/") + "/?")
+def _recibe(regla: str, literal: str, fijas: set[str]) -> bool:
+    """¿Recibe esta regla lo enviado a esa dirección? Como Flask: `<int:id>` solo cifras (no «nuevo») y una regla sin <> gana a `<id>`."""
+    if "<" in regla and literal.rstrip("/") in fijas:
+        return False
+    trozos = re.split(r"(<[^>]+>)", regla.rstrip("/"))  # los impares son los convertidores
+    patron = "".join((r"\d+" if t.startswith("<int:") else "[^/]+") if i % 2 else re.escape(t) for i, t in enumerate(trozos))
+    return bool(re.fullmatch(patron + "/?", literal))
+
+
+def _va_a_otra_parte(atributos: str, r: dict) -> bool:
+    """El formulario con estos atributos envía claramente a otro sitio que la ruta r: es GET, o su action lleva a otra ruta."""
+    if "{%" in atributos or atributos.count("{{") != atributos.count("}}"):
+        return False
+    metodo = CAMPOS_FORM_METODO.search(atributos)
+    metodo = next((g for g in metodo.groups() if g), "").strip().lower() if metodo else ""
+    if metodo != "post":
+        return "{" not in metodo
+    accion = CAMPOS_FORM_ACCION.search(atributos)
+    accion = next((g for g in accion.groups() if g is not None), "").strip() if accion else ""
+    if not accion or " if " in accion:
+        return False
+    urls = CAMPOS_URL_FOR.findall(accion)
+    if urls:
+        return len(urls) == 1 and urls[0][1].rsplit(".", 1)[-1] not in {r["endpoint"].rsplit(".", 1)[-1], *r["alias"]}
+    if not accion.startswith("/"):
+        return False
+    literal = re.sub(r"\{\{.*?\}\}", "0", accion.split("?")[0].split("#")[0])
+    return all(es_app and not _recibe(regla, literal, r["fijas"]) for regla, es_app in r["reglas"])
+
+
+def _sin_otros_formularios(texto: str, r: dict, propio: tuple[int, int] | None) -> str:
+    """El texto sin los formularios que envían a otra parte: el name="precio" del modal de editar no es del alta. `propio`: tramo del que se mira."""
+    guiones = [m.span() for m in re.finditer(r"(?is)<script\b[^>]*>.*?</script\s*>", texto)]
+    trozos, desde = [], 0
+    for m in CAMPOS_FORM_ABRE.finditer(texto):
+        fin = texto.lower().find("</form", m.end())
+        if (fin < 0 or m.start() < desde or "<form" in texto[m.end():fin].lower() or any(a <= m.start() < b for a, b in guiones)
+                or (propio and m.start() <= propio[1] and fin >= propio[0]) or not _va_a_otra_parte(m.group(1), r)
+                or re.search(r"(?i)\bform(?:action|method)\b", texto[m.start():fin])):
+            continue
+        trozos.append(texto[desde:m.start()])
+        desde = fin
+    return " ".join(trozos + [texto[desde:]])
 
 
 def campos_sin_formulario(*carpetas: Path, motivos: dict | None = None) -> list[dict]:
@@ -2361,7 +3365,7 @@ def campos_sin_formulario(*carpetas: Path, motivos: dict | None = None) -> list[
     if not leidas[0]:
         nota("sin_rutas_con_exigidos")
         return []
-    rutas, por_endpoint = leidas
+    rutas, por_endpoint, por_clave = leidas
     nota("rutas_con_exigidos", len(rutas))
     plantillas, bases = _plantillas_por_clave(carpetas)
     textos: dict[Path, str] = {}
@@ -2415,11 +3419,12 @@ def campos_sin_formulario(*carpetas: Path, motivos: dict | None = None) -> list[
                         continue
         return salida
 
-    def tiene(archivos_: list[Path], campo: str) -> bool:
+    def tiene(archivos_: list[Path], campo: str, vistas: list[str]) -> bool:
         c = re.escape(campo)  # el literal entre comillas solo cuenta en código: id="password", for=, placeholder= o type="password" no son el campo
         nombre, literal = rf"""(?i)\bname\s*=\s*["']?{c}(?![\w.-])""", rf"""["']{c}["']"""
-        return (any(re.search(nombre, texto(a)) or re.search(literal, " ".join(m.group(0) for m in CAMPOS_CODIGO.finditer(texto(a))))
-                    for a in archivos_)
+        return (any(re.search(nombre, v) or re.search(literal, " ".join(  # en Jinja, ni una clave ni lo comparado
+                    CAMPOS_JINJA_NO_ES_CAMPO.sub(" ", m.group(0)) if m.group(0).startswith("{") else m.group(0) for m in CAMPOS_CODIGO.finditer(v)))
+                    for v in vistas)
                 or any(re.search(nombre, t) or re.search(literal, t) for t in js_de(archivos_)))
 
     dibujadas: dict[int, set[Path]] = {}  # por ruta: los archivos que pinta su plantilla (ella y lo que incluye)
@@ -2431,6 +3436,22 @@ def campos_sin_formulario(*carpetas: Path, motivos: dict | None = None) -> list[
             pintados |= set(propios or [])
         dibujadas[id(r)] = pintados
 
+    extienden: dict[Path, list[Path]] = {}  # plantilla -> las que hacen extends de ella
+    for f in bases:
+        for m in CAMPOS_ETIQUETA_REF.finditer(texto(f)):
+            ref = re.match(r"""\s*(["'])([^"']+)\1""", m.group(2)) if m.group(1) == "extends" else None
+            if ref and plantillas.get(ref.group(2)) is not None:
+                extienden.setdefault(plantillas[ref.group(2)], []).append(f)
+
+    def descendientes(f: Path) -> list[Path]:
+        salida, pendientes = [], [f]
+        while pendientes:
+            for hija in extienden.get(pendientes.pop(), []):
+                if hija not in salida:
+                    salida.append(hija)
+                    pendientes.append(hija)
+        return salida
+
     hallazgos, vistos = [], set()
     for f in sorted(bases):
         if "<form" not in texto(f).lower():
@@ -2439,6 +3460,13 @@ def campos_sin_formulario(*carpetas: Path, motivos: dict | None = None) -> list[
         if propios is None or todos is None:
             nota("plantilla_no_seguible")
             continue
+        if CAMPOS_BLOQUE_EN_FORM.search(texto(f)):  # los campos de un formulario con {% block %} dentro pueden ponerlos las plantillas hijas
+            hijas = [cierre(h, False) for h in descendientes(f)]
+            if None in hijas:
+                nota("plantilla_no_seguible")
+                continue
+            suyas = list(dict.fromkeys(a for h in hijas for a in h))
+            propios, todos = propios + [a for a in suyas if a not in propios], todos + [a for a in suyas if a not in todos]
         if (any(CAMPOS_JS_ARMA.search(texto(a)) for a in propios) or any(CAMPOS_JS_ARMA.search(t) for t in js_de(propios))
                 or any(CAMPOS_NOMBRE_DINAMICO.search(texto(a)) for a in todos)):
             nota("js_o_nombre_dinamico")
@@ -2455,13 +3483,15 @@ def campos_sin_formulario(*carpetas: Path, motivos: dict | None = None) -> list[
             uf = CAMPOS_URL_FOR.search(accion)
             if accion in ("", "#"):  # envía a la ruta que pinta esta plantilla
                 destinos = [r for r in rutas if f in dibujadas[id(r)]]
+            elif uf and uf.group(2) in por_clave:  # «ventas.anular»: el de ese blueprint, aunque compras tenga otro «anular»
+                destinos = [r for r in rutas if uf.group(2) in r["claves"]] if por_clave[uf.group(2)] == 1 else []
             elif uf:
                 ultimo = uf.group(2).rsplit(".", 1)[-1]
                 hay = sum(v for e, v in por_endpoint.items() if e.rsplit(".", 1)[-1] == ultimo)
-                destinos = [r for r in rutas if r["endpoint"].rsplit(".", 1)[-1] == ultimo] if hay == 1 else []
+                destinos = [r for r in rutas if ultimo == r["endpoint"].rsplit(".", 1)[-1] or ultimo in r["alias"]] if hay == 1 else []
             elif accion.startswith("/"):
                 literal = re.sub(r"\{\{.*?\}\}", "0", accion.split("?")[0].split("#")[0])
-                destinos = [r for r in rutas if any(es_app and _regla_a_regex(regla).fullmatch(literal) for regla, es_app in r["reglas"])]
+                destinos = [r for r in rutas if any(es_app and _recibe(regla, literal, r["fijas"]) for regla, es_app in r["reglas"])]
                 destinos = destinos if len(destinos) == 1 else []
             else:
                 destinos = []
@@ -2471,8 +3501,17 @@ def campos_sin_formulario(*carpetas: Path, motivos: dict | None = None) -> list[
                 fin = t.lower().find("</form", m.end())
                 suyos = list(dict.fromkeys(n for n in CAMPOS_NOMBRE_ATRIBUTO.findall(t[m.end(): fin if fin >= 0 else len(t)])
                                            if not re.search(r"(?i)csrf", n)))[:8]
+                suelto = any(re.search(r"""(?i)(?<![\w.-])form\s*=\s*["'{]|\bhx-(?:include|vals)\b""", texto(a))  # entran campos de fuera
+                             for a in aqui)
+                vistas = [texto(a) if suelto else _sin_otros_formularios(texto(a), r, (m.start(), fin if fin >= 0 else len(t)) if a == f else None)
+                          for a in aqui]
+                tramo = t[m.start(): fin if fin >= 0 else len(t)]
+                if suelto or re.search(r"\{%-?\s*(?:include|block|call)\b", tramo):
+                    tramo = " ".join(vistas)
+                por_atajo = any(tiene([], clave, [tramo]) and not (valor and _manda_siempre_otra_cosa(tramo, clave, valor))
+                                for clave, valor in r["atajos"])
                 for campo, tipo in sorted([(c, "indexa") for c in r["exigidos"]] + [(c, "valida") for c in r["validados"]]):
-                    if tiene(aqui, campo) or (rel, r["funcion"], campo) in vistos:
+                    if por_atajo and campo not in r["antes"] or tiene(aqui, campo, vistas) or (rel, r["funcion"], campo) in vistos:
                         continue
                     vistos.add((rel, r["funcion"], campo))
                     hallazgos.append({"plantilla": rel, "linea": t.count("\n", 0, m.start()) + 1, "ruta": r["reglas"][0][0],
@@ -2680,7 +3719,8 @@ def _cuentas_del_readme(carpeta: Path) -> list[tuple[str, str]]:
     """(usuario, contraseña) que dan los .md de la carpeta y de docs/: lo que lee quien va a usar el sistema."""
     pares: list[tuple[str, str]] = []
     for p in sorted(carpeta.glob("*.md")) + sorted(carpeta.glob("docs/*.md")):
-        pares += parejas_con_etiqueta_fija(p.read_text(encoding="utf-8", errors="ignore"))
+        texto = p.read_text(encoding="utf-8", errors="ignore").replace("**", "")  # **admin** / **admin123** (m4334)
+        pares += parejas_con_etiqueta_fija(texto)
     return list(dict.fromkeys(pares))
 
 
@@ -2710,7 +3750,7 @@ def _otras_cuentas(previo: _Recorrido, carpeta: Path, empleado: dict | None, lim
     if faltan and time.time() < limite:
         e = sesion([next(par for par in _cuentas_del_readme(carpeta) if par[0] == faltan[0])])
         if not e.usuario and not e.entrar_fallo:  # entrar con ella falla de verdad (no está en un diccionario del código)
-            visto["no_existen"] = {"cuentas": list(dict.fromkeys(faltan))[:6], "hay": sorted(nombres)[:6]}
+            visto["no_existen"] = {"cuentas": list(dict.fromkeys(faltan))[:6], "hay": sorted(nombres - {EMPLEADO_USUARIO})[:6]}
         sesion([(previo.usuario, previo.clave)])
 
     for rol, candidatas in con_que_entrar(cuentas, previo.accesos, mias).items():
@@ -2747,6 +3787,79 @@ def _otras_cuentas(previo: _Recorrido, carpeta: Path, empleado: dict | None, lim
     return visto, sesiones
 
 
+def _volver_a_entrar(s: _Recorrido) -> None:
+    """Tras reiniciar la web, que puede estrenar clave de sesión en cada arranque, esa cuenta vuelve a entrar."""
+    if not (s.usuario and s.entrar_ruta):
+        return
+    _, _, texto = s.pedir(s.entrar_ruta)
+    if form := next((f for f in s._leer(texto).formularios if _es_entrar(f)), None):
+        accion = s.dentro(form["accion"] or s.entrar_ruta, urllib.parse.urljoin(s.base, s.entrar_ruta)) or s.entrar_ruta
+        s.pedir(accion, _rellenar(form, s.hoy, s.usuario, s.clave) or [], form["metodo"], desde=s.entrar_ruta)
+
+
+def _entorno_de(env: dict | None, raiz: Path | None) -> dict:
+    """El entorno con el que se arranca la web de una copia."""
+    entorno = dict(env or os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+    if raiz:  # es una copia: el programa nunca abre la base del usuario (sondas/bases_en_copia.py)
+        entorno["AGENTE_SOLO_BASES"] = str(raiz)
+        if original := entorno.get("AGENTE_ORIGINAL"):  # ni él ni lo que él arranque; solo el servidor, no el navegador ni el motor
+            entorno = entorno_protegido(str(raiz), original, entorno)
+    return entorno
+
+
+def _lanzar(entrada: Path, python: str, puerto: int, entorno: dict, destino, modo: str) -> tuple:
+    with open(destino, modo) as salida:
+        return procesos.lanzar([python, str(ARRANQUE), str(entrada), str(puerto)], cwd=entrada.parent,
+                               env=entorno, stdin=subprocess.DEVNULL, stdout=salida, stderr=subprocess.STDOUT,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def _escucha(proc, puerto: int) -> bool:
+    listo = time.time() + 25
+    while time.time() < listo and proc.poll() is None:
+        try:
+            socket.create_connection(("127.0.0.1", puerto), timeout=1).close()
+            return True
+        except OSError:
+            time.sleep(0.3)
+    return False
+
+
+def entradas_que_valen(entrada: Path, python: str, pares: list[tuple[str, str]], raiz: Path,
+                       env: dict | None = None) -> dict[tuple[str, str], bool]:
+    """Arranca entrada (en una copia) y prueba a entrar con cada pareja, cada una con su sesión. Solo entra y lee. Las parejas
+    que no se pudieron juzgar (no escucha, no hay pantalla de entrar, va con JavaScript, error del servidor) no salen."""
+    puerto = puerto_libre()
+    descriptor, nombre = tempfile.mkstemp(prefix="agente_web_", suffix=".log")
+    log = Path(nombre)
+    proc, trabajo = _lanzar(entrada, python, puerto, _entorno_de(env, raiz), descriptor, "wb")
+    valen: dict[tuple[str, str], bool] = {}
+    try:
+        if not _escucha(proc, puerto):
+            return valen
+        for par in pares:
+            sesion = _Recorrido(f"http://127.0.0.1:{puerto}/", log, [par])
+            sesion.explorar(time.time() + 20, maximo=8)
+            if not sesion.intento_entrar:
+                break
+            if sesion.usuario:
+                valen[par] = True
+            # con un 500 o con «demasiados intentos» no se sabe si la contraseña valía; un 401 o un 403 sí es un no
+            elif not sesion.errores and not any(x.endswith("-> 429") for x in sesion.raros):
+                valen[par] = False
+        return valen
+    finally:
+        procesos.detener(proc, trabajo)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            log.unlink()
+        except OSError:
+            pass
+
+
 def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: dict | None = None,
              abrir_navegador=None, raiz: Path | None = None, al_explorar=None) -> dict | None:
     """Arranca entrada (en una copia del proyecto que el llamador borra después) y la recorre. None si no llegó a
@@ -2754,24 +3867,11 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
     puerto = puerto_libre()
     descriptor, nombre = tempfile.mkstemp(prefix="agente_web_", suffix=".log")
     log = Path(nombre)
-    entorno = dict(env or os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
-    if raiz:  # es una copia: el programa nunca abre la base del usuario (sondas/bases_en_copia.py)
-        entorno["AGENTE_SOLO_BASES"] = str(raiz)
-        if original := entorno.get("AGENTE_ORIGINAL"):  # ni él ni lo que él arranque; solo el servidor, no el navegador ni el motor
-            entorno = entorno_protegido(str(raiz), original, entorno)
-    with open(descriptor, "wb") as salida:  # el de mkstemp: abierto, Windows no deja borrar el registro al acabar
-        proc, trabajo = procesos.lanzar([python, str(ARRANQUE), str(entrada), str(puerto)], cwd=entrada.parent,
-                                        env=entorno, stdin=subprocess.DEVNULL, stdout=salida, stderr=subprocess.STDOUT,
-                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    entorno = _entorno_de(env, raiz)
+    # el de mkstemp: abierto, Windows no deja borrar el registro al acabar
+    proc, trabajo = _lanzar(entrada, python, puerto, entorno, descriptor, "wb")
     try:
-        listo = time.time() + 25
-        while time.time() < listo and proc.poll() is None:
-            try:
-                socket.create_connection(("127.0.0.1", puerto), timeout=1).close()
-                break
-            except OSError:
-                time.sleep(0.3)
-        else:
+        if not _escucha(proc, puerto):
             return None
         base = f"http://127.0.0.1:{puerto}/"
         # El empleado se prueba ANTES del recorrido de siempre y con una sesión propia: ese recorrido envía todos los formularios,
@@ -2787,6 +3887,12 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
                                        if not (previo.usuario and ES_ADMIN.match(previo.usuario)) else "la entrada usa JavaScript")
         except Exception as exc:  # una web rara no debe estropear el recorrido
             empleado, previo.sin_empleado = None, f"excepción {type(exc).__name__}: {exc}"
+        sueltas = None  # pantallas a las que nada lleva: se mira con la base como está, antes de enviar ningún formulario
+        if previo.usuario and ES_ADMIN.match(previo.usuario) and not previo.entrar_js:
+            try:
+                sueltas = sin_enlace(previo, raiz or entrada.parent, _es_entrar)
+            except Exception:  # una web rara no debe estropear el recorrido
+                sueltas = None
         al_guardar, sin_mirar = [], []  # al_explorar (guardar_igual): «editar» y Guardar sin tocar nada, con la base todavía como estaba
         if al_explorar and not previo.entrar_js:
             try:
@@ -2810,6 +3916,10 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
         if vende and sesiones and (sin_vender or venta is None or no_le_deja):
             venta, sin_vender = _venta_de_otra_cuenta(venta, sin_vender, sesiones, abrir_navegador)
         r = _Recorrido(base, log, accesos)
+        try:
+            r.propias = direcciones_propias(raiz or entrada.parent)
+        except Exception:  # un proyecto que no se puede leer: se insiste con todo por igual
+            pass
         r.recorrer(time.time() + MAX_SEGUNDOS)
         lineas = None
         if abrir_navegador is not None and r.filas_js and not r.entrar_js and (r.usuario or not r.intento_entrar):
@@ -2865,9 +3975,30 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
         # devolver a la lista con un aviso, y eso está bien.
         sin_formulario = [{"texto": r.abre[a][0], "desde": r.abre[a][1], "a": a}
                           for a, veces in r.sin_formulario.items() if len(veces) >= 2 and all(veces)]
+        de_deshacer, parada, sin_web = [], [], False
+        if not r.entrar_js:
+            def parar() -> None:  # con la web en marcha, una escritura sin commit() tiene la base bloqueada
+                parada.append(True)
+                procesos.detener(proc, trabajo)
+
+            try:  # Quitar, Anular y Cancelar, que el recorrido nunca pulsa: deja las bases de la copia como estaban
+                r.errores += probar_deshacer([r, previo, *sesiones], raiz or entrada.parent, parar, sin_mirar, de_deshacer)
+            except Exception:  # una web rara no debe estropear el recorrido
+                pass
+        if parada:  # las pruebas que quedan necesitan la web otra vez, y cada cuenta dentro
+            proc, trabajo = _lanzar(entrada, python, puerto, entorno, log, "ab")
+            if sin_web := not _escucha(proc, puerto):
+                sin_mirar.append("los datos raros en formularios y rutas: la web no volvió a arrancar después de probar «Quitar», "
+                                 "«Anular» y «Cancelar» (¿falla al arrancar con la base ya creada?)")
+            else:
+                for s in {id(s): s for s in [r, previo, *sesiones] if s is not None}.values():
+                    try:
+                        _volver_a_entrar(s)
+                    except Exception:  # una web rara no debe estropear el recorrido
+                        pass
         malos, imposibles = [], []
         try:  # lo último: crea filas raras y puede dejar la base bloqueada
-            if not r.entrar_js:
+            if not r.entrar_js and not sin_web:
                 malos, imposibles = probar_datos_malos(r, _rellenar, _clave_de, lambda n: NUMERO.search(n), _traza, _visible,
                                                        time.time() + MAX_SEGUNDOS_EMPLEADO)
         except Exception:  # una web rara no debe estropear el recorrido
@@ -2875,16 +4006,17 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
         hostiles = {"fallos": [], "invariantes": [], "rutas": 0, "peticiones": 0, "candidatas": 0, "descartadas": {}}
         try:  # y después de eso, lo que ninguna pantalla manda: valores raros en cada ruta (solo si la web avisó de sus rutas)
             rutas = re.search(r"^WEB_RUTAS (\{.*\})\s*$", texto, re.MULTILINE)
-            if rutas and not r.entrar_js and os.environ.get("AURA_BARRIDO_HOSTIL") != "0":
+            if rutas and not r.entrar_js and not sin_web and os.environ.get("AURA_BARRIDO_HOSTIL") != "0":
                 # con cada cuenta que entró (administrador incluido): una ruta de administrador con la cuenta de un cajero da 403 y no se probaría
                 cuentas_dentro = list({id(s): s for s in [r, previo, *sesiones] if s is not None}.values())
                 hostiles = probar_valores_hostiles(cuentas_dentro, json.loads(rutas.group(1))["rutas"], raiz or entrada.parent, _traza,
                                                    time.time() + MAX_SEGUNDOS_HOSTILES)
         except Exception as exc:  # el barrido ya sigue ruta por ruta: esto es que no pudo ni empezar
             hostiles["roto"] = type(exc).__name__
+        sin_mirar += [*r.sin_llenar.values(), *r.sin_probar()]
         cuentas["sin_entrar"] += sin_mirar  # verificacion.py lo escribe como SIN PROBAR
         # los avisos que no tienen su propio canal en verificacion.py viajan con los de los bloques (bloques_tirados.avisar)
-        sueltos = [{"aviso": a} for a in avisos_del_barrido(hostiles)]
+        sueltos = [{"aviso": a} for a in [*avisos_del_barrido(hostiles), *r.avisos_de_pantalla(), *de_deshacer]]
         return {"malos": malos, "imposibles": imposibles, "hostiles": hostiles, "errores": r.errores, "plantillas": plantillas, "rotos": r.rotos, "raros": r.raros,
                 "bloques_tirados": bloques_tirados(texto) + sueltos,
                 "enviados": r.enviados, "paginas": r.paginas, "formularios": r.formularios, "usuario": r.usuario,
@@ -2893,7 +4025,8 @@ def recorrer(entrada: Path, python: str, accesos: list[tuple[str, str]], env: di
                 "navegador": navegador, "lineas": lineas, "sin_formulario": sin_formulario, "registro": r.registro,
                 "entrar_get": r.entrar_get, "sin_permiso": r.sin_permiso, "login_vacio": r.login_vacio, "empleado": empleado,
                 "empleado_motivo": previo.sin_empleado, "negocio": negocio, "venta": venta, "variables": variables,
-                "etiquetas": r.etiquetas, "mal_pintado": pintado, "guardar_igual": al_guardar}
+                "etiquetas": r.etiquetas, "mal_pintado": pintado, "guardar_igual": al_guardar,
+                "sin_enlace": sueltas, "campos_sin_dato": campos_sin_dato(texto)}
     finally:
         procesos.detener(proc, trabajo)
         try:

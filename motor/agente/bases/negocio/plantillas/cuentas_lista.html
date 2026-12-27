@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block titulo %}Cuentas{% endblock %}
+{% block contenido %}
+<div class="titulo"><h1>Cuentas de clientes</h1><a class="boton" href="{{ url_for('cuentas.nueva') }}">Nueva cuenta</a></div>
+<p>Por cobrar: <strong>{{ por_cobrar|dinero }}</strong> · {% if pendientes %}<a href="{{ url_for('cuentas.lista', ver='todas') }}">Ver también las pagadas y anuladas</a>{% else %}<a href="{{ url_for('cuentas.lista') }}">Ver solo las que faltan por cobrar</a>{% endif %}</p>
+{% if cuentas %}
+<div class="tabla"><table data-filtrable>
+  <thead><tr><th>N.º</th><th>Cliente</th><th>Fecha</th><th class="num">Total</th><th class="num">Pagado</th><th class="num">Falta cobrar</th></tr></thead>
+  <tbody>
+  {% for c in cuentas %}
+  <tr data-nombre="{{ c.cliente }}">
+    <td>{{ c.id }}</td>
+    <td><a href="{{ url_for('cuentas.detalle', cuenta_id=c.id) }}">{{ c.cliente }}</a>{% if c.anulada_en %} <span class="estado cancelado">anulada</span>{% endif %}</td>
+    <td>{{ c.fecha[:10] }}</td>
+    <td class="num">{{ c.total|dinero }}</td>
+    <td class="num">{{ c.pagado|dinero }}</td>
+    <td class="num">{{ (0 if c.anulada_en else c.saldo)|dinero }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">No hay cuentas{% if pendientes %} por cobrar{% endif %}.</p>
+{% endif %}
+{% endblock %}

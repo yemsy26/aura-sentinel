@@ -24,6 +24,10 @@ DEFECTO = {
     "max_chars_resultado": 0,
     "timeout_comando": 120,
     "confirmar_peligrosos": True,
+    # carpeta sin código y encargo de ventas: se parte de la base de negocio probada (agente/bases)
+    "base_negocio": True,
+    "memoria_stratum": False,  # memoria externa Stratum-KV y herramienta recordar (opcional)
+    "memoria_max_tokens": 2048,  # tope de lo que devuelve recordar (además, 10 % de la ventana)
     "muestreo": {
         "temperature": 0.6,
         "top_p": 0.9,

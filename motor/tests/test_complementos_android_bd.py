@@ -51,7 +51,7 @@ class Complementos(Temporal):
 
     def test_sin_activar_no_hay_herramienta(self):
         datos = complementos.listar()
-        self.assertEqual([d["id"] for d in datos], ["sat-hibrido", "ghidra", "seguridad"])
+        self.assertEqual([d["id"] for d in datos], ["sat-hibrido", "stratum", "ghidra", "seguridad"])
         self.assertFalse(datos[0]["activo"])
         self.assertIn("github.com/yemsy26/Sat-hibrido-rust", datos[0]["repo"])
         self.assertEqual(datos[0]["usa"][0]["nombre"], "Chronos-VFS")
@@ -75,6 +75,7 @@ class Complementos(Temporal):
             ficha = complementos.listar()[-2]
         self.assertEqual((ficha["id"], ficha["activo"], ficha["origen"]), ("ghidra", False, "mcp.json roto"))
 
+    @unittest.skipUnless(HUNT, "Sat-hibrido-rust no está descargado (instalación sin internet)")
     def test_activa_desde_la_version_publicada_y_comprueba_la_sha(self):
         datos = HUNT.read_bytes()
         with self.release(datos, hashlib.sha256(datos).hexdigest()):

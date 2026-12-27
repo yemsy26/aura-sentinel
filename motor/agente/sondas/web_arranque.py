@@ -215,6 +215,10 @@ try:
             runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bloques_pintados.py"))["vigilar"](self)
         except Exception:
             pass
+        try:  # datos que una plantilla pide y la fila no trae (agente/campos_sin_dato.py)
+            runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "campos_de_fila.py"))["vigilar"](self)
+        except Exception:
+            pass
         return _run(self, "127.0.0.1", PUERTO, False, load_dotenv, use_reloader=False, use_debugger=False, **opciones)
 
     _run, flask.Flask.run = flask.Flask.run, _flask_run

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block titulo %}Informes{% endblock %}
+{% block contenido %}
+<h1>Informes</h1>
+<form method="get" class="filtro">
+  <label>Desde <input type="date" name="desde" value="{{ desde }}"></label>
+  <label>Hasta <input type="date" name="hasta" value="{{ hasta }}"></label>
+  {% if current_user.rol == 'admin' %}<label class="marcar"><input type="checkbox" name="todas" value="1" {% if todas %}checked{% endif %}> Todas las sucursales</label>{% endif %}
+  <button class="secundario">Ver</button>
+</form>
+<div class="cifras">
+  <div class="cifra"><span>Vendido</span><strong>{{ total.ventas|dinero }}</strong><small>{{ total.cuantas }} ventas</small></div>
+  <div class="cifra"><span>Costo de lo vendido</span><strong>{{ total.costo|dinero }}</strong></div>
+  <div class="cifra"><span>Merma</span><strong>{{ total.merma|dinero }}</strong></div>
+  <div class="cifra"><span>Gastos</span><strong>{{ total.gastos|dinero }}</strong></div>
+  {% if total.retenidos %}<div class="cifra"><span>Anticipos retenidos</span><strong>{{ total.retenidos|dinero }}</strong></div>{% endif %}
+  <div class="cifra principal"><span>Ganancia</span><strong class="{% if total.ganancia < 0 %}alerta{% endif %}">{{ total.ganancia|dinero }}</strong></div>
+</div>
+<h2>Por producto</h2>
+{% if productos %}
+<div class="tabla"><table>
+  <thead><tr><th>Producto</th><th class="num">Vendido</th><th class="num">Ingreso</th><th class="num">Costo</th><th class="num">Tirado</th><th class="num">Perdido</th><th class="num">Ganancia</th></tr></thead>
+  <tbody>
+  {% for p in productos %}
+  <tr><td>{{ p.nombre }}</td><td class="num">{{ p.cantidad|cant }} {{ p.unidad }}</td><td class="num">{{ p.ingreso|dinero }}</td><td class="num">{{ p.costo|dinero }}</td><td class="num">{{ p.tirado|cant }}</td><td class="num">{{ p.perdido|dinero }}</td><td class="num {% if p.ganancia < 0 %}alerta{% endif %}">{{ p.ganancia|dinero }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="vacio">No hay ventas ni mermas en esas fechas.</p>
+{% endif %}
+{% if por_sucursal %}
+<h2>Por sucursal</h2>
+<div class="tabla"><table>
+  <thead><tr><th>Sucursal</th><th class="num">Ventas</th><th class="num">Vendido</th><th class="num">Costo</th><th class="num">Merma</th><th class="num">Gastos</th><th class="num">Ganancia</th></tr></thead>
+  <tbody>
+  {% for s in por_sucursal %}
+  <tr><td>{{ s.nombre }}</td><td class="num">{{ s.cuantas }}</td><td class="num">{{ s.ventas|dinero }}</td><td class="num">{{ s.costo|dinero }}</td><td class="num">{{ s.merma|dinero }}</td><td class="num">{{ s.gastos|dinero }}</td><td class="num {% if s.ganancia < 0 %}alerta{% endif %}">{{ s.ganancia|dinero }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+{% endblock %}

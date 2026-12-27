@@ -61,6 +61,53 @@ class ConsultasRotas(unittest.TestCase):
                         '@app.route("/x")\ndef x():\n    return jsonify(db.execute("SELECT precio_final FROM productos").fetchall())\n')
         self.assertEqual(mira(consultas_rotas, c), [])
 
+    def test_consulta_escrita_en_trozos_no_es_un_error(self):
+        c = CABECERA + ('desde = "FROM productos p"\n@app.route("/x")\ndef x():\n'
+                        '    return jsonify(db.execute("SELECT p.stock AS n " + desde).fetchall())\n')
+        self.assertEqual(mira(consultas_rotas, c), [])
+
+    def test_con_su_from_se_mira_aunque_se_le_anada_algo(self):
+        c = CABECERA + ('@app.route("/x")\ndef x():\n'
+                        '    return jsonify(db.execute("SELECT precio_final FROM productos " + orden).fetchall())\n')
+        self.assertEqual(len(mira(consultas_rotas, c)), 1)
+
+    def test_el_error_dice_las_columnas_que_si_hay(self):
+        c = CABECERA + '@app.route("/x")\ndef x():\n    return jsonify(db.execute("SELECT precio_final FROM productos").fetchall())\n'
+        self.assertIn("productos tiene: id, nombre, local_id, stock", mira(consultas_rotas, c)[0])
+
+
+class FilaSinEsaColumna(unittest.TestCase):
+    """m4326: se cambió el SELECT y no la línea que lee la fila."""
+
+    def mira(self, cuerpo: str) -> list[str]:
+        return mira(consultas_rotas, CABECERA + cuerpo)
+
+    def test_clave_que_la_consulta_no_trae(self):
+        e = self.mira('def x(pid):\n    prod = uno("SELECT stock FROM productos WHERE id = ?", (pid,))\n'
+                      '    return prod["costo_promedio"]\n')
+        self.assertEqual(len(e), 1)
+        self.assertIn('prod["costo_promedio"]', e[0])
+        self.assertIn("solo trae: stock", e[0])
+
+    def test_en_bucles_y_listas(self):
+        for cuerpo in ('def x():\n    for p in consultar("SELECT id, nombre FROM productos"):\n        print(p["stock"])\n',
+                       'def x():\n    filas = db.execute("SELECT nombre FROM productos").fetchall()\n'
+                       '    return [f["stock"] for f in filas]\n',
+                       'def x():\n    p = db.execute("SELECT * FROM productos").fetchone()\n    return p["precio"]\n'):
+            self.assertEqual(len(self.mira(cuerpo)), 1, cuerpo)
+
+    def test_no_avisa_de_lo_que_si_puede_estar(self):
+        for cuerpo in (
+            'def x():\n    p = uno("SELECT stock AS hay, nombre FROM productos")\n    return p["hay"], p["Nombre"]\n',
+            'def x():\n    p = uno("SELECT nombre FROM productos")\n    p = dict(p)\n    p["extra"] = 1\n    return p["extra"]\n',
+            'def x():\n    filas = consultar("SELECT nombre FROM productos")\n    completar(filas)\n'
+            '    return [f["extra"] for f in filas]\n',
+            'def x():\n    p = uno("SELECT nombre FROM productos")\n    def y(p):\n        return p["otra"]\n    return y\n',
+            'def consultar(sql):\n    return [{"extra": 1, **dict(f)} for f in db.execute(sql)]\n'
+            'def x():\n    return [f["extra"] for f in consultar("SELECT nombre FROM productos")]\n',
+        ):
+            self.assertEqual(self.mira(cuerpo), [], cuerpo)
+
 
 class CantidadPedida(unittest.TestCase):
     VENDER = CABECERA + '''@app.route("/vender", methods=["POST"])

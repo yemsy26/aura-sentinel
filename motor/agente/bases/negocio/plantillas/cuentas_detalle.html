@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block titulo %}Cuenta {{ cuenta.id }}{% endblock %}
+{% block contenido %}
+{% set ve_dinero = current_user.rol != 'operario' %}
+{% set abierta = not cuenta.anulada_en %}
+<h1>Cuenta N.º {{ cuenta.id }} {% if not abierta %}<span class="estado cancelado">anulada</span>{% elif cuenta.total and cuenta.saldo <= 0 %}<span class="estado entregado">pagada</span>{% endif %}</h1>
+<dl class="datos">
+  <dt>Cliente</dt><dd>{{ cuenta.cliente }}{% if cuenta.telefono %} · {{ cuenta.telefono }}{% endif %}</dd>
+  <dt>Abierta</dt><dd>{{ cuenta.fecha }}</dd>
+</dl>
+{% if cargos %}
+<div class="tabla"><table>
+  <thead><tr><th>Concepto</th><th class="num">Cantidad</th>{% if ve_dinero %}<th class="num">Precio</th><th class="num">Importe</th>{% if abierta %}<th></th>{% endif %}{% endif %}</tr></thead>
+  <tbody>
+  {% for g in cargos %}
+  <tr>
+    <td>{{ g.concepto }}</td><td class="num">{{ g.cantidad|cant }}</td>
+    {% if ve_dinero %}<td class="num">{{ g.precio|dinero }}</td><td class="num">{{ (g.cantidad * g.precio)|dinero }}</td>
+    {% if abierta %}<td>{% if puede('gerente') or (not cuenta.origen and (cuenta.pagado - cuenta.total + g.cantidad * g.precio)|round(2) <= 0) %}<form method="post" action="{{ url_for('cuentas.quitar', cuenta_id=cuenta.id, cargo_id=g.id) }}" data-confirmar="¿Quitar este cargo?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secundario">Quitar</button></form>{% endif %}</td>{% endif %}{% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% if ve_dinero and abierta and cuenta.origen and not puede('gerente') %}
+<p class="vacio">Esta cuenta es de un trabajo: lo cargado se quita desde la pantalla del trabajo.</p>
+{% endif %}
+{% else %}
+<p class="vacio">Todavía no hay nada cargado.</p>
+{% endif %}
+{% if ve_dinero %}
+<p>Total <strong>{{ cuenta.total|dinero }}</strong> · pagado {{ cuenta.pagado|dinero }}{% if abierta %} · {% if cuenta.saldo >= 0 %}falta cobrar <strong>{{ cuenta.saldo|dinero }}</strong>{% else %}pagado de más <strong>{{ (-cuenta.saldo)|dinero }}</strong>{% endif %}{% endif %}{% if not abierta and abonos %} · {{ 'lo cobrado se devolvió' if cuenta.devuelto else 'lo cobrado no se devolvió' }}{% endif %}</p>
+{% if abonos %}
+<div class="tabla"><table>
+  <thead><tr><th>Fecha</th><th>Cobros y devoluciones</th><th class="num">Monto</th></tr></thead>
+  <tbody>
+  {% for a in abonos %}<tr><td>{{ a.fecha }}</td><td>{{ a.medio }}{% if a.nota %} · {{ a.nota }}{% endif %}</td><td class="num">{{ a.monto|dinero }}</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+{% endif %}
+{% if abierta %}
+<div class="columnas">
+  <form method="post" action="{{ url_for('cuentas.producto', cuenta_id=cuenta.id) }}" class="tarjeta campos">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Agregar un producto</h2>
+    <label>Producto <select name="producto_id">{% for p in productos %}<option value="{{ p.id }}">{{ p.nombre }} (hay {{ p.cantidad|cant }})</option>{% endfor %}</select></label>
+    <label>Cantidad <input name="cantidad" inputmode="decimal" value="1" required></label>
+    <button class="secundario">Agregar y descontar</button>
+  </form>
+  {% if ve_dinero %}
+  <form method="post" action="{{ url_for('cuentas.servicio', cuenta_id=cuenta.id) }}" class="tarjeta campos">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Agregar un servicio</h2>
+    <label>Concepto <input name="concepto" required maxlength="120"></label>
+    <label>Precio <input name="precio" inputmode="decimal" required></label>
+    <button class="secundario">Agregar</button>
+  </form>
+  {% if cuenta.saldo > 0 or not cuenta.total %}
+  <form method="post" action="{{ url_for('cuentas.abonar', cuenta_id=cuenta.id) }}" class="tarjeta campos">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>{{ 'Cobrar' if cuenta.total else 'Recibir anticipo' }}</h2>
+    <label>Monto <input name="monto" inputmode="decimal" value="{{ '%.2f'|format(cuenta.saldo) if cuenta.saldo > 0 else '' }}" required></label>
+    <label>Forma de pago <select name="medio">{% for m in medios %}<option value="{{ m }}">{{ m }}</option>{% endfor %}</select></label>
+    <button>Cobrar</button>
+  </form>
+  {% elif cuenta.saldo < 0 %}
+  <form method="post" action="{{ url_for('cuentas.vuelto', cuenta_id=cuenta.id) }}" class="tarjeta campos" data-confirmar="¿Devolver lo pagado de más?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Devolver {{ (-cuenta.saldo)|dinero }}</h2>
+    <label>Forma de pago <select name="medio">{% for m in medios %}<option value="{{ m }}">{{ m }}</option>{% endfor %}</select></label>
+    <button>Devolver</button>
+  </form>
+  {% endif %}
+  {% if puede('gerente') %}
+  {% if cuenta.origen %}
+  <p class="vacio">Esta cuenta es de un trabajo: se anula cancelando el trabajo.</p>
+  {% else %}
+  <form method="post" action="{{ url_for('cuentas.anular', cuenta_id=cuenta.id) }}" class="tarjeta campos" data-confirmar="¿Anular esta cuenta? Los productos vuelven a las existencias.">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Anular</h2>
+    <label>¿Se devuelve lo cobrado? <select name="devolver"><option value="si">Sí, se devuelve</option><option value="no">No, se queda en la caja</option></select></label>
+    <label>Forma de devolución <select name="medio"><option value="">como se pagó</option>{% for m in medios %}<option value="{{ m }}">{{ m }}</option>{% endfor %}</select></label>
+    <button class="peligro">Anular cuenta</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  {% endif %}
+</div>
+{% endif %}
+{% if ve_dinero %}<p><a href="{{ url_for('cuentas.lista') }}">Volver a las cuentas</a></p>{% endif %}
+{% endblock %}

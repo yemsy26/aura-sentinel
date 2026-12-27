@@ -1,4 +1,5 @@
 """Cierre honesto: cifras del resumen contra lo que midió el motor, y el estado delante del resumen."""
+import ast
 import os
 import tempfile
 import time
@@ -6,7 +7,13 @@ import unittest
 from pathlib import Path
 
 from agente import verificacion
-from agente.cierre_honesto import bloque_de_estado, contar_pruebas, contradicciones_de_pruebas, pendientes_de_verificar
+from agente.cierre_honesto import (
+    bloque_de_estado,
+    contar_pruebas,
+    contradicciones_de_pruebas,
+    pendientes_de_verificar,
+    pruebas_vaciadas,
+)
 from agente.proyecto import Informe
 
 OK40 = {"archivos": 3, "corridas": True, "pasan": 40, "fallan": 0}
@@ -25,6 +32,60 @@ class ContarPruebas(unittest.TestCase):
 
     def test_no_se_entiende(self):
         self.assertEqual(contar_pruebas("nada"), {})
+
+    def test_una_saltada_no_cuenta_como_pasada(self):  # m4329: «39 pruebas pasando» eran 33 y 6 vacías
+        self.assertEqual(contar_pruebas("33 passed, 6 skipped in 2s"), {"pasan": 33, "fallan": 0, "saltadas": 6})
+        self.assertEqual(contar_pruebas("Ran 39 tests in 1s\n\nOK (skipped=6)"), {"pasan": 33, "fallan": 0, "saltadas": 6})
+        hechos = {"archivos": 2, "corridas": True, "pasan": 33, "fallan": 0, "saltadas": 6}
+        self.assertIn("6 se saltan", contradicciones_de_pruebas("39 pruebas pasando.", hechos)[0])
+        self.assertEqual(contradicciones_de_pruebas("33/39 pruebas, el resto saltadas.", hechos), [])
+
+
+class PruebasVaciadas(unittest.TestCase):
+    def test_solo_el_salto_sin_condicion(self):
+        codigo = '''
+import shutil, unittest, pytest
+
+
+class T(unittest.TestCase):
+    def test_vacia(self):
+        with app.app_context():
+            datos.uno("SELECT 1")
+            self.skipTest("Test complejo omitido")
+
+    def test_segun_el_equipo(self):
+        if not shutil.which("node"):
+            self.skipTest("sin node")
+
+    def test_sale_antes(self):
+        if shutil.which("node"):
+            return
+        self.skipTest("sin node")
+
+    def test_sin_modulo(self):
+        try:
+            import flask
+        except ImportError:
+            self.skipTest("sin flask")
+
+    @unittest.skipIf(True, "x")
+    def test_condicional(self):
+        pass
+
+    @unittest.skip("luego")
+    def test_marcada(self):
+        pass
+
+
+def test_suelta():
+    pytest.skip("no")
+
+
+class Levanta(unittest.TestCase):
+    def setUp(self):
+        raise unittest.SkipTest("no")
+'''
+        self.assertEqual(pruebas_vaciadas(ast.parse(codigo)), ["T.test_vacia", "T.test_marcada", "test_suelta", "Levanta.setUp"])
 
 
 class Contradicciones(unittest.TestCase):
@@ -111,6 +172,15 @@ class MedidaEnVerificar(unittest.TestCase):
         self.assertEqual([r.replace("\\", "/") for r in inf.hechos["pruebas"]["sin_recoger"]], ["tests/check_extra.py"])
         self.assertTrue(any("check_extra.py" in a and "no lo recoge" in a for a in inf.avisos))
 
+    def test_las_vaciadas_salen_en_el_informe(self):
+        raiz = self._proyecto({"app.py": "def f():\n    return 1\n",
+                               "test_app.py": "import pytest\nimport app\n\n\ndef test_a():\n    assert app.f() == 1\n\n\n"
+                                              "def test_b():\n    pytest.skip('luego')\n"})
+        inf = self._correr(raiz)
+        h = inf.hechos["pruebas"]
+        self.assertEqual((h["pasan"], h["saltadas"], h["vaciadas"]), (1, 1, ["test_app.py::test_b"]))
+        self.assertTrue(any("test_app.py::test_b" in a for a in inf.avisos))
+
     def test_un_modulo_con_testcase_suelto_no_es_de_pruebas(self):
         raiz = self._proyecto({"app.py": "def f():\n    return 1\n",
                                "test_app.py": "import app\n\n\ndef test_a():\n    assert app.f() == 1\n",
@@ -180,6 +250,30 @@ class EnElBucle(base.Temporal):
         a = self._tras_verificar(1, "ERRORES (corrígelos todos):\n- Tests FALLAN", FALLA)
         self.assertNotIn("no coincide", a._puede_terminar(0, 5, "39 tests pasan y 1 falla: queda pendiente."))
 
+    def test_la_clave_mal_situada_para_el_cierre_una_vez_y_queda_pendiente(self):  # m4335
+        a = self._tras_verificar(0, "OK:", OK40)
+        base.escribir(self.dir, "clave_secreta.txt", "0a1b2c3d" * 8)
+        resumen = "La contraseña inicial está en el archivo `clave_secreta.txt`."
+        r = a._puede_terminar(0, 5, resumen)
+        self.assertTrue(r.startswith("RECHAZADO: el resumen dice que la contraseña está en «clave_secreta.txt»"), r)
+        self.assertNotIn("la contraseña está en", a._puede_terminar(1, 6, resumen) or "")
+        e = a._estado_del_cierre(resumen)
+        self.assertIn("TERMINADO CON PENDIENTES", e)
+        self.assertIn("la contraseña está en «clave_secreta.txt»", e)
+
+    def test_la_clave_y_la_interfaz_que_no_son_quedan_pendientes_aunque_salte_la_valvula(self):  # m4336
+        a = self._tras_verificar(0, "OK:", OK40)
+        base.escribir(self.dir, "app.py", 'crear("admin", cifrar("fabrica123"))\n@app.route("/login")\ndef login(): pass\n')
+        resumen = "Usuario `admin`, contraseña `otra999`. La interfaz quedó probada."
+        self.assertEqual(a._puede_terminar(4, 9, resumen), "")  # sin más rechazos
+        e = a._estado_del_cierre(resumen)
+        self.assertIn("TERMINADO CON PENDIENTES", e)
+        self.assertIn("la contraseña «otra999» que da el resumen no la crea el programa", e)
+        self.assertIn("no se vio ninguna pantalla de dentro", e)
+        a.h.vistas = ["http://localhost:5000/panel"]
+        e = a._estado_del_cierre("Usuario `admin`, contraseña `fabrica123`. La interfaz quedó probada.")
+        self.assertIn("ESTADO: TERMINADO.", e)
+
     def test_lo_que_el_motor_no_pudo_probar_para_el_cierre_una_vez(self):  # m4311: la panadería en la que no se podía vender
         a = self._tras_verificar(0, "OK:", OK40)
         a.h.verificacion["hechos"]["sin_probar"] = ["la venta: no hay productos"]
@@ -196,6 +290,61 @@ class EnElBucle(base.Temporal):
         self.assertEqual(a._sin_probar(), ["la venta: x"])
         a.h.paso_escritura = 9
         self.assertEqual(a._sin_probar(), [])
+
+    def test_la_valvula_verifica_lo_escrito_despues_y_rechaza_una_sola_vez(self):  # m4326: taller sin verificar
+        a = self._tras_verificar(0, "OK:", OK40)
+        a.h.paso_escritura = 9
+        def falla(*x, **k):
+            a.h.verificacion = {"paso": 9, "errores": 2, "informe": "ERRORES: x", "ruta": "", "hechos": {}}
+            return "ERRORES: x"
+        a.h.verificar_cmd = falla
+        r = a._puede_terminar(4, 9, "Listo.")
+        self.assertTrue(r.startswith("RECHAZADO: lo que cambiaste"), r)
+        a.h.paso_escritura = 10
+        self.assertEqual(a._puede_terminar(5, 10, "Listo."), "")
+
+    def test_la_valvula_no_vuelve_a_verificar_si_no_se_escribio(self):
+        a = self._tras_verificar(1, "ERRORES: x", OK40)
+        a.h.verificar_cmd = lambda *x, **k: self.fail("no había nada nuevo que verificar")
+        self.assertEqual(a._puede_terminar(4, 9, "Listo."), "")
+
+    def test_restaurar_guarda_copia_de_lo_que_pisa(self):
+        base.escribir(self.dir, "app.py", "x = 1\n")
+        a = self.agente()
+        a.h._checkpoint()
+        base.escribir(self.dir, "app.py", "x = 2\n")
+        r = a.h.restaurar()
+        self.assertIn("antes_de_restaurar", r)
+        copia = next((a.h.dir_agente / "antes_de_restaurar").rglob("app.py"))
+        self.assertEqual(copia.read_text(encoding="utf-8").strip(), "x = 2")
+
+    def test_restaurar_no_reescribe_lo_que_ya_estaba_igual(self):  # m4329: «63 archivos modificados» sin haberlos tocado
+        base.escribir(self.dir, "app.py", "x = 1\n")
+        igual = Path(self.dir) / "igual.py"
+        igual.write_bytes(b"y = 1\r\n")
+        a = self.agente()
+        a.h._checkpoint()
+        base.escribir(self.dir, "app.py", "x = 2\n")
+        os.utime(igual, (1_000_000, 1_000_000))
+        r = a.h.restaurar()
+        self.assertIn(": 1 archivos.", r)
+        self.assertEqual(igual.read_bytes(), b"y = 1\r\n")
+        self.assertEqual(igual.stat().st_mtime, 1_000_000)
+
+    def test_la_prueba_vaciada_para_el_cierre_una_vez_y_queda_pendiente(self):
+        hechos = {**OK40, "saltadas": 1, "vaciadas": ["test_app.py::T.test_orden"]}
+        base.escribir(self.dir, "test_app.py", "x = 1\n")
+        a = self._tras_verificar(0, "OK:", hechos)
+        a.h.previos.desde = 0.0
+        r = a._puede_terminar(0, 5, "Listo.")
+        self.assertIn("se saltan siempre", r)
+        self.assertNotIn("se saltan siempre", a._puede_terminar(1, 6, "Listo."))
+        e = a._estado_del_cierre("Listo.")
+        self.assertIn("TERMINADO CON PENDIENTES", e)
+        self.assertIn("test_app.py::T.test_orden", e)
+        a.h.previos.desde = time.time() + 60  # el archivo ya estaba así antes de la tarea: no es suyo
+        self.assertEqual(a._vaciadas(), [])
+        self.assertIn("1 saltadas, sin comprobar", a._estado_del_cierre("Listo."))
 
     def test_verificacion_vieja_no_se_usa_para_contradecir(self):
         a = self._tras_verificar(0, "", OK40)

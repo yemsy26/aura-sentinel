@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .filas_base import abrir, contar_filas, filas_perdidas, lista_de_perdidas, nombres_de_filas
 
-EJECUTAN = {"ejecutar", "experimentar", "procesos", "verificar", "revisar", "ver_pantalla", "crear_bat", "restaurar", "mcp_usar", "git"}
+EJECUTAN = {"ejecutar", "experimentar", "herramienta", "procesos", "verificar", "revisar", "ver_pantalla", "crear_bat", "restaurar", "mcp_usar", "git"}
 # Tablas que se vacían solas al usar el programa.
 EFIMERA = re.compile(r"(?:^|_)(?:logs?|cache|te?mp|cola|queue|carritos?|carts?|basket|intentos|attempts|locks|bloqueos|"
                      r"sesion(?:es)?|sessions?|tokens?|notificaciones|notifications)(?=$|_)", re.IGNORECASE)
@@ -76,7 +76,8 @@ def pide_borrar(texto: str, tablas=()) -> bool:
 
 
 def _sello(p: Path) -> tuple | None:
-    """Fecha y tamaño de la base y de su -wal; None si ahora no se puede contar (hay una transacción a medias)."""
+    """Fecha y tamaño de la base y de su -wal, y el contador de cambios de SQLite (dos escrituras muy seguidas pueden
+    dejar la misma fecha y el mismo tamaño); None si ahora no se puede contar (hay una transacción a medias)."""
     try:
         diario = p.with_name(p.name + "-journal")
         if diario.is_file():
@@ -84,7 +85,11 @@ def _sello(p: Path) -> tuple | None:
                 if f.read(8) == CALIENTE:
                     return None
         estados = [q.stat() if q.exists() else None for q in (p, p.with_name(p.name + "-wal"))]
-        return tuple((s.st_mtime_ns, s.st_size) if s else () for s in estados)
+        contador = b""
+        if estados[0]:
+            with open(p, "rb") as f:
+                contador = f.read(28)[24:]
+        return (contador, *((s.st_mtime_ns, s.st_size) if s else () for s in estados))
     except OSError:
         return None
 

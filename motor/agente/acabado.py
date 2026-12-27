@@ -13,6 +13,7 @@ from pathlib import Path
 from .campo_escondido import campo_escondido
 from .cierre_del_dia import cierre_del_dia
 from .cierre_negativo import cierre_negativo
+from .cifras_fijas import cifras_fijas
 from .consultas_rotas import consultas_rotas
 from .consumo_doble import consumo_doble
 from .cuenta_nueva_sin_local import cuenta_nueva_sin_local
@@ -33,6 +34,7 @@ from .pedido_sin_caja import pedido_sin_caja
 from .pedidos_mal import pedidos_mal
 from .permisos_pantalla import permisos_pantalla
 from .plantilla_y_receta import plantilla_y_receta
+from .plantillas_mal import plantillas_mal
 from .proyecto import archivos, relativa
 from .recetas import recetas
 from .recorrido_web import CAMPOS_WTF, RUTA_METODOS, WEB_FRAMEWORK
@@ -169,6 +171,7 @@ def acabado(raiz: Path, base: Path, inf, foto=None) -> None:
     servidor_directo(raiz, arboles, sql, inf)
     solo_baja(raiz, arboles, sql, pantallas, inf)
     valores_fijos(raiz, arboles, pantallas, inf)
+    cifras_fijas(raiz, arboles, pantallas, inf)
     dato_tirado(raiz, arboles, inf)
     fila_fija(raiz, arboles, inf)
     campo_escondido(raiz, pantallas, inf)
@@ -191,6 +194,7 @@ def acabado(raiz: Path, base: Path, inf, foto=None) -> None:
     local_ajeno(raiz, arboles, inf)
     plantilla_y_receta(raiz, base, arboles, inf)
     importe_sin_redondear(raiz, arboles, pantallas, inf)
+    plantillas_mal(raiz, base, arboles, sql, pantallas, inf)
     if base == raiz and any(raiz.glob("*.bat")) and not any(re.match(r"(?i)(?:readme|leeme|léeme|instrucciones)\b", p.name) for p in raiz.iterdir()):
         inf.avisos.append("No hay README.md: si este programa lo has hecho tú, escribe cómo se arranca, con qué usuarios se entra, qué hace "
                           "cada rol y dónde quedan los datos. Si ya existía así, no lo toques")

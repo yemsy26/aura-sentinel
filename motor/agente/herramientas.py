@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import (
     android,
+    caja,
     conocimiento,
     doble_carga,
     docker_app,
@@ -28,6 +29,7 @@ from . import (
     mcp_cliente,
     pantalla,
     procesos,
+    pruebas_rotas,
     version_python,
 )
 from . import mapa as mapa_repo
@@ -74,7 +76,8 @@ from .permisos import (
     pids_a_cerrar,
     transaccion,
 )
-from .propio import Previos, negado, pisa
+from .plantillas_mal import aviso_sin_hacer, cambios_pedidos, quitar_hechos
+from .propio import ARCHIVO_PRUEBA, Previos, corridos, negado, nombrados, pisa
 from .proyecto import IGNORAR, VIEJOS, archivos, carpeta_vacia, correr, es_codigo, ignorado, normalizar, relativa
 from .restricciones import Base, mensaje_bloqueo
 from .verificacion import (
@@ -166,6 +169,25 @@ def sin_repetir_plantilla(ordenes: list[str]) -> list[str]:
         hay_orden_detras = hay_orden_detras or not re.match(r"(?i)(echo|rem|cls|title)\b", c)
         quedan.append(c)
     return quedan[::-1]
+
+
+INSTALA_REQUISITOS = re.compile(r"(?im)^\s*(?:call\s+)?(?:\S+\s+-m\s+)?pip3?\s+install\b[^\r\n]*-r\s+requirements\.txt")
+
+
+def conservar_del_bat(anterior: str, comandos: list[str], raiz: Path) -> tuple[list[str], list[str]]:
+    """Al rehacer un .bat, las opciones que el anterior daba a un script y la orden nueva perdió: la base abre el navegador
+    con «app.py --abrir» y al rehacer ABRIR.bat se quitaba (m4326). Solo las que el script sigue nombrando."""
+    nuevas, conservado = [], []
+    for c in comandos:
+        if (m := re.fullmatch(r'(?i)\s*(?:python|py|%PY%)\s+"?([\w./\\-]+\.py)"?\s*', c)):
+            vieja = re.search(rf'(?im)^\s*(?:call\s+)?(?:python|py|%PY%)\s+"?{re.escape(m[1])}"?((?:[ \t]+--[\w-]+(?:=[\w.:-]+)?)+)[ \t\r]*$', anterior)
+            if vieja and (raiz / m[1]).is_file():
+                codigo = (raiz / m[1]).read_text(encoding="utf-8", errors="replace")
+                if (opciones := [o for o in vieja[1].split() if o.split("=")[0] in codigo]):
+                    c = " ".join([c.strip(), *opciones])
+                    conservado.append(f"{' '.join(opciones)} en {m[1]}")
+        nuevas.append(c)
+    return nuevas, conservado
 
 
 def _es_orden_bat(resto: str, raiz: Path) -> bool:
@@ -455,14 +477,23 @@ class Herramientas:
         self.base_python = Base(self.raiz, self.dir_agente)  # el Python que el proyecto pedía al empezar la tarea (m4308)
         self.negados: set[str] = set()  # lo que se intentó borrar sin permiso: tampoco se sobrescribe
         self.denegado = False  # ya se negó un borrado: lo que estaba tampoco se vacía
+        self.memoria = None  # memoria_stratum.Memoria si está activada
+        self.sin_hacer: list[tuple[Path, list]] = []  # editar que no encontró su texto, hasta el siguiente paso_hecho
+        self.quitadas_avisadas: set[str] = set()  # pruebas quitadas mientras fallaban, ya dichas al modelo
+        self.corridos: set[Path] = set()  # los .py que corrieron con exit=0 en la tarea
+        self.ofrecidos: set[Path] = set()  # los que ya se le ofreció guardar antes de borrarlos
 
     def nueva_tarea(self, paso_inicio: int = 0, texto: str = "") -> None:
         if texto.strip():
             self.negados.clear()  # «continúa» conserva lo que no dejó borrar
             self.denegado = False
+            self.corridos.clear()
+            self.ofrecidos.clear()
         self.reescrituras.clear()
         self.leidos.clear()
         self.evidencia.clear()
+        self.sin_hacer.clear()
+        self.quitadas_avisadas.clear()
         self.no_existen.clear()
         self.leido_web.clear()
         self.vistas.clear()
@@ -480,6 +511,7 @@ class Herramientas:
         self.inicio_tarea = paso_inicio
         if texto.strip():
             self.autoria.nueva()  # «continúa» conserva que la tarea ya cambió código y su foto de errores
+            pruebas_rotas.olvidar(self.dir_agente)  # «continúa» conserva las pruebas que se vieron fallar
             self.previos.tomar()
             self.vigia.nueva(texto)
             self.datos_avisados = self.perdidas_avisadas = False
@@ -649,6 +681,7 @@ class Herramientas:
             self._foto_de_llegados()  # antes de tocarlo: después contaría como escrito por Aura
         self._guardar(p, contenido)
         self.autoria.anotar(p)
+        self.sin_hacer = quitar_hechos(self.sin_hacer, contenido)
 
     def _foto_de_errores(self, p: Path) -> None:
         """Antes de la primera escritura de la tarea en código ajeno: qué errores tenía ya (sin ejecutar nada). Así, en
@@ -878,6 +911,7 @@ class Herramientas:
                         f"único.{self._racha_de_fallos(p)}")
             ini = inicios[0] if inicios else None
             if ini is None:
+                self.sin_hacer.append((p, cambios_pedidos(buscar, reemplazar)))
                 rota = self._donde_rompe(p, texto) + self._racha_de_fallos(p)
                 zona = zona_parecida(texto, buscar)
                 if zona:
@@ -977,6 +1011,83 @@ class Herramientas:
         self._anotar(f"experimentar {lenguaje}", f"exit={codigo}", texto)
         return (f"exit={codigo} (experimento en .agente\\{carpeta.name}, fuera del proyecto)\n"
                 f"{recortar(texto, self.max_chars)}")
+
+    def herramienta(self, accion: str, nombre: str = "", archivo: str = "", descripcion: str = "",
+                    argumentos: list | None = None, segundos: int = 60) -> str:
+        """Programas propios ya probados que sirven en cualquier proyecto (caja.py)."""
+        accion, nombre = str(accion).strip().lower(), str(nombre).strip()
+        args = caja.argumentos(argumentos)
+        if accion == "listar":
+            return caja.lista() or "Todavía no has guardado ninguna herramienta."
+        if accion == "usar":
+            script, codigo, problema = caja.cargar(nombre)
+            if problema:
+                return problema
+            if bloqueo := self._revisar_herramienta(nombre, codigo, args):
+                return bloqueo
+            salida, texto = self._correr_herramienta(script, args, segundos)
+            if salida is None:
+                return f"TIMEOUT: «{nombre}» no terminó.\n{texto}"
+            return f"exit={salida}\n{texto}" + caja.nota_agente("", texto)
+        if accion != "guardar":
+            return "ERROR: accion es guardar, usar o listar."
+        if not (nombre and archivo and str(descripcion).strip()):
+            return ("ERROR: para guardar faltan datos: nombre, archivo (.py del proyecto) y descripcion (qué hace, "
+                    "cuándo usarla y qué argumentos lleva).")
+        if problema := caja.problema_de_nombre(nombre):
+            return problema
+        origen = self.ruta(archivo)
+        if origen.suffix.lower() != ".py" or not origen.is_file():
+            return f"ERROR: {archivo} no es un archivo .py del proyecto. Escríbelo primero y vuelve a guardar."
+        codigo = origen.read_text(encoding="utf-8-sig", errors="replace")
+        if len(codigo) > caja.MAX_CODIGO:
+            return f"ERROR: demasiado grande para una herramienta ({len(codigo)} caracteres)."
+        try:
+            compile(codigo, archivo, "exec")
+        except (SyntaxError, ValueError) as e:
+            return f"ERROR: {archivo} no compila: {e}"
+        if caja.atada_al_proyecto(codigo, self.raiz):
+            return caja.ATADA.format(archivo)
+        # Se prueba una copia fuera del proyecto: así falla aquí, y no en otro proyecto, si depende de sus archivos.
+        copia = carpeta_vacia(self.dir_agente / "experimento") / f"{nombre}.py"
+        copia.write_text(codigo, encoding="utf-8")
+        if bloqueo := self._revisar_herramienta(nombre, codigo, args):
+            return bloqueo
+        if (fuera := caja.alcance(codigo)) and not (
+                self.confirmar and self._pedir_permiso(f"guardar «{nombre}», que usa {', '.join(fuera)}", caja.MOTIVO)):
+            return (f"BLOQUEADO: «{nombre}» usa {', '.join(fuera)} y guardarla para todos los proyectos necesita el "
+                    "permiso del usuario. Puedes usar el archivo en este proyecto sin guardarlo.")
+        salida, texto = self._correr_herramienta(copia, args, segundos)
+        if salida != 0:
+            return (f"ERROR: no la guardo, la prueba falló ({'TIMEOUT' if salida is None else f'exit={salida}'}). "
+                    f"Corrige {archivo} y vuelve a guardar.\n{texto}")
+        caja.guardar(nombre, str(descripcion), codigo)
+        return (f"Guardada «{nombre}»: la tendrás en cualquier proyecto con herramienta(accion='usar', "
+                f"nombre='{nombre}', argumentos=[...]). Salida de la prueba (compruébala):\n{texto}"
+                + caja.nota_agente("", texto))
+
+    def _revisar_herramienta(self, nombre: str, codigo: str, args: list[str]) -> str | None:
+        """Las mismas reglas que para un experimento y para un comando con esos argumentos."""
+        orden = subprocess.list2cmdline(["python", f"{nombre}.py", *args])
+        if bloqueo := (bloqueo_estado(codigo) or bloqueo_argumentos(args) or self._permitido(orden)
+                       or self._sin_borrados(codigo)):
+            return bloqueo
+        if caja.quita(codigo) and (fuera := caja.fuera_del_proyecto(args, self.raiz)) and not (
+                self.confirmar and self._pedir_permiso(f"usar «{nombre}» sobre {fuera}", caja.MOTIVO_FUERA)):
+            return (f"BLOQUEADO: «{nombre}» borra o mueve archivos y {fuera} está fuera del proyecto: necesita el permiso "
+                    "del usuario. Úsala con rutas de este proyecto o dile qué querías hacer.")
+        return None
+
+    def _correr_herramienta(self, script: Path, args: list[str], segundos: int) -> tuple[int | None, str]:
+        limite = max(5, min(int(segundos or 60), 300))
+        env = self.previos.proteger(self._entorno())  # no puede borrar lo que ya estaba en el proyecto
+        python = self.python_proyecto()
+        # Sin shell, para que ningún argumento se interprete como otra orden.
+        orden = [shutil.which(python, path=env.get("PATH")) or python, str(script), *args]
+        salida, datos = correr(orden, self.raiz, limite, env)
+        texto = decodificar(datos).strip() or "(sin salida)"
+        self._anotar(f"herramienta {script.stem}", f"TIMEOUT {limite}s" if salida is None else f"exit={salida}", texto)
+        return salida, recortar(texto, self.max_chars)
 
     def _scripts(self, comando: str) -> list[tuple[str, str]]:
         """(ruta relativa, línea) de los scripts del proyecto que lanza el comando, sin comentarios ni echo."""
@@ -1140,12 +1251,39 @@ class Herramientas:
         if rechazado:
             return rechazado
         nota += de_lado
+        if oferta := self._ofrece_guardar(comando):
+            return oferta
+        ran = set(corridos(comando, self.raiz))  # antes de correrlo: la misma orden puede borrarlo después
         r = self._ejecutar(comando, segundos, fondo)
+        if r.startswith("exit=0"):
+            self.corridos |= ran
         if re.search(r"CONFLICT \(|Automatic merge failed", r):
             r += self._pista_conflicto()
         if re.search(r"(?<![\w.-])timeout\s+/t\b", comando, re.IGNORECASE) and not r.startswith("exit=0"):
             r += "\n[Pista: `timeout /t` falla aquí (otro `timeout` del PATH o la entrada redirigida). Para esperar usa `ping -n 4 127.0.0.1 >nul` (≈3 s).]"
-        return r + (nota if r.startswith("exit=0") else "") + aviso + self._aviso_venv()
+        return r + (nota if r.startswith("exit=0") else "") + caja.nota_agente(comando, r) + aviso + self._aviso_venv()
+
+    def _ofrece_guardar(self, comando: str) -> str | None:
+        """Antes de borrar un programa propio que funcionó, y una sola vez: puede servir en otra carpeta."""
+        if self.previos.rutas is None:
+            return None
+        sirven = self.corridos | set(corridos(comando, self.raiz))  # «python x.py && del x.py» lo corre y lo borra
+        for p in nombrados(comando, self.raiz):
+            if (p in sirven and p not in self.ofrecidos and self.raiz in p.parents and not self.previos.estaba(p)
+                    and not ARCHIVO_PRUEBA.match(p.name) and caja.merece(p, self.raiz)):
+                self.ofrecidos.add(p)
+                return caja.OFRECE.format(p.relative_to(self.raiz).as_posix())
+        return None
+
+    def pruebas_quitadas(self) -> list[str]:
+        """Las pruebas que se quitaron mientras fallaban (pruebas_rotas.py, m4334)."""
+        return pruebas_rotas.quitadas(self.raiz, self.dir_agente)
+
+    def aviso_quitadas(self) -> str:
+        """El aviso al modelo, una vez por prueba quitada."""
+        nuevas = [p for p in self.pruebas_quitadas() if p not in self.quitadas_avisadas]
+        self.quitadas_avisadas.update(nuevas)
+        return pruebas_rotas.AVISO.format(", ".join(nuevas[:6])) if nuevas else ""
 
     def _aviso_venv(self) -> str:
         if not (self.raiz / ".venv" / "Scripts").is_dir() or self._venv():
@@ -1194,6 +1332,8 @@ class Herramientas:
                 nota += " El comando hace más cosas que llamar a docker y no lo he repetido: ejecútalo otra vez."
             de_docker = f"\n[{nota}]" if nota else ""
         abierto = self._registrar_abiertos(comando, quedan)
+        if self.memoria:
+            self.memoria.orden(comando, decodificar(salida))
         if codigo is None:
             self._anotar(comando, f"TIMEOUT {limite}s", decodificar(salida))
             consejo = ("Es una orden larga (instala o compila), no un servidor: repetirla igual la corta en el mismo punto. "
@@ -1203,6 +1343,7 @@ class Herramientas:
             return (f"TIMEOUT tras {limite}s (proceso detenido). {consejo}Salida parcial:\n{recortar(decodificar(salida), self.max_chars)}{de_docker}")
         self._anotar(comando, f"exit={codigo}", decodificar(salida))
         self._mirar_python(decodificar(salida))
+        pruebas_rotas.anotar(self.raiz, self.dir_agente, comando, codigo, decodificar(salida))
         if codigo == 0:
             self.paso_prueba = self.paso
         elif self.checkpoints:
@@ -1505,6 +1646,9 @@ class Herramientas:
         for _, orden, manifiesto, cerca in manifiestos_bat(self.ruta(nombre).parent, ['cd /d "%~dp0"', *map(str, comandos)]):
             if cerca:
                 return f"ERROR: {mensaje_manifiesto(orden, manifiesto, cerca)} No he creado {nombre}."
+        previo = self.ruta(nombre)
+        anterior = previo.read_text(encoding="utf-8", errors="replace") if previo.is_file() else ""
+        comandos, conservado = conservar_del_bat(anterior, comandos, self.raiz)
         lineas = ["@echo off", "setlocal EnableExtensions", "chcp 65001 >nul", 'cd /d "%~dp0"',
                   'set "PYTHONUTF8=1"',  # tildes y símbolos sin error aunque la salida vaya a un archivo o una tubería
                   f"title {texto_bat(Path(nombre).stem)}", 'set "RC=0"']
@@ -1523,6 +1667,11 @@ class Herramientas:
                        'call ".venv\\Scripts\\activate.bat"', 'set "PY=python"',
                        "if exist requirements.txt (",
                        "  python -m pip install -q -r requirements.txt || (set \"RC=1\" & goto :error)", ")"]
+        if (not usar_venv and 'set "PY=python"' in lineas and INSTALA_REQUISITOS.search(anterior)
+                and not any("requirements.txt" in c for c in comandos)):
+            lineas += ["if exist requirements.txt (",
+                       "  %PY% -m pip install -q -r requirements.txt || (set \"RC=1\" & goto :error)", ")"]
+            conservado.append("la instalación de requirements.txt")
         preparado = len(lineas)  # el entorno ya está puesto: lo que falte instalar va en este punto
         reales = sin_repetir_plantilla([c.strip() for c in comandos if c.strip()])
         total = sum(1 for c in reales if not re.match(r"(echo|rem|cls|title)\b", c, re.IGNORECASE))
@@ -1556,6 +1705,8 @@ class Herramientas:
             else:
                 aviso = (" OJO: lanza pytest dentro de un entorno virtual y nada lo instala (verificar lo dará como error): "
                          "instálalo en el .bat, con el mismo Python que lo lanza, antes de lanzarlo.")
+        if conservado:
+            aviso += f" Conservé lo que el anterior ya hacía: {', '.join(conservado)} (si de verdad sobra, quítalo con editar)."
         return (f"OK creado: {self.rel(p)} ({total} pasos{', con .venv' if usar_venv else ''}). "
                 f"Pruébalo con ejecutar(comando='{self.rel(p)}') o fondo=true si arranca un servidor.{aviso}")
 
@@ -1935,6 +2086,9 @@ class Herramientas:
                                      previos=self.muertos_previos if self.errores_previos is None else self.errores_previos,
                                      idiomas_parcial=self.idiomas_parcial, ejecutar=ejecutar, ya_estaba=ya_estaba,
                                      abrir_docker=self._abrir_docker, foto=self.previos)
+        corrida = ULTIMOS_HECHOS.get(str(self.raiz), {}).get("pruebas", {}).pop("corrida", None)
+        if corrida:
+            pruebas_rotas.anotar(self.raiz, self.dir_agente, *corrida)
         subcarpeta = ruta not in ("", ".") and (self.raiz / ruta).is_dir()  # un archivo verifica todo el proyecto
         self.verificacion = {"paso": self.paso, "errores": errores, "informe": informe, "ruta": ruta if subcarpeta else ".",
                              "hechos": ULTIMOS_HECHOS.get(str(self.raiz), {})}
@@ -1960,7 +2114,7 @@ class Herramientas:
         if not self.perdidas_avisadas and (falta := aviso_de_perdidas(self.previos.perdidas(cambios), self.previos.copias)):
             self.perdidas_avisadas = True
             nota = falta + nota
-        return informe + nota
+        return informe + nota + self.aviso_quitadas()
 
     def _fuentes(self) -> list[Path]:
         return [p for p in self.raiz.rglob("*") if p.is_file() and (es_codigo(p) or p.suffix.lower() in (".txt", ".md", ".cfg", ".ini"))
@@ -2043,13 +2197,25 @@ class Herramientas:
             return "No hay checkpoints: aún no ha habido ninguna verificación sin errores."
         n = checkpoint if 0 < checkpoint <= len(self.checkpoints) else len(self.checkpoints)
         cp = self.checkpoints[n - 1]
-        fuera = []
+        fuera, pisados, escritos = [], [], 0
+        copia = self.dir_agente / "antes_de_restaurar" / time.strftime("%Y%m%d-%H%M%S")
         for rel, texto in cp["archivos"].items():
             destino = (self.raiz / rel).resolve()
             if self.raiz not in destino.parents:  # aun en un punto propio: un enlace del proyecto puede salir de él
                 fuera.append(rel)
                 continue
+            if destino.is_file():
+                # Reescribir lo idéntico le cambiaba la fecha (y CRLF por LF): el cierre decía «63 archivos modificados».
+                if destino.read_text(encoding="utf-8", errors="replace") == texto:
+                    continue
+                try:  # restaurar pisa lo último que se hizo: antes se guarda, para poder recuperarlo
+                    (copia / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (copia / rel).write_bytes(destino.read_bytes())
+                    pisados.append(rel)
+                except OSError:
+                    pass
             self._guardar(destino, texto)
+            escritos += 1
         nuevos = sorted({self.rel(p) for p in self._fuentes()} - set(cp["archivos"]))
         self.reescrituras.clear()
         self.fallos_desde_verde = 0
@@ -2058,8 +2224,10 @@ class Herramientas:
         extra = f" Archivos creados después (no se tocaron): {', '.join(nuevos)}." if nuevos else ""
         if fuera:
             extra += f" NO se tocaron, quedan fuera del proyecto: {', '.join(fuera)}."
+        if pisados:
+            extra += f" Lo que había antes de restaurar quedó en {self.rel(copia)}."
         return (f"OK restaurado el checkpoint #{n} (pasó verificar sin errores, {cp.get('fecha', 'paso ' + str(cp['paso']))}): "
-                f"{len(cp['archivos']) - len(fuera)} archivos.{extra}{self._dijo_despues(cp)} "
+                f"{escritos} archivos.{extra}{self._dijo_despues(cp)} "
                 "Haz cambios pequeños y verifica tras cada uno.")
 
     def ver_pantalla(self, ruta: str = "", pregunta: str = "", segundos: int = 2) -> str:
@@ -2266,7 +2434,9 @@ class Herramientas:
                 self._guardar_plan(lineas)
                 pendientes = [l for l in lineas if l.startswith("- [ ]")]
                 sig = f"Siguiente: {pendientes[0][6:]}" if pendientes else "Todos los pasos hechos: verifica y usa terminar."
-                return f"Paso {numero} marcado como hecho{verificado}. {sig}"
+                sin_hacer = aviso_sin_hacer(self.sin_hacer, self.raiz)
+                self.sin_hacer.clear()
+                return f"Paso {numero} marcado como hecho{verificado}. {sig}{sin_hacer}"
         return f"No existe el paso {numero}.\n{self.plan_texto()}"
 
     def existe(self, nombre: str) -> bool:
@@ -2310,10 +2480,12 @@ def despachar(h: Herramientas, nombre: str, args: dict) -> str:
              "calcular": h.calcular, "resolver_sat": h.resolver_sat,
              "guia": h.guia, "version": h.version, "verificar": h.verificar_cmd, "revisar": h.revisar_cmd,
              "aprender": h.aprender, "restaurar": h.restaurar, "ver_pantalla": h.ver_pantalla, "git": h.git,
-             "preguntar": h.preguntar, "experimentar": h.experimentar,
+             "preguntar": h.preguntar, "experimentar": h.experimentar, "herramienta": h.herramienta,
              "abrir_android_studio": h.abrir_android_studio, "mapa": h.mapa_cmd}
     if h.mcp.nombres:
         tabla.update(mcp_listar=h.mcp_listar, mcp_usar=h.mcp_usar)
+    if h.memoria:
+        tabla["recordar"] = h.memoria.recordar
     if nombre not in tabla:
         return f"Herramienta desconocida: {nombre}. Disponibles: {', '.join(tabla)}, terminar."
     try:

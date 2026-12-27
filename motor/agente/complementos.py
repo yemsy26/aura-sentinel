@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 from . import ghidra_re, seguridad_re
-from .config import RAIZ_INSTALACION
+from .config import RAIZ_INSTALACION, cargar
 
 DIR = RAIZ_INSTALACION / "complementos"
 UA = "AgenteLocal-complementos"
@@ -99,6 +99,36 @@ def _ficha_seguridad() -> dict:
             "origen": f"nuclei/httpx/subfinder/katana/ffuf/sqlmap" if e["instalado"] else ""}
 
 
+# Stratum-KV viaja dentro de Aura (agente/stratum_kv): no se descarga nada, activarlo solo enciende la memoria.
+STRATUM = "stratum"
+FICHA_STRATUM = {
+    "nombre": "Memoria Stratum-KV",
+    "repo": "https://github.com/yemsy26/Stratum-KV",
+    "aporta": ("Guarda el texto exacto de la conversación (lo que pides, los archivos leídos y las salidas) y el agente lo "
+               "recupera con la herramienta recordar. Solo CPU y ya viene con Aura: no descarga nada. Experimental: aún no "
+               "se ha medido cuánto ayuda."),
+    "herramientas": ["recordar"],
+    "usa": [],
+}
+
+
+def stratum_activo(cfg: dict) -> bool:
+    """Manda el botón de Aura; si nunca se ha pulsado, lo que diga agente.json (apagada de fábrica)."""
+    return bool(_estado().get(STRATUM, {}).get("activo", cfg.get("memoria_stratum")))
+
+
+def _cambiar_stratum(activo: bool) -> str:
+    estado = _estado()
+    estado[STRATUM] = {"activo": activo}
+    _guardar(estado)
+    return (f"Memoria Stratum-KV {'activada' if activo else 'desactivada'}. "
+            "Cierra y vuelve a abrir Aura para que el agente lo note.")
+
+
+def _ficha_stratum() -> dict:
+    return {"id": STRATUM, **FICHA_STRATUM, "activo": stratum_activo(cargar()), "origen": "incluida en Aura (v0.1.0)"}
+
+
 def _estado() -> dict:
     try:
         return json.loads((DIR / "estado.json").read_text(encoding="utf-8"))
@@ -123,7 +153,7 @@ def listar() -> list[dict]:
     estado = _estado()
     return [{"id": i, **{k: c[k] for k in ("nombre", "repo", "aporta", "herramientas", "usa")},
              "activo": ruta(i) is not None, "origen": estado.get(i, {}).get("origen", "")} for i, c in CATALOGO.items()
-            ] + [_ficha_ghidra(), _ficha_seguridad()]
+            ] + [_ficha_stratum(), _ficha_ghidra(), _ficha_seguridad()]
 
 
 def _descargar(url: str) -> bytes:
@@ -167,6 +197,8 @@ def _probar(exe: Path) -> None:
 
 
 def activar(id_: str, aviso=print) -> str:
+    if id_ == STRATUM:
+        return _cambiar_stratum(True)
     if id_ == GHIDRA:
         return ghidra_re.activar(aviso)
     if id_ == SEGURIDAD:
@@ -257,6 +289,8 @@ def actualizar_en_segundo_plano() -> threading.Thread:
 
 
 def desactivar(id_: str) -> str:
+    if id_ == STRATUM:
+        return _cambiar_stratum(False)
     if id_ == GHIDRA:
         return ghidra_re.desactivar()
     if id_ == SEGURIDAD:
