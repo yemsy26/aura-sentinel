@@ -5,6 +5,14 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.69] — 2026-12-27 (lee páginas con JavaScript y avisa de estados que nadie pone)
+
+- **Nuevo:** `web_leer` abre con el navegador instalado (Edge, Chrome o el Chromium de Playwright) las páginas que se escriben con JavaScript y antes llegaban casi vacías. Lo hace sin tus sesiones guardadas, con el aislamiento del navegador y conectando solo a direcciones públicas de Internet (nunca a tu equipo ni a tu red local). No salta los bloqueos contra robots. Si no puede abrirla, lo dice.
+- **Nuevo:** `verificar` avisa cuando el programa consulta un estado que nada pone nunca (de los declarados con `CHECK` en la base de datos) o cuando una prueba lo pone a la fuerza con SQL y así parece que esa parte funciona.
+- **Cambia:** la guía de la base de negocio explica cómo cobrar alquileres y préstamos sin descontar la existencia para siempre.
+- **Probado:** pruebas automáticas del motor (2875, 5 saltadas, 0 fallos). La lectura con JavaScript, con el navegador real: sus 10 pruebas y una página de práctica de Internet. El aviso de estados, sobre un sistema de alquiler hecho con Aura (encontró 1 fallo real) y sobre la base de negocio (0 avisos).
+- **No probado, y lo que aún falla:** ninguno de los dos cambios se ha medido con Qwen4 ni en la aplicación instalada. Con Qwen4, los sistemas de negocio completos pedidos en una sola orden siguen pudiendo salir con fallos graves, y `verificar` no detecta que las existencias se descuenten dos veces.
+
 ## [4.13.68] — 2026-12-26 (base de negocio y una verificación que mira más)
 
 - **Nuevo:** los encargos de sistema de negocio en una carpeta sin código parten de una **base en Flask ya probada** (cuentas, roles, ventas, caja, inventario, cuentas de clientes e informes); el modelo escribe lo propio del encargo. Se apaga con `"base_negocio": false` en el `agente.json` del motor.
