@@ -5,7 +5,7 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
-## [Sin publicar]
+## [4.13.70] — 2026-12-27 (instala Basalt 0.11.0)
 
 - **Cambia:** **Instalar Basalt** instala ahora **Basalt 0.11.0-ada.4** (antes 0.7.2-ada.6) y prepara su entorno de
   Python con las versiones exactas que trae (`uv sync --frozen`). Quien ya tenía la anterior la actualiza con ese
