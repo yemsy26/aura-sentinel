@@ -5,6 +5,19 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.68] — 2026-12-26 (base de negocio y una verificación que mira más)
+
+- **Nuevo:** los encargos de sistema de negocio en una carpeta sin código parten de una **base en Flask ya probada** (cuentas, roles, ventas, caja, inventario, cuentas de clientes e informes); el modelo escribe lo propio del encargo. Se apaga con `"base_negocio": false` en el `agente.json` del motor.
+- **Nuevo:** `verificar` **ejecuta todo en una copia** (la base de datos real del proyecto no se toca; si no se puede copiar, no ejecuta), entra con cada rol y prueba formularios y rutas con datos malos.
+- **Nuevo:** detecta más fallos de negocio: datos que nadie puede crear, pantallas sin enlace o en blanco, dinero y existencias que no cuadran, permisos y roles mal puestos, campos sin dato, cifras escritas a mano, páginas sin formato, funciones que no existen (con pylint) y README o pruebas que no coinciden con el programa. Lo que no pudo probar lo dice como **«SIN PROBAR»**.
+- **Nuevo:** `ver_pantalla` inicia sesión con la cuenta de ejemplo del proyecto y dice qué página vio de verdad.
+- **Nuevo:** en sistemas con pantallas y datos, el plan pide un mapa de datos (qué rol crea cada dato, en qué pantalla y quién lo usa).
+- **Nuevo:** herramienta `herramienta`: Aura puede guardar y volver a usar sus propios programas, y trae de fábrica `revisar-carpeta` (solo lectura: total, repetidos, vacíos y los más pesados). Las que usan la red, lanzan programas o borran piden permiso.
+- **Nuevo:** memoria **Stratum** como extra opcional, apagado y experimental.
+- **Cambia:** el motor necesita un paquete más (`pylint`): después de actualizar, pulsa **Instalar motor**.
+- **Probado:** pruebas automáticas del motor (2858, 3 saltadas, 0 fallos) y varias mediciones con Basalt + Qwen4. `revisar-carpeta`: Qwen4 la usó sin que se la nombraran y acertó las cuentas en 2 de 2 rondas (en una añadió un porcentaje mal calculado); después se limitó su aviso a las tareas de carpetas y eso no se ha vuelto a medir.
+- **No probado, y lo que aún falla:** con Qwen4, los sistemas de negocio completos pedidos en una sola orden **siguieron saliendo con fallos graves** (la última medición no pasó; sus 5 arreglos y la comprobación de cifras no se han medido). Qwen4 no guardó ninguna herramienta propia. La memoria Stratum no se ha medido. La aplicación instalada no se ha probado. Los proyectos de npm, cargo, go o dotnet se siguen ejecutando en su carpeta original, no en la copia.
+
 ## [4.13.67] — 2026-12-17 (el cierre cuenta lo que cambió de verdad)
 
 - **Nuevo:** el cierre de cada tarea antepone `[CAMBIOS EN EL PROYECTO, medidos por el motor: …]`: archivos creados, que ya existían y se modificaron, que ya no están (borrados o movidos) y carpetas nuevas vacías, comparando con una foto tomada al empezar. Cuenta también lo hecho con órdenes de consola (`mkdir`, `move`, `echo >`), y no depende de lo que cuente el modelo.

@@ -35,6 +35,7 @@ si el modelo elegido sirve en tu equipo y por qué.
 
 | Versión | Qué hay de nuevo |
 |---|---|
+| 4.13.68 | **Base de negocio y una verificación que mira más**: los sistemas de negocio nuevos parten de una base en Flask probada, `verificar` ejecuta en una copia y detecta más fallos, y Aura puede guardar y reutilizar sus propios programas |
 | 4.13.67 | **El cierre cuenta lo que cambió de verdad**: el motor mide los archivos creados, modificados o borrados, avisa de lo que no pudo borrar por falta de permiso, y `verificar` envía formularios sin servidor y avisa de fechas en UTC y teléfonos que aceptan «((((» |
 | 4.13.66 | **La versión de Python no se afloja**: el motor recuerda lo que exige el proyecto y, si falta, crea un entorno con `uv` en vez de bajar el requisito |
 | 4.13.65 | **Cierre honesto**: el motor mide las pruebas, avisa de versiones de Python que no coinciden, de documentos con reglas rotas y de pantallas que dicen «notificado» sin hacerlo |
