@@ -5,6 +5,17 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.72] — 2026-12-27 (avisa de las pruebas que borran tu base de datos)
+
+- **Arreglado:** `verificar` no veía una prueba que borra la base de datos real si la ruta venía importada de la app
+  (`from app import DB_PATH` y luego `os.remove(DB_PATH)`). Ahora sigue ese nombre hasta el módulo de la app, y no
+  avisa si la prueba trabaja en una carpeta temporal (`tmp_path`, `TemporaryDirectory`).
+- **Arreglado:** el modo grande, al planificar, cortaba con un error si la tarjeta de video se quedaba sin memoria.
+  Ahora acorta lo leído y vuelve a pedir el plan, hasta dos veces seguidas; si aun así no cabe, dice qué hacer.
+- **Probado:** pruebas del motor (2888), de la interfaz y de Rust.
+- **No probado:** no se ha medido una misión con Qwen4 con estos dos cambios; el reintento solo está comprobado con un
+  error simulado.
+
 ## [4.13.71] — 2026-12-27 (la misión ya no se corta si la tarjeta de video se queda sin memoria)
 
 - **Arreglado:** si Basalt se quedaba sin memoria de tarjeta para seguir la conversación (`the KV pool had no room`),
