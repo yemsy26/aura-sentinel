@@ -368,7 +368,7 @@ class Agente:
     def _tarea(self, texto: str, max_pasos: int | None, requeridos: set[str] | None, etiqueta: str) -> str:
         m = self._preparar(texto, max_pasos, requeridos, etiqueta)
         limite = max_pasos or self.cfg["max_pasos"]
-        paso, avance = 0, self._avance()
+        paso, avance, sin_sitio = 0, self._avance(), 0
         while paso < limite:
             paso += 1
             self.pasos_totales += 1
@@ -383,9 +383,21 @@ class Agente:
                 if "context" in str(e).lower() and len(self.ctx.mensajes) > 3:
                     self._compactar(forzar=True)
                     continue
-                msg = (self._peligro_borrados() + self._datos_perdidos() if m.actuo else "") + f"Error del modelo: {e}" + self._que_quedo(m, paso)
+                # Basalt se quedó sin memoria de video para que la conversación creciera y la conserva: más corta cabe.
+                # Antes acababa ahí la misión (12-27, a los 70 pasos).
+                lleno = "kv pool had no room" in str(e).lower()
+                if lleno and sin_sitio < 2:
+                    sin_sitio += 1
+                    self._salida("aviso", "(la tarjeta de video se quedó sin memoria: acorto la conversación y sigo)")
+                    if len(self.ctx.mensajes) > 3:
+                        self._compactar(forzar=True)
+                    continue
+                pista = ("\nLa tarjeta de video no tiene memoria libre: cierra otros programas que la usen y escribe "
+                         "«continúa».") if lleno else ""
+                msg = (self._peligro_borrados() + self._datos_perdidos() if m.actuo else "") + f"Error del modelo: {e}" + pista + self._que_quedo(m, paso)
                 self._salida("aviso", msg, "rojo")
                 return msg
+            sin_sitio = 0
 
             if not llamadas:
                 acaba = acaba_en_llamada(r["content"])

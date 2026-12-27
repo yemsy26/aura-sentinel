@@ -228,6 +228,9 @@ fn entry(model: &Path) -> Value {
         entry["vision"] = json!("dynamic");
         entry["drafter"] = json!("dflash2");
         entry["spec"] = json!(8);
+        // La memoria de la conversación se aparta entera al arrancar (unos 0,8 GiB para 65536): si crece a media misión
+        // y la tarjeta ya no tiene sitio, Basalt la corta («the KV pool had no room», 12-27 a los 70 pasos).
+        entry["kv-pool"] = json!("full");
     }
     entry
 }
@@ -524,8 +527,9 @@ mod tests {
         let entry = config(Path::new("C:\\m\\Qwen4-35B-A3B-NVFP4.basalt"))["models"][0].clone();
         assert_eq!(entry["alias"], "qwen4-35b-a3b-nvfp4");
         assert_eq!(entry["drafter"], "dflash2");
+        assert_eq!(entry["kv-pool"], "full");
         let entry = config(Path::new("C:\\m\\Otro.basalt"))["models"][0].clone();
-        assert!(entry.get("drafter").is_none() && entry.get("vision").is_none());
+        assert!(entry.get("drafter").is_none() && entry.get("vision").is_none() && entry.get("kv-pool").is_none());
     }
 
     #[test]
