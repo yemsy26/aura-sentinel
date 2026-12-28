@@ -1,10 +1,11 @@
 """Dos cosas de una web entregada que se ven leyendo el código (sin ejecutarlo) y que ponen en riesgo los datos de quien
 la usa. Salieron de la entrega de un negocio que funcionaba (la prueba del usuario con la 4.13.4):
-- los tests borran la base de datos real de la app (un os.remove en setUp): quien pulsa test.bat pierde todo lo que guardó;
+- los tests borran la base o el archivo de datos real de la app (un os.remove en setUp): quien pulsa test.bat pierde todo
+  lo que guardó;
 - una ruta de registro sin entrar, en un sistema con roles: cualquiera se crea una cuenta y ve lo de dentro.
 El modo debug encendido es error desde m4247 (decisión del usuario, 2026-12-05), aunque es un hábito del modelo.
-Para no dar avisos falsos, solo se marca lo que se ve claro: la ruta de lo borrado tiene que resolverse a un archivo de base
-de datos con el mismo nombre que usa el código de la app (lo que sale de tempfile no cuenta)."""
+Para no dar avisos falsos, solo se marca lo que se ve claro: la ruta de lo borrado tiene que resolverse a un archivo de datos
+con el mismo nombre que usa el código de la app (lo que sale de tempfile o de un parámetro de la prueba no cuenta)."""
 import ast
 import re
 from pathlib import Path
@@ -12,7 +13,11 @@ from pathlib import Path
 from .proyecto import Informe, relativa
 
 ES_BASE = re.compile(r"(?i)\.(?:db|sqlite3?)$")
-NOMBRE_BASE = re.compile(r"(?i)[\w.\-]+\.(?:db|sqlite3?)\b")
+# No solo bases: una biblioteca guardó sus libros en un .json y sus pruebas lo borraban sin que nada avisara.
+EXT_DATOS = r"\.(?:db|sqlite3?|json|csv|txt|dat|xml|pkl|pickle|xlsx|ya?ml)"
+ES_DATOS = re.compile(rf"(?i){EXT_DATOS}$")
+NOMBRE_DATOS = re.compile(rf"(?i)[\w.\-]+{EXT_DATOS}\b")
+APARTA = re.compile(r"\bchdir\((?![^\n]*__file__)")  # tras cambiar de carpeta, un nombre suelto ya no es el de la app
 TEMPORALES = {"mkdtemp", "TemporaryDirectory", "NamedTemporaryFile", "gettempdir", "mktemp"}
 DE_PYTEST = {"tmp_path", "tmpdir", "tmp_path_factory"}  # carpetas temporales que pytest le pasa a la prueba
 PARCHEA = {"setattr", "patch", "object"}  # monkeypatch.setattr, patch("m.X"), patch.object(m, "X")
@@ -158,16 +163,19 @@ def _rutas_de_la_prueba(raiz: Path, prueba: Path, arbol: ast.AST, modulos: dict,
     fuera = {k for k in asignadas if "." not in k}
     fuera |= {a.asname or a.name for n in ast.walk(arbol) if isinstance(n, ast.ImportFrom) for a in n.names
               if any(x == a.name and linea < n.lineno for x, linea in antes)}
-    env = _asignaciones(ast.walk(arbol), {k: v for k, v in traidas.items()
-                                          if k not in fuera and not ("." in k and k.rsplit(".", 1)[1] in parcheadas)})
+    # Lo que la prueba recibe como parámetro (un fixture) no se sabe dónde está: suele ser una carpeta temporal.
+    recibidas = {a.arg: "<temp>" for f in ast.walk(arbol) if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef)
+                 for a in f.args.posonlyargs + f.args.args + f.args.kwonlyargs if a.arg not in ("self", "cls")}
+    env = _asignaciones(ast.walk(arbol), recibidas | {
+        k: v for k, v in traidas.items() if k not in fuera and not ("." in k and k.rsplit(".", 1)[1] in parcheadas)})
     for k in asignadas & traidas.keys():
         if "." in k:  # la prueba la cambia: su valor de la app ya no vale, ni aunque luego la devuelva
             env.pop(k, None)
     return env
 
 
-def _bases_de_la_app(codigos: list[str]) -> set[str]:
-    return {m.group(0).lower() for c in codigos for m in NOMBRE_BASE.finditer(c)}
+def _datos_de_la_app(codigos: list[str]) -> set[str]:
+    return {m.group(0).lower() for c in codigos for m in NOMBRE_DATOS.finditer(c)}
 
 
 def _es_test(p: Path) -> bool:
@@ -177,12 +185,12 @@ def _es_test(p: Path) -> bool:
 
 
 def pruebas_borran_la_base(raiz: Path, pys: list[Path], inf: Informe) -> None:
-    """Error si un test borra el archivo de la base de datos que usa la app."""
+    """Error si un test borra la base o el archivo de datos que usa la app."""
     tests = [p for p in pys if _es_test(p)]
     if not tests:
         return
     app = [p.read_text(encoding="utf-8", errors="replace") for p in pys if not _es_test(p)]
-    usadas = _bases_de_la_app(app)
+    usadas = _datos_de_la_app(app)
     if not usadas:
         return
     modulos = {}
@@ -191,6 +199,8 @@ def pruebas_borran_la_base(raiz: Path, pys: list[Path], inf: Informe) -> None:
             partes = p.relative_to(raiz).with_suffix("").parts
             modulos[partes[:-1] if partes[-1] == "__init__" else partes] = p
     vistos: dict = {}
+    aparta_todo = any(APARTA.search(p.read_text(encoding="utf-8", errors="replace"))
+                      for p in tests if p.name.lower() == "conftest.py")
     for t in tests:
         texto = t.read_text(encoding="utf-8", errors="replace")
         try:
@@ -207,16 +217,19 @@ def pruebas_borran_la_base(raiz: Path, pys: list[Path], inf: Informe) -> None:
             elif nombre == "remove" and isinstance(n.func, ast.Name) and n.args:
                 objetivo = n.args[0]
             ruta = _ruta(objetivo, env) if objetivo is not None else None
-            if not ruta or "<temp>" in ruta or not ES_BASE.search(ruta):
+            if not ruta or "<temp>" in ruta or not ES_DATOS.search(ruta):
                 continue
-            if not re.search(r"[\\/]", ruta) and "os.chdir" in texto:  # un nombre suelto, tras cambiar de carpeta: no se sabe cuál
+            if not re.search(r"[\\/]", ruta) and (aparta_todo or APARTA.search(texto)):  # no se sabe cuál es
                 continue
             archivo = re.split(r"[\\/]", ruta)[-1]
             if archivo.lower() in usadas:
+                base = ES_BASE.search(archivo)
+                que = "la base de datos real" if base else "el archivo de datos real"
+                propio = ("una base propia (un archivo temporal con tempfile, o \":memory:\") y no toquen la" if base
+                          else "un archivo propio (uno temporal, con tempfile o tmp_path) y no toquen el")
                 inf.errores.append(
-                    f"{relativa(t, raiz)}:{n.lineno} borra {archivo}, la base de datos real que usa la aplicación: quien ejecute "
-                    "los tests (test.bat, un doble clic) pierde todo lo que haya guardado. Haz que los tests usen una base propia "
-                    "(un archivo temporal con tempfile, o \":memory:\") y no toquen la de la aplicación.")
+                    f"{relativa(t, raiz)}:{n.lineno} borra {archivo}, {que} que usa la aplicación: quien ejecute los tests "
+                    f"(test.bat, un doble clic) pierde todo lo que haya guardado. Haz que los tests usen {propio} de la aplicación.")
                 return
 
 

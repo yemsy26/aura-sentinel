@@ -74,6 +74,9 @@ class T(unittest.TestCase):
 MODELO_RUTA = '''from pathlib import Path
 DB_PATH = Path(__file__).parent / "biblioteca.db"
 '''
+MODELO_JSON = '''from pathlib import Path
+ARCHIVO_DATOS = Path("datos_biblioteca.json")
+'''
 MODELO_CAMBIABLE = MODELO_RUTA + '''def usar(ruta):
     global DB_PATH
     DB_PATH = ruta
@@ -207,6 +210,52 @@ class TestsBorranLaBase(Base):
         por_modulo = 'import modelo\nmodelo.usar("x")\ndef test_a():\n    modelo.DB_PATH.unlink()\n'
         self.assertEqual(self.errores(modelo=MODELO_CAMBIABLE, test_a=por_modulo), [])
         self.assertEqual(len(self.errores(modelo=MODELO_CAMBIABLE, test_a=TEST_IMPORTADA)), 1)
+
+    def test_los_datos_guardados_en_json(self):
+        # La misma biblioteca con la 4.13.72: guardó en .json y sus pruebas lo borraban sin que nada avisara.
+        modelo = MODELO_JSON
+        prueba = TEST_IMPORTADA.replace("DB_PATH", "ARCHIVO_DATOS").replace("modelo", "biblioteca")
+        [e] = self.errores(biblioteca=modelo, test_biblioteca=prueba)
+        self.assertIn("test_biblioteca.py:8 borra datos_biblioteca.json", e)
+        self.assertIn("pierde todo lo que haya guardado", e)
+        self.assertNotIn("base de datos", e)
+
+    def test_otros_archivos_de_datos(self):
+        for nombre in ("datos.csv", "tareas.txt", "socios.pkl", "inventario.xlsx", "libros.yaml"):
+            with self.subTest(nombre=nombre):
+                prueba = f'import os\ndef test_a():\n    os.remove("{nombre}")\n'
+                [e] = self.errores(modelo=f'ARCHIVO = "data/{nombre}"\n', test_a=prueba)
+                self.assertIn(f"borra {nombre}", e)
+
+    def test_el_archivo_propio_de_la_prueba_no_se_marca(self):
+        prueba = 'import os\ndef test_a():\n    os.remove("prueba_datos.json")\n    os.remove("app.log")\n'
+        self.assertEqual(self.errores(biblioteca=MODELO_JSON + 'LOG = "app.log"\n', test_a=prueba), [])
+
+    def test_con_json_y_otra_ruta_no_se_marca(self):
+        modelo = MODELO_RUTA.replace("biblioteca.db", "datos.json")
+        for prueba in TESTS_QUE_NO_BORRAN:
+            prueba = prueba.replace("biblioteca.db", "datos.json").replace("prueba.db", "prueba.json")
+            with self.subTest(prueba=prueba):
+                self.assertEqual(self.errores(modelo=modelo, test_a=prueba), [])
+
+    def test_en_una_carpeta_temporal_con_chdir_no_se_marca(self):
+        # La ruta de la app es relativa: entrar en una carpeta temporal es la forma natural de no tocar la real.
+        aparta = ("import pytest\n@pytest.fixture(autouse=True)\n"
+                  "def aparte(tmp_path, monkeypatch):\n    monkeypatch.chdir(tmp_path)\n")
+        borra = 'import biblioteca\ndef test_a():\n    biblioteca.ARCHIVO_DATOS.unlink()\n'
+        self.assertEqual(self.errores(biblioteca=MODELO_JSON, test_a=aparta + borra), [])
+        self.assertEqual(self.errores(biblioteca=MODELO_JSON, test_a=borra, **{"conftest": aparta}), [])
+
+    def test_lo_que_llega_de_un_fixture_no_se_marca(self):
+        prueba = ('import os\ndef test_a(carpeta):\n    archivo = carpeta / "datos_biblioteca.json"\n    archivo.unlink()\n'
+                  'def test_b(carpeta):\n    os.remove(os.path.join(carpeta, "datos_biblioteca.json"))\n')
+        self.assertEqual(self.errores(biblioteca=MODELO_JSON, test_a=prueba), [])
+
+    def test_cambiar_a_la_carpeta_del_proyecto_no_aparta_nada(self):
+        prueba = ('import os\nos.chdir(os.path.dirname(__file__))\n'
+                  'def test_a():\n    os.remove("datos_biblioteca.json")\n')
+        [e] = self.errores(biblioteca=MODELO_JSON, test_a=prueba)
+        self.assertIn("borra datos_biblioteca.json", e)
 
     def test_sin_tests_no_hay_nada(self):
         self.assertEqual(self.errores(models=MODELS), [])
