@@ -5,6 +5,16 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.73] — 2026-12-27 (avisa de las pruebas que borran tus archivos de datos)
+
+- **Arreglado:** `verificar` solo avisaba de las pruebas que borran una base de datos (`.db`, `.sqlite`). Un programa
+  que guarda en `.json`, `.csv`, `.txt`, `.dat`, `.xml`, `.pkl`, `.xlsx` o `.yaml` podía perder sus datos al correr
+  las pruebas sin que nada lo dijera. Ahora se avisa igual, y no marca los archivos temporales de las propias pruebas
+  (`tmp_path`, `tempfile`, lo que llega de un fixture).
+- **Probado:** pruebas del motor (2895), de la interfaz y de Rust.
+- **No probado:** no se ha medido una misión con Qwen4 con este cambio. Solo reconoce esas terminaciones y nombres
+  escritos en el código de la app.
+
 ## [4.13.72] — 2026-12-27 (avisa de las pruebas que borran tu base de datos)
 
 - **Arreglado:** `verificar` no veía una prueba que borra la base de datos real si la ruta venía importada de la app

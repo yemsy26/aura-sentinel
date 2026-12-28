@@ -35,6 +35,7 @@ si el modelo elegido sirve en tu equipo y por qué.
 
 | Versión | Qué hay de nuevo |
 |---|---|
+| 4.13.73 | **Avisa de las pruebas que borran tus archivos de datos** (`.json`, `.csv` y otros), no solo las bases. |
 | 4.13.72 | **Avisa de las pruebas que borran tu base de datos**, también cuando la ruta viene de la app; el modo grande ya no se corta al planificar si la tarjeta de video se queda sin memoria. |
 | 4.13.71 | **La misión ya no se corta por falta de memoria**: si la tarjeta de video se llena a media tarea, Aura acorta la conversación y sigue; con Qwen4 aparta esa memoria desde el arranque. |
 | 4.13.70 | **Basalt 0.11.0**: **Instalar Basalt** instala la 0.11.0-ada.4 (antes 0.7.2). Con Qwen4 va igual de rápido que antes. |
