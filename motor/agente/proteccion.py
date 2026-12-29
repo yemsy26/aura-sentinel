@@ -80,7 +80,8 @@ def sin_servidor(que: str):
                 cargados, descarta = _rechazados(marca, inf.errores[errores:])
                 if drivers := ", ".join(cargados):
                     propia = not descarta and _base_propia(raiz)
-                    sueltos = [e for e in inf.errores[errores:] if not _nombra(e, cargados)] if propia else []
+                    sueltos = [e for e in inf.errores[errores:]
+                               if not _nombra(e, cargados) and not PIDE_PRUEBAS.search(e)] if propia else []
                     del inf.errores[errores:], inf.ok[bien:]  # ni lo que falló ni lo que «salió bien» sin esa base
                     inf.avisos = [a for a in inf.avisos if not PIDE_PRUEBAS.search(a)]
                     if (aviso := aviso_al_cargar(drivers)) not in inf.avisos:  # las pruebas y el programa: una vez

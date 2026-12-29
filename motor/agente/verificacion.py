@@ -23,8 +23,7 @@ import threading
 import urllib.parse
 import urllib.request
 from collections import defaultdict
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from functools import cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
@@ -40,26 +39,33 @@ from .bloques_jinja import bloque_mal, js_sin_jinja
 from .bloques_tirados import avisar as avisar_bloques
 from .borrados import aviso, peligrosos
 from .cierre_honesto import ULTIMOS_HECHOS, contar_pruebas, pruebas_vaciadas
+from .controles_web import preparar, probar_controles
 from .cuentas_readme import no_entran
 from .cuentas_web import CAMPOS, NO_ES_CLAVE, parejas_con_etiqueta_fija, valor_etiquetado
 from .datos_sin_alta import datos_sin_alta, es_prueba
 from .esquemas import ESQUEMAS
 from .estilo_web import paginas_sin_formato
-from .filas_de_prueba import correr_vigilando
+from .filas_de_prueba import archivos_escritos, correr_vigilando, foto_de_archivos
 from .guardar_igual import probar as guardar_sin_cambios
 from .idiomas import verificar_idiomas
 from .invariantes import documentos_sin_guardia
+from .mover_archivos import probar_movimientos
 from .pedido_web import CIFRAS, CORTOS, PEDIDO, VALIDA_APARTE, datos_del_pedido
 from .proteccion import entorno_protegido, rechazo_ajeno, sin_servidor
 from .proyecto import (
+    CODIGO,
+    COPIA_FUERA,
     IGNORAR,
     SALIDAS,
+    WEB_PY,
     Informe,
     archivos,
     carpeta_vacia,
     cola,
+    copia_de_trabajo,
     correr_texto,
     ignorado,
+    importa,
     no_copiar,
     normalizar,
     relativa,
@@ -92,28 +98,11 @@ _LEIDOS: dict[Path, tuple[tuple[int, int], list]] = {}  # borrados_fuera: lo hal
 SONDA_PYGAME = Path(__file__).resolve().parent / "sondas" / "pygame_sonda.py"
 SONDA_TK = Path(__file__).resolve().parent / "sondas" / "tk_sonda.py"
 
-# El código del usuario nunca se ejecuta en su carpeta: una consola que vaciaba inventario.db la vació al verificar (m4325).
-COPIA_FUERA = (".venv", "venv", "node_modules", ".git", "__pycache__", ".agente", "dist", "build", "target", ".pytest_cache")
 SIN_COPIA = "No he ejecutado el programa: no pude copiar el proyecto, y en tu carpeta no se ejecuta."
 NO_ENCONTRADO = re.compile(r"FileNotFound|NoSuchFile|NotADirectoryError|No such file or directory|unable to open database|"
                            r"ModuleNotFoundError")
 SALE_DE_SU_CARPETA = re.compile(r"""['"]\.\.(?:[\\/]|['"])|\.parent\.parent|os\.pardir|parents\[[1-9]\]|"""
                                 r"""dirname\(\s*(?:os\.path\.)?dirname\(""")
-
-
-@contextmanager
-def copia_de_trabajo(raiz: Path, fuera: tuple[str, ...] = COPIA_FUERA) -> Iterator[Path | None]:
-    """Una copia del proyecto donde ejecutar su código, que se borra al salir. None si no se pudo copiar."""
-    base = Path(tempfile.mkdtemp(prefix="agente_copia_")).resolve()
-    try:
-        copia = base / (raiz.resolve().name or "p")  # el mismo nombre: hay programas que se importan a sí mismos por él
-        try:
-            shutil.copytree(raiz, copia, ignore=no_copiar(raiz, fuera))
-        except OSError:
-            copia = None
-        yield copia
-    finally:
-        shutil.rmtree(base, ignore_errors=True)
 
 
 def sin_copia(salida: str, copia: Path) -> str:
@@ -207,23 +196,6 @@ def _hay_modulo(ruta: str, raiz: Path) -> bool:
                 return True
         nivel = siguiente
     return any(any((raiz / d).rglob(f"{ruta}.py")) or any((raiz / d).rglob(f"{ruta}*.pyd")) for d in SALIDAS)
-
-
-def importa(rutas: list[Path], *modulos: str) -> bool:
-    """¿Algún .py del programa (no las pruebas) importa uno de esos módulos? Por el árbol: la palabra en un comentario no cuenta."""
-    for p in rutas:
-        if p.name.startswith("test"):
-            continue
-        try:
-            arbol = ast.parse(p.read_text(encoding="utf-8-sig", errors="replace"))
-        except (SyntaxError, ValueError):
-            continue
-        for n in ast.walk(arbol):
-            nombres = ([a.name for a in n.names] if isinstance(n, ast.Import)
-                       else [n.module or ""] if isinstance(n, ast.ImportFrom) and not n.level else [])
-            if any(x.split(".")[0] in modulos for x in nombres):
-                return True
-    return False
 
 
 # Atributos que leen las librerías (pygame Rect/Sprite, tkinter, unittest...), no el propio código: no son "código muerto".
@@ -547,6 +519,34 @@ def _con_pruebas(p: Path) -> bool:
         return False
     return any((isinstance(n, ast.ClassDef) and any(ast.unparse(b).endswith("TestCase") for b in n.bases))
                or (isinstance(n, ast.FunctionDef) and n.name.startswith("test_")) for n in ast.walk(arbol))
+
+
+LLEGAN_AL_CODIGO = {"subprocess", "runpy", "importlib", "playwright", "selenium", "django", "requests", "httpx", "urllib",
+                    "http", "socket"}
+
+
+def _toca_el_codigo(p: Path, propios: set[str], nombres: set[str]) -> bool:
+    """¿La prueba llega al programa entregado? Importa un módulo suyo, lo lanza, le habla o nombra uno de sus archivos. Una
+    copia de la lógica escrita dentro de la prueba no cuenta (m4342: test_motor.py rehacía en Python un motor en JavaScript)."""
+    texto = p.read_text(encoding="utf-8", errors="replace")
+    try:
+        arbol = ast.parse(texto)
+    except (SyntaxError, ValueError):
+        return True  # no se puede saber
+    importados, sueltos = set(), set()
+    for n in ast.walk(arbol):
+        if isinstance(n, ast.ImportFrom):
+            if n.level:
+                return True
+            importados |= set((n.module or "").split(".")) | {a.name for a in n.names}
+        elif isinstance(n, ast.Import):
+            importados |= {parte for a in n.names for parte in a.name.split(".")}
+        elif isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and ast.get_docstring(n):
+            sueltos.add(id(n.body[0].value))  # un docstring que nombra un archivo no lo toca
+    if importados & (propios | LLEGAN_AL_CODIGO) or re.search(r"\b(?:__import__|exec)\(|\bos\.(?:system|popen|spawn\w+)\(", texto):
+        return True
+    return any(isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in sueltos
+               and ("*." in n.value or any(x in n.value.lower() for x in nombres)) for n in ast.walk(arbol))
 
 
 PREPARACION = ("setUp", "tearDown", "setUpClass", "tearDownClass", "asyncSetUp", "asyncTearDown")
@@ -904,6 +904,88 @@ def _lanza_sin_argumentos(bat: Path, destino: Path) -> bool:
 
 SIN_ARGUMENTOS = re.compile(r"len\(sys\.argv\)\s*(?:<\s*2|<=\s*1|==\s*1)|not\s+sys\.argv\[1:\]")
 
+# m4341: un organizador con --ejecutar y --deshacer se lanzaba con «python main.py %1»; run.bat tiraba las opciones.
+SOLO_PRIMERO = re.compile(r'"%~?1"|%~?1')
+REPARTE_ARGUMENTOS = re.compile(r"(?im)%\*|%~?[2-9]|(?:^|&|\()\s*shift\b")
+DECLARA_OPCION = re.compile(r"""(?:add_argument|click\.option)\(\s*(?:['"]-\w['"]\s*,\s*)?['"](-{1,2}[A-Za-z][\w-]*)"""
+                            r"""|['"](--[A-Za-z][\w-]*)['"]\s+(?:not\s+)?in\s+(?:sys\.)?argv""")
+VARIOS_VALORES = re.compile(r"add_subparsers\(|sys\.argv\[\s*[2-9]")
+POSICIONAL = re.compile(r"""add_argument\(\s*['"][A-Za-z_]""")
+
+
+def _espera_mas(py: Path, pys: list[Path]) -> list[str] | None:
+    """Lo que el programa acepta además del primer argumento: sus opciones, [] si son varios valores, None si nada."""
+    texto = py.read_text(encoding="utf-8", errors="replace")
+    if not re.search(r"\bargparse\b|\bargv\b|\bclick\b", texto):  # los argumentos los lee un módulo suyo
+        importados = set(re.findall(r"(?m)^\s*(?:from|import)\s+\.?(\w+)", texto))
+        texto = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in pys
+                          if p.stem in importados and not p.name.startswith("test"))
+    opciones = sorted({a or b for a, b in DECLARA_OPCION.findall(texto)} - {"-h", "--help"})
+    if opciones or VARIOS_VALORES.search(texto) or len(POSICIONAL.findall(texto)) > 1:
+        return opciones
+    return None
+
+
+def repartir_argumentos(texto: str, carpeta: Path, pys: list[Path]) -> tuple[str, list[tuple[Path, list[str]]]]:
+    """Las líneas de un .bat con %* donde solo pasaban %1 a un programa que espera más; y qué programas eran."""
+    if REPARTE_ARGUMENTOS.search(texto):
+        return texto, []
+    lineas, perdidos = texto.split("\n"), []
+    for k, linea in enumerate(lineas):
+        if re.match(r"(?i)\s*@?(rem\b|::|echo\b)", linea):
+            continue
+        for m in OBJETIVO_PY.finditer(linea):
+            resto = re.split(r"\d?>|[&|<)]", linea[m.end():])[0]
+            if not SOLO_PRIMERO.fullmatch(resto.strip()):
+                continue
+            py = next((c for c in _destinos(carpeta, m) if "%" not in str(c) and c.is_file()), None)
+            opciones = _espera_mas(py, pys) if py else None
+            if opciones is not None:
+                lineas[k] = linea[:m.end()] + resto.replace(resto.strip(), "%*") + linea[m.end() + len(resto):]
+                perdidos.append((py, opciones))
+                break
+    return "\n".join(lineas), perdidos
+
+
+def bat_pierde_argumentos(raiz: Path, pys: list[Path], inf: Informe) -> None:
+    """Un .bat de doble clic que solo pasa %1 a un programa con opciones: las demás se pierden sin aviso."""
+    for bat in sorted(raiz.glob("*.bat")):
+        if NO_ABRE.match(bat.stem):
+            continue
+        for py, opciones in repartir_argumentos(bat.read_text(encoding="utf-8", errors="replace"), raiz, pys)[1]:
+            inf.errores.append(f"{relativa(bat, raiz)}: lanza `{relativa(py, raiz)}` pasándole solo `%1`, y el programa acepta "
+                               f"más ({', '.join(opciones) or 'varios valores'}): lo que se escriba después se pierde sin "
+                               "avisar. Cambia `%1` por `%*`.")
+
+
+def redireccion_que_no_redirige(raiz: Path, pys: list[Path], inf: Informe) -> None:
+    """`return redirect(...), 400`: el navegador no sigue la redirección y deja una página «Redirecting...» (m4342, gimnasio)."""
+    for p in pys:
+        if es_prueba(p, raiz) or _es_ajeno(p):
+            continue
+        try:
+            arbol = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+        except (SyntaxError, ValueError):
+            continue
+        nombres = {a.asname or a.name for n in ast.walk(arbol) if isinstance(n, ast.ImportFrom) and n.module == "flask"
+                   for a in n.names if a.name == "redirect"}
+        for n in ast.walk(arbol):
+            if not isinstance(n, ast.Return):
+                continue
+            llamada, codigo = n.value, None
+            if isinstance(llamada, ast.Tuple) and len(llamada.elts) > 1:
+                llamada, codigo = llamada.elts[0], llamada.elts[1]
+            if not (isinstance(llamada, ast.Call) and isinstance(llamada.func, ast.Name) and llamada.func.id in nombres):
+                continue
+            if codigo is None:
+                codigo = llamada.args[1] if len(llamada.args) > 1 else next((k.value for k in llamada.keywords if k.arg == "code"), None)
+            valor = codigo.value if isinstance(codigo, ast.Constant) else None
+            if type(valor) is int and valor != 201 and not 300 <= valor < 400:
+                inf.errores.append(f"{relativa(p, raiz)}:{n.lineno}: redirige con el código {valor} y el navegador no sigue una "
+                                   "redirección así: quien usa la pantalla se queda en una página en blanco que dice «Redirecting...», "
+                                   "sin ver el aviso. Quita el código (`return redirect(...)`) o, si quieres responder "
+                                   f"{valor}, devuelve la pantalla misma: `return render_template(...), {valor}`.")
+
 
 def bat_solo_ayuda(raiz: Path, pys: list[Path], inf: Informe) -> None:
     """run.bat lanza un programa de terminal sin argumentos y este solo imprime la ayuda (m4249, gastos)."""
@@ -1156,7 +1238,10 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
             inf.avisos.append("No hay tests (test_*.py). Crea tests que importen tu código y comprueben los requisitos.")
         return
     propios = _modulos_proyecto(rutas)
-    sin_llamar, vaciadas = [], []
+    programa = [p for p in archivos(raiz, *(CODIGO - {".json"})) if p not in tests and p.name not in ("setup.py", "conftest.py")]
+    nombres = {p.name.lower() for p in programa}
+    accesorios = any(_toca_el_codigo(p, propios, nombres) for p in archivos(raiz, ".py") if p.name == "conftest.py")
+    sin_llamar, vaciadas, ajenas, llegan = [], [], [], accesorios
     for t in tests:
         try:
             arbol = ast.parse(t.read_text(encoding="utf-8", errors="replace"))
@@ -1167,13 +1252,23 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
             vaciadas += [f"{relativa(t, raiz)}::{x}" for x in pruebas_vaciadas(arbol)]
         if t.name in ("__init__.py", "conftest.py") or servidor:  # acompañan a las pruebas: no son una
             continue
-        importados = {n.module.split(".")[0] for n in ast.walk(arbol) if isinstance(n, ast.ImportFrom) and n.module}
-        importados |= {a.name.split(".")[0] for n in ast.walk(arbol) if isinstance(n, ast.Import) for a in n.names}
         asserts = sum(isinstance(n, ast.Assert) for n in ast.walk(arbol)) + len(re.findall(r"\.assert\w+\(|pytest\.raises", t.read_text(encoding="utf-8", errors="replace")))
-        if not (importados & propios):
-            inf.avisos.append(f"{relativa(t, raiz)} no importa ningún módulo del proyecto: NO prueba tu código.")
-        elif asserts == 0:
-            inf.avisos.append(f"{relativa(t, raiz)} no tiene ningún assert: no comprueba nada.")
+        if _toca_el_codigo(t, propios, nombres):
+            llegan = True
+            if asserts == 0:
+                inf.avisos.append(f"{relativa(t, raiz)} no tiene ningún assert: no comprueba nada.")
+        elif not accesorios:
+            ajenas.append((relativa(t, raiz), bool(asserts) or _con_pruebas(t)))
+    # Ninguna llega al programa: que pasen no dice nada de él, y el cierre no puede contarlas. Django las descubre solo.
+    falsas = not llegan and programa and any(prueba for _, prueba in ajenas) and not (raiz / "manage.py").is_file()
+    if falsas:
+        hechos["ajenas"] = True
+        inf.errores.append(f"{', '.join(rel for rel, _ in ajenas[:4])}: NO prueba tu código. Ninguna prueba importa, ejecuta ni "
+                           "lee los archivos del programa, así que pasan aunque esté roto. Haz que usen el código real, sin copiar "
+                           "su lógica a otro archivo. Si el código no es de Python (por ejemplo JavaScript) y no puedes ejecutarlo "
+                           "desde la prueba, borra las pruebas que creaste en esta tarea y di que no hay pruebas automáticas.")
+    else:
+        inf.avisos += [f"{rel} no importa ningún módulo del proyecto: NO prueba tu código." for rel, _ in ajenas]
     if not servidor and (aviso := formularios_sin_probar(raiz, rutas, tests)):
         inf.avisos.append(aviso)
     if vaciadas:
@@ -1199,6 +1294,14 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
         shutil.rmtree(Path(donde) / "_bases_ajenas", ignore_errors=True)  # no es del proyecto: que no se cuente como suya
         return res
 
+    en_archivos = [""]
+
+    def vigilado(orden: list[str], donde: Path, segundos: float, entorno: dict) -> tuple:
+        antes = foto_de_archivos(donde)
+        res = protegido(orden, donde, segundos, entorno)
+        en_archivos[0] = archivos_escritos(donde, antes)
+        return res
+
     with copia_de_trabajo(raiz, FUERA_DE_PRUEBAS) as copia:
         if copia is None:
             inf.avisos.append(SIN_COPIA)
@@ -1206,14 +1309,14 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
         codigo, _ = protegido([python, "-c", "import pytest"], copia, 30, env)
         cmd = ([python, "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider", *suelto] if codigo == 0
                else [python, "-m", "unittest", "discover", "-p", "test*.py"])
-        codigo, salida, escritas, _ = correr_vigilando(copia, cmd, 180, env, FUERA_DE_PRUEBAS, protegido)
+        codigo, salida, escritas, _ = correr_vigilando(copia, cmd, 180, env, FUERA_DE_PRUEBAS, vigilado)
         # Un plugin instalado que importa un controlador sin «try» tumba pytest sin ejecutar nada del proyecto: se apaga ese
         # y solo ese, que los demás pueden recoger pruebas o apuntarlas a otra base.
         omitidos, ajeno = {}, None  # {plugin: controlador}
         while "pytest" in cmd and codigo != 0 and (ajeno := rechazo_ajeno(salida)) and ajeno[1] and ajeno[1] not in omitidos:
             omitidos[ajeno[1]] = ajeno[0]
             cmd += ["-p", f"no:{ajeno[1]}"]
-            codigo, salida, escritas, _ = correr_vigilando(copia, cmd, 180, env, FUERA_DE_PRUEBAS, protegido)
+            codigo, salida, escritas, _ = correr_vigilando(copia, cmd, 180, env, FUERA_DE_PRUEBAS, vigilado)
         salida = sin_copia(salida, copia)
     sin = ", ".join(f"«{p}»" for p in omitidos)
     if escritas is not None:
@@ -1223,6 +1326,8 @@ def tests_python(raiz: Path, rutas: list[Path], python: str, inf: Informe) -> No
                            "Las corrí sobre una copia, así que tus datos no cambiaron, pero cada vez que alguien las ejecute "
                            "los ensuciará. Haz que las pruebas usen una base aparte: cambia la ruta de la base por una temporal "
                            "ANTES de crear la app, y comprueba que el programa lee esa ruta y no una fija.")
+    if en_archivos[0]:
+        inf.errores.append(en_archivos[0])
     if codigo != 0 and (omitidos or ajeno):
         drivers = ", ".join(sorted({*omitidos.values(), *(ajeno[:1] if ajeno else ())}))
         # Sin el plugin pueden fallar porque lo usan; si fallan por otra cosa, se enseña en vez de tirarlo.
@@ -1291,6 +1396,35 @@ def _pantalla_fija(d: dict) -> str:
             "poner el estado inicial). No es cosa del driver de vídeo: no toques SDL_VIDEODRIVER ni set_mode().")
 
 
+def pulsar_botones_pygame(raiz: Path, rutas: list[Path], entrada: Path, python: str, env: dict, tramo: float,
+                          inf: Informe) -> None:
+    """Una partida más que pulsa con el ratón cada botón dibujado: con clics al azar se aciertan por suerte (m4343)."""
+    duracion = max(10.0, tramo)
+    with copia_de_trabajo(raiz) as copia:
+        if copia is None:
+            return
+        destino = copia / entrada.relative_to(raiz)
+        codigo, salida = correr_texto([python, str(SONDA_PYGAME), str(destino), str(duracion)], destino.parent,
+                                      duracion + 25,
+                                      entorno_protegido(str(copia), str(raiz), dict(env, SONDA_BOTONES="1")))
+        salida = sin_copia(salida, copia)
+    m = re.search(r"^SONDA (\{.*\})$", salida, re.MULTILINE)
+    if codigo is None or not m:
+        return
+    d = json.loads(m.group(1))
+    botones, rel = d.get("botones") or {}, relativa(entrada, raiz)
+    if d["error"] and botones.get("ultimo") and not falta_por_la_copia(d["error"], raiz, rutas):
+        inf.errores.append(f"{rel}: al pulsar «{botones['ultimo']}» con el ratón el juego FALLA:\n    "
+                           + _traza_limpia(d["error"]))
+    for b in botones.get("muertos", [])[:4]:
+        junto = ", ".join(f"«{t}»" for t in b["junto_a"])
+        inf.firme(f"{rel}: el botón «{b['texto']}»" + (f" (en la pantalla con {junto})" if junto else "") +
+                  " NO HACE NADA al pulsarlo con el ratón: ni cambia nada ni ejecuta nada suyo. Conecta su acción (mira si "
+                  "falta su rama en el código del clic, o si otro botón que no se ve ocupa el mismo sitio y se lo lleva).")
+    if botones.get("probados"):
+        inf.ok.append(f"{botones['probados']} botón(es) pulsado(s) con el ratón, uno a uno")
+
+
 @sin_servidor("el programa")
 def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, segundos: int) -> None:
     entrada = entrada_python(raiz, rutas)
@@ -1311,6 +1445,7 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
             inf.tipos.append("pygame")
         tramo = max(2.0, segundos / 3)
         total = {"frames": 0, "juego": 0, "pantallas": 0}
+        visto: dict[str, list[int]] = {}  # lo dibujado en la pantalla: [veces fuera, veces visible]
         for semilla in (1, 2, 3):  # tres partidas distintas pero reproducibles, cada una desde cero
             with copia_de_trabajo(raiz) as copia:
                 if copia is None:
@@ -1361,6 +1496,19 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
             total["frames"] += d["frames"]
             total["juego"] += d["segundos_de_juego"]
             total["pantallas"] += d["pantallas_distintas"]
+            for nombre, (fuera, dentro) in d.get("visto", {}).items():
+                v = visto.setdefault(nombre, [0, 0])
+                v[0] += fuera
+                v[1] += dentro
+        if any(re.search(r"MOUSEBUTTON|mouse\.get_(pressed|pos)", r.read_text(encoding="utf-8", errors="replace"))
+               for r in rutas if r.suffix == ".py"):  # sin ratón no hay botón que pulsar
+            pulsar_botones_pygame(raiz, rutas, entrada, python, env, tramo, inf)
+        # Fuera de la pantalla las tres partidas enteras: barcos que nacen fuera y no llegan a entrar (m4341).
+        nunca = sorted(((n, v[0]) for n, v in visto.items() if not v[1] and v[0] >= 30), key=lambda x: -x[1])
+        for nombre, veces in nunca[:4]:
+            inf.firme(f"{rel}: en las 3 partidas simuladas se dibuja SIEMPRE fuera de la pantalla: {nombre} "
+                      f"({veces * 4} dibujos o más). El jugador nunca lo ve. Revisa dónde nace y hacia dónde se mueve (un "
+                      "pygame.Rect solo guarda enteros: lleva la posición en decimales y cópiala al rect).")
         inf.ok.append(f"3 partidas simuladas: {total['juego']} s de juego ({total['frames']} frames, teclas aleatorias "
                       f"reproducibles), {total['pantallas']} pantallas distintas, sin excepciones")
         return
@@ -1400,7 +1548,6 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
 
 
 # Una web de negocio daba 500 al registrar una venta y verificar solo veía que el servidor arrancaba: se usa de verdad.
-WEB_PY = re.compile(r"\bFlask\s*\(|\bFastAPI\s*\(|\b(?:Threading)?HTTPServer\s*\(|\bsocketserver\.\w*TCPServer\s*\(")
 POR_ESTADO = {0: "nada (el servidor se cayó)", 404: "404: esa ruta no existe", 405: "405: esa ruta no acepta ese método",
               200: "200 (parece que fue bien), pero la página enseña un error de programa"}
 
@@ -1830,6 +1977,15 @@ OBJETIVO_PY = re.compile(r'(?i)(?:\b(?:python[w3]?|pyw?)(?:\.exe)?(?:\s+-3(?:\.\
 ARRANCA = re.compile(r"\bFlask\s*\(|\bFastAPI\s*\(|\.run\s*\(|uvicorn\.run|serve_forever|mainloop\s*\(|\.exec_?\s*\(")
 
 
+def _destinos(carpeta: Path, m: re.Match) -> list[Path]:
+    """Los archivos que puede abrir un lanzamiento encontrado con OBJETIVO_PY."""
+    modulo, citado, suelto, punto = m.groups()
+    if modulo:
+        base = carpeta / modulo.replace(".", "/")
+        return [base.with_name(base.name + ".py"), base / "__main__.py"]
+    return [carpeta / ("__main__.py" if punto else (citado or suelto).replace("%~dp0", ""))]
+
+
 def entrada_bat(raiz: Path) -> tuple[Path, Path] | None:
     """(.bat, .py que abre) para el .bat de doble clic: python app.py, "%PY%" -m app, python . (su __main__.py). Si el
     .bat lanza varios (preparar datos y después la app), el que arranca algo; si no se distingue, el último."""
@@ -1841,16 +1997,8 @@ def entrada_bat(raiz: Path) -> tuple[Path, Path] | None:
             if re.match(r"(?i)\s*@?(rem\b|::|echo\b)", linea):
                 continue
             for m in OBJETIVO_PY.finditer(linea):
-                modulo, citado, suelto, punto = m.groups()
-                if modulo:
-                    base = raiz / modulo.replace(".", "/")
-                    candidatos = [base.with_name(base.name + ".py"), base / "__main__.py"]
-                elif punto:
-                    candidatos = [raiz / "__main__.py"]
-                else:
-                    candidatos = [raiz / (citado or suelto).replace("%~dp0", "")]
-                encontrados += [c for c in candidatos if "%" not in str(c) and c.is_file() and not c.name.startswith("test")
-                                and c not in encontrados][:1]
+                encontrados += [c for c in _destinos(raiz, m) if "%" not in str(c) and c.is_file()
+                                and not c.name.startswith("test") and c not in encontrados][:1]
         if encontrados:
             arrancan = [c for c in encontrados if ARRANCA.search(c.read_text(encoding="utf-8", errors="replace"))]
             return b, (arrancan or encontrados)[-1]
@@ -2447,6 +2595,34 @@ JS_CANVAS = """() => [...document.querySelectorAll('canvas')].map(c => {
   return {id: c.id, w: c.width, h: c.height, colores};
 })"""
 
+# Cuenta las vueltas (requestAnimationFrame, temporizadores) que da la página: separa «corre y nada cambia» de una quieta.
+JS_BUCLE = """(() => {
+  window.__auraVueltas = 0;
+  for (const n of ['requestAnimationFrame', 'setTimeout', 'setInterval']) {
+    const original = window[n].bind(window);
+    window[n] = (f, ...r) => original(typeof f !== 'function' ? f : function (...a) { window.__auraVueltas++; return f.apply(this, a); }, ...r);
+  }
+})()"""
+
+VUELTAS = "window.__auraVueltas || 0"
+BOTON_INICIO = re.compile(r"^\W*(iniciar|empezar|comenzar|jugar|simular|encender|start|play)\b(?!\s+(sesi[oó]n|session))", re.IGNORECASE)
+
+
+def pulsar_inicio(pag) -> str:
+    """Pulsa el botón de empezar, si lo hay: el clic en el lienzo y la tecla Enter no lo activan (m4341: el incendio nunca se
+    llegaba a encender y la revisión achacó el «nada se mueve» a la captura). Devuelve su texto."""
+    try:
+        boton = pag.get_by_role("button", name=BOTON_INICIO).first
+        if boton.count() == 0:
+            return ""
+        preparar(pag, BOTON_INICIO, pag.wait_for_timeout)
+        texto = boton.evaluate("b => (b.innerText || b.value || b.getAttribute('aria-label') || '').trim()")
+        boton.click(timeout=1500)
+        pag.evaluate("document.activeElement && document.activeElement.blur()")  # que Enter/Espacio no lo pulsen otra vez
+        return texto[:40]
+    except Exception:
+        return ""
+
 
 VITE_FUENTE = re.compile(r"""<script\b[^>]*\bsrc=["']([^"']+\.(?:ts|tsx|jsx|vue|svelte))["']""", re.IGNORECASE)
 
@@ -2640,6 +2816,7 @@ def navegador(raiz: Path, htmls: list[Path], inf: Informe, raiz_web: Path | None
                 pag.on("requestfailed", lambda r, problemas=problemas: problemas.append(("error", f"no cargó {r.url.split('/', 3)[-1]}")))
                 pag.on("response", lambda r, problemas=problemas: problemas.append(("error", f"HTTP {r.status}: {r.url.split('/', 3)[-1]}"))
                        if r.status >= 400 and not r.url.endswith("favicon.ico") else None)
+                pag.add_init_script(JS_BUCLE)
                 try:
                     pag.goto(f"http://127.0.0.1:{servidor.server_port}/{url}", wait_until="load", timeout=20000)
                 except Exception as e:
@@ -2655,14 +2832,24 @@ def navegador(raiz: Path, htmls: list[Path], inf: Informe, raiz_web: Path | None
                     objetivo.click(timeout=2000)
                 except Exception:
                     pass
+                antes_boton = pag.evaluate(VUELTAS)
+                boton = pulsar_inicio(pag) if canvas else ""
                 for tecla in ["Enter", "Space"] + ["ArrowLeft"] * 4 + ["ArrowRight"] * 4 + ["ArrowUp", "ArrowDown", "Space", "KeyA", "KeyD"]:
                     pag.keyboard.down(tecla)
                     pag.wait_for_timeout(60)
                     pag.keyboard.up(tecla)
+                if canvas:  # pulsar el botón puede haber dejado el lienzo fuera de la captura
+                    try:
+                        pag.locator("canvas").first.scroll_into_view_if_needed(timeout=1000)
+                    except Exception:
+                        pass
                 pag.wait_for_timeout(800)
                 c3 = pag.screenshot(path=str(capturas / f"{h.stem}_2_tras_teclas.png"))
+                en_c3 = pag.evaluate(VUELTAS)
                 pag.wait_for_timeout(2500)  # ya en juego: ¿se mueve algo sin tocar nada?
                 c4 = pag.screenshot(path=str(capturas / f"{h.stem}_3_jugando.png"))
+                en_c4 = pag.evaluate(VUELTAS)
+                sigue, dadas = en_c4 - en_c3 >= 3, en_c4 - antes_boton
                 try:
                     texto = re.sub(r"\s+", " ", pag.inner_text("body"))
                 except Exception:
@@ -2697,9 +2884,20 @@ def navegador(raiz: Path, htmls: list[Path], inf: Informe, raiz_web: Path | None
                                        "requestAnimationFrame o los eventos?).")
                 elif juego and c2 == c3:
                     inf.avisos.append(f"{rel}: nada cambia al pulsar teclas/clic (¿listeners de teclado o estado de inicio?).")
-                if juego and c3 == c4:
+                # Firme solo si arrancó algo (el botón puso en marcha un bucle) o el bucle sigue vivo: un juego por turnos no cuenta.
+                if c3 == c4 and ((boton and dadas > 0) or (juego and sigue)):
+                    inf.firme(f"{rel}: el motor " + (f"pulsó «{boton}», " if boton else "usó teclado y ratón, ") + "esperó 2,5 s y nada "
+                              "se movió en la pantalla" + (" aunque el bucle sigue corriendo" if sigue else
+                                                           f" (el programa dio {dadas} vueltas y se paró)")
+                              + ": ¿aparece y avanza lo que debería, con los valores de partida?")
+                elif juego and c3 == c4:
                     inf.avisos.append(f"{rel}: tras empezar (Enter/Espacio/clic) nada se mueve en 2,5 s: ¿aparecen y se "
                                       "mueven los objetos del juego?")
+                if canvas and boton:
+                    try:
+                        probar_controles(nav, f"http://127.0.0.1:{servidor.server_port}/{url}", rel, boton, BOTON_INICIO, inf)
+                    except Exception:
+                        pass  # comprobación de más: si la página no la admite, el resto de la verificación sigue
                 anima = "sí" if c1 != c2 or c3 != c4 else "no"
                 inf.ok.append(f"{rel} abierta en el navegador (anima: {anima}, cambia con entrada: "
                               f"{'sí' if c2 != c3 else 'no'}). Texto: \"{texto}\". Capturas en .agente/capturas/")
@@ -3609,6 +3807,8 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         hora_utc_sin_convertir(raiz, pys, inf)
         hoy_en_utc(raiz, pys, inf)
         bat_solo_ayuda(raiz, pys, inf)
+        bat_pierde_argumentos(raiz, pys, inf)
+        redireccion_que_no_redirige(raiz, pys, inf)
         seguridad_web(raiz, pys, inf)
         modo_depuracion(raiz, pys, inf)
         documentos_sin_guardia(raiz, pys, inf)
@@ -3631,6 +3831,8 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         elif sintaxis_ok:  # con errores de sintaxis no tiene sentido ejecutar
             tests_python(raiz, pys, python, inf)
             ejecutar_python(raiz, pys, python, inf, segundos)
+            lanzado = entrada_bat(raiz)
+            probar_movimientos(raiz, pys, python, inf, lanzado[1] if lanzado else entrada_python(raiz, pys))
     if pys or jss:
         datos_sin_alta(raiz, base, inf)
     # Las páginas sueltas también son código del proyecto: su JavaScript puede mandar altas y borrados a ese servidor.

@@ -85,7 +85,7 @@ class CuerpoDeLaPeticion(unittest.TestCase):
             pedidos.append(json.loads(req.data))
             raise urllib.error.URLError("sin servidor")
 
-        with mock.patch.object(llm.urllib.request, "urlopen", abrir):
+        with mock.patch.object(llm.urllib.request, "urlopen", abrir), mock.patch.object(llm, "ESPERAS", ()):
             cliente = llm.LLM("http://x", "m", 16384, cfg(**muestreo), info)
             with self.assertRaises(llm.ErrorLLM):
                 cliente.chat([{"role": "user", "content": "hola"}], None, 100, razonar)

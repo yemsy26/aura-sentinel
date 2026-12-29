@@ -5,6 +5,7 @@ APIs de versiones viejas recibe, de las guías de los temas del proyecto, solo l
 algo que está en el código o en la petición.
 """
 import re
+import unicodedata
 from pathlib import Path
 
 from .conocimiento import DIR_GUIAS
@@ -63,6 +64,9 @@ Comprueba, con el número de línea como prueba:
    CUMPLE (desviación justificada: <motivo>), nunca CRITICO, y no pidas volver a la forma del usuario.
 8. Lo que la verificación lista como PREEXISTENTES ya estaba antes de esta tarea: una función sin usar puede ser parte de lo
    que ofrece el módulo. No es un problema ni pidas borrarla, salvo que la petición trate de eso.
+Los REQUISITOS salen SOLO de la PETICIÓN DEL USUARIO: no añadas restricciones, permisos ni límites que no diga. Que alguien
+pueda ver o hacer algo («como dueño quiero verlo todo») no pide que los demás no puedan. Las notas del programador dicen
+dónde mirar: no son requisitos.
 Ignora estilo y gustos. No inventes problemas: si no ves la línea que lo demuestra, no lo pongas. Las PRÁCTICAS ACTUALES mandan sobre lo que recuerdes de versiones antiguas.
 Gravedad por la consecuencia: CRITICO si, tal como está el código, al ejecutarlo algo falla o un requisito no se cumple;
 MEDIO si solo fallaría en otras condiciones o es mejorable. Lo que compruebas y está bien no es un problema: nunca lo
@@ -155,6 +159,40 @@ def sin_borrados(texto: str, borra, estaba) -> str:
     return f"{nuevo}\n{QUITADO}"
 
 
+# m4344: el agente anotó «que el empleado no vea información sensible», el revisor lo dio por pedido por el usuario y el
+# agente cerró con llave pantallas que la persona de recepción tenía que usar.
+HUECAS = {"cada", "como", "cuan", "debe", "desd", "esta", "para", "pide", "pued", "sist", "solo", "sobr", "tien", "todo",
+          "usua"}
+AJENO = "(Se quitó una exigencia que no está en la petición del usuario: no la implementes.)"
+
+
+def _palabras(texto: str) -> set[str]:
+    plano = unicodedata.normalize("NFD", texto.lower()).encode("ascii", "ignore").decode()
+    return {p[:4] for p in re.findall(r"[a-z]{4,}", plano)} - HUECAS
+
+
+def sin_inventados(texto: str, tarea: str, notas: str) -> str:
+    """La revisión sin los requisitos incumplidos que salen de las notas del agente y no de la petición del usuario, ni los
+    problemas sobre eso mismo; aprobada si era lo único."""
+    pedido, anotado, seccion = _palabras(tarea), _palabras(notas), REQUISITOS.search(texto)
+    fuera, propias = set(), []
+    for linea in seccion.group(1).splitlines() if seccion and pedido else []:
+        palabras = _palabras(re.split(r"->|→|=>", linea)[0])
+        if (A_MEDIAS.search(linea) and len(palabras) >= 3 and len(palabras & pedido) * 2 < len(palabras)
+                and len(palabras & anotado) >= len(palabras) * 0.6):
+            fuera.add(linea)
+            propias.append(palabras - pedido)
+    if not fuera:
+        return texto
+    lineas = [l for l in texto.splitlines() if l not in fuera and not (
+        re.search(r"\[(?:CR[IÍ]TICO|MEDIO)\]", l, re.IGNORECASE)
+        and any(len(_palabras(l) & p) >= len(p) * 0.6 for p in propias))]
+    nuevo = "\n".join(lineas)
+    if not criticos(nuevo) and not A_MEDIAS.search(nuevo):
+        nuevo = re.sub(r"(VEREDICTO:[\s*]*)CAMBIOS NECESARIOS", r"\1APROBADO", nuevo, flags=re.IGNORECASE)
+    return f"{nuevo}\n{AJENO}"
+
+
 SIN_RESPUESTA = "REVISIÓN: el revisor no respondió."
 
 
@@ -186,7 +224,8 @@ def revisar(llm, raiz: Path, tarea: str, informe: str, enfoque: str = "", eviden
                + f"RESULTADO DE LA VERIFICACIÓN AUTOMÁTICA:\n{informe[:2500] or '(no ejecutada)'}\n\n"
                + (f"COMANDOS EJECUTADOS EN ESTA TAREA (con su resultado):\n{evidencia}\n\n" if evidencia else "")
                + (f"{PERMISOS}\n\n" if veto else "")
-               + (f"FÍJATE ESPECIALMENTE EN: {enfoque}\n\n" if enfoque else "")
+               + (f"FÍJATE ESPECIALMENTE EN (notas del programador, NO son requisitos del usuario): {enfoque}\n\n"
+                  if enfoque else "")
                + "CÓDIGO:\n" + "\n\n".join(partes))
     mensajes = [{"role": "system", "content": SISTEMA}, {"role": "user", "content": usuario}]
     for _ in range(2):  # una respuesta vacía suelta: se pide otra vez
@@ -194,6 +233,7 @@ def revisar(llm, raiz: Path, tarea: str, informe: str, enfoque: str = "", eviden
             break
     if not texto:  # no frena el cierre, pero quien llama tiene que decir que no hubo revisión
         return SIN_RESPUESTA, True
+    texto = sin_inventados(texto, tarea, enfoque)
     if veto:
         texto = sin_borrados(texto, *veto)
     return "REVISIÓN:\n" + texto, aprobada(texto)

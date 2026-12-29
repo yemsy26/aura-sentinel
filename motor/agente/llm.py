@@ -18,6 +18,13 @@ class ErrorLLM(Exception):
     pass
 
 
+# Fallos que suelen pasar solos: otro programa se llevó la memoria, la GPU tardó o se cortó la conexión. Los de
+# contexto lleno no se repiten aquí: los resuelve bucle.py compactando.
+PASAJERO = re.compile(r"RAM (?:low|critical)|timed out|Conexión perdida|HTTP (?:429|502|503|504)\b", re.I)
+SIN_REPETIR = re.compile(r"context|kv pool had no room", re.I)
+ESPERAS = (15, 45, 90)  # segundos antes de cada reintento
+
+
 def http_json(url: str, cuerpo: dict | None = None, timeout: float = 10, metodo: str | None = None) -> dict:
     datos = json.dumps(cuerpo).encode() if cuerpo is not None else None
     req = urllib.request.Request(url, datos, {"Content-Type": "application/json"}, method=metodo)
@@ -121,12 +128,24 @@ class LLM:
         self.base, self.modelo, self.contexto, self.cfg = base, modelo, contexto, cfg
         self.info = info_modelo(base, modelo) if info is None else info
         self.razonar_opciones = opciones_razonar(self.info)
+        self.avisar = lambda texto: print(f"[aviso] {texto}", file=sys.stderr)  # bucle.py lo cambia por el suyo
         avisos: list[str] = []
         self.perfil = perfiles.perfil(self.info, cfg, avisos)
         for aviso in avisos:
             print(f"[aviso] {aviso}", file=sys.stderr)
 
     def chat(self, mensajes: list, herramientas: list | None, max_tokens: int, razonar: bool, al_progreso=None) -> dict:
+        """Pide la respuesta; si el servidor falla un momento, espera y la vuelve a pedir."""
+        for espera in (*ESPERAS, None):
+            try:
+                return self._pedir(mensajes, herramientas, max_tokens, razonar, al_progreso)
+            except ErrorLLM as e:
+                if espera is None or SIN_REPETIR.search(str(e)) or not PASAJERO.search(str(e)):
+                    raise
+                self.avisar(f"El servidor del modelo falló ({str(e)[:160]}). Vuelvo a pedirlo en {espera} s.")
+                time.sleep(espera)
+
+    def _pedir(self, mensajes: list, herramientas: list | None, max_tokens: int, razonar: bool, al_progreso=None) -> dict:
         cuerpo = {
             "model": self.modelo,
             "messages": mensajes,

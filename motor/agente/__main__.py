@@ -150,7 +150,7 @@ def _protocolo(cfg: dict, carpeta: str, canal) -> int:
                 elif tipo == "plan":
                     respuesta = agente.h.plan_texto() or "(sin plan)"
                 elif tipo == "revisar":
-                    respuesta = agente.h.revisar_cmd(texto)
+                    respuesta = agente.h.revisar_cmd(pedido=texto)
                 elif tipo == "procesos":  # los que el agente lanzó con fondo=true (servidores, juegos...)
                     respuesta = agente.h.procesos_cmd("listar")
                     datos = [{"id": n, "vivo": p["proc"].poll() is None, "comando": p["comando"]}

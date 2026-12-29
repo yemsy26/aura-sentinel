@@ -1,10 +1,12 @@
 """Lo común a quienes miran o comprueban un proyecto: qué archivos cuentan como código, el informe de calidad y cómo
 correr un comando sin colgarse. No depende de ningún otro módulo del agente salvo procesos."""
+import ast
 import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import procesos
@@ -30,7 +32,7 @@ VIEJOS = "PREEXISTENTES DEL CÓDIGO"  # errores que ya tenía el código ajeno q
 # Errores que estropean lo guardado: van antes que los demás, para que ni un informe largo los deje al final.
 DESTRUYE = re.compile(r"(?i)estropea la fila|\bborra(?:n|r)? (?:la base|los datos|sus |todo)|escribir o borrar los datos|se pierden? "
                       r"(?:todos )?los datos|siguiente guardado lo pisa|base de datos (?:se queda )?bloqueada|transacción abierta|"
-                      r"repite datos|la base de datos guarda|se descuentan dos veces|faltan datos")
+                      r"repite datos|la base de datos guarda|se descuentan dos veces|faltan datos|se pierden archivos|deshacer (?:ya )?no devuelve")
 
 
 class Informe:
@@ -48,6 +50,12 @@ class Informe:
         """Un aviso que no debe quedar enterrado entre veinte de «variable sin usar» (el CDN de la carpeta 33 lo ignoró así)."""
         self.avisos.append(texto)
         self.arriba.add(texto)
+
+    def firme(self, texto: str) -> None:
+        """Lo que el motor vio al usar el programa y ni el modelo ni el revisor pueden descartar (m4341: «nada se mueve» y
+        la revisión lo achacó al momento de la captura): sale arriba, terminar lo devuelve una vez y queda en el estado."""
+        self.aviso_arriba(texto)
+        self.hechos.setdefault("firmes", []).append(texto)
 
     def texto(self, maximo: int) -> str:
         cab = (f"VERIFICACIÓN ({', '.join(self.tipos) or 'sin código'}): {len(self.errores)} ERRORES, "
@@ -204,6 +212,43 @@ def no_copiar(raiz: Path, fuera: tuple[str, ...]) -> Callable[[str, list[str]], 
     return saltar
 
 
+# El código del usuario nunca se ejecuta en su carpeta: una consola que vaciaba inventario.db la vació al verificar (m4325).
+COPIA_FUERA = (".venv", "venv", "node_modules", ".git", "__pycache__", ".agente", "dist", "build", "target", ".pytest_cache")
+WEB_PY = re.compile(r"\bFlask\s*\(|\bFastAPI\s*\(|\b(?:Threading)?HTTPServer\s*\(|\bsocketserver\.\w*TCPServer\s*\(")
+
+
+@contextmanager
+def copia_de_trabajo(raiz: Path, fuera: tuple[str, ...] = COPIA_FUERA) -> Iterator[Path | None]:
+    """Una copia del proyecto donde ejecutar su código, que se borra al salir. None si no se pudo copiar."""
+    base = Path(tempfile.mkdtemp(prefix="agente_copia_")).resolve()
+    try:
+        copia = base / (raiz.resolve().name or "p")  # el mismo nombre: hay programas que se importan a sí mismos por él
+        try:
+            shutil.copytree(raiz, copia, ignore=no_copiar(raiz, fuera))
+        except OSError:
+            copia = None
+        yield copia
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def importa(rutas: list[Path], *modulos: str) -> bool:
+    """¿Algún .py del programa (no las pruebas) importa uno de esos módulos? Por el árbol: la palabra en un comentario no cuenta."""
+    for p in rutas:
+        if p.name.startswith("test"):
+            continue
+        try:
+            arbol = ast.parse(p.read_text(encoding="utf-8-sig", errors="replace"))
+        except (SyntaxError, ValueError):
+            continue
+        for n in ast.walk(arbol):
+            nombres = ([a.name for a in n.names] if isinstance(n, ast.Import)
+                       else [n.module or ""] if isinstance(n, ast.ImportFrom) and not n.level else [])
+            if any(x.split(".")[0] in modulos for x in nombres):
+                return True
+    return False
+
+
 def relativa(p: Path, raiz: Path) -> str:
     try:
         return str(p.resolve().relative_to(raiz))
@@ -224,7 +269,8 @@ def carpeta_vacia(carpeta: Path) -> Path:
     return Path(tempfile.mkdtemp(prefix=f"{carpeta.name}_", dir=carpeta.parent))
 
 
-def correr(cmd, cwd, timeout, entorno=None, quedan: list | None = None) -> tuple[int | None, bytes]:
+def correr(cmd, cwd, timeout, entorno=None, quedan: list | None = None,
+           entrada: bytes | None = None) -> tuple[int | None, bytes]:
     """(código o None si se pasó del tiempo, salida en bruto). Si se pasa del tiempo, cierra su trabajo entero (solo
     sus procesos: ver procesos.py).
 
@@ -232,8 +278,11 @@ def correr(cmd, cwd, timeout, entorno=None, quedan: list | None = None) -> tuple
     servidor), ese proceso hereda la salida y con una tubería la espera no acabaría nunca. Lo que deje abierto (una
     ventana con `start`, el demonio de Gradle o el compilador de .NET, que aceleran la siguiente compilación) sigue
     abierto como antes, también si el motor acaba; con `quedan`, su trabajo se añade ahí para poder cerrarlo."""
-    with tempfile.TemporaryFile() as archivo:
-        proc, trabajo = procesos.lanzar(cmd, cwd=cwd, env=entorno, stdin=subprocess.DEVNULL, stdout=archivo,
+    with tempfile.TemporaryFile() as archivo, tempfile.TemporaryFile() as teclado:
+        teclado.write(entrada or b"")
+        teclado.seek(0)
+        stdin = subprocess.DEVNULL if entrada is None else teclado
+        proc, trabajo = procesos.lanzar(cmd, cwd=cwd, env=entorno, stdin=stdin, stdout=archivo,
                                         stderr=subprocess.STDOUT, creationflags=SIN_VENTANA, shell=isinstance(cmd, str))
         try:
             codigo = proc.wait(timeout=timeout)
@@ -254,9 +303,9 @@ def correr(cmd, cwd, timeout, entorno=None, quedan: list | None = None) -> tuple
         return codigo, archivo.read()
 
 
-def correr_texto(cmd, cwd, timeout=60, entorno=None) -> tuple[int | None, str]:
+def correr_texto(cmd, cwd, timeout=60, entorno=None, entrada: bytes | None = None) -> tuple[int | None, str]:
     """(código o None si timeout, salida como texto)."""
-    codigo, salida = correr(cmd, cwd, timeout, entorno)
+    codigo, salida = correr(cmd, cwd, timeout, entorno, entrada=entrada)
     try:
         texto = salida.decode("utf-8")
     except UnicodeDecodeError:

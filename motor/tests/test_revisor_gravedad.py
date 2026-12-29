@@ -109,6 +109,47 @@ class Gravedad(unittest.TestCase):
         self.assertIn("Lo que compruebas y está bien no es un problema: nunca lo marques CRITICO", sistema)
 
 
+GIMNASIO = ("Quiero un sistema para mi gimnasio: registrar a los socios y su plan de pago, saber quién está al día y quién "
+            "debe, marcar la entrada de cada socio avisando si tiene la cuota vencida, y ver cuánto dinero entró cada mes. Lo "
+            "va a usar la persona de recepción, y yo como dueño quiero verlo todo.")
+NOTAS = "Seguridad de roles, validación de datos, y que el empleado no pueda ver información sensible del negocio"
+INVENTADA = ("- Empleado no puede ver información sensible del negocio -> NO CUMPLE: `/cuotas` (app.py:388) muestra el monto",
+             "- [CRITICO] app.py:388 - `/cuotas` no tiene `@requiere_rol('admin')`: enseña información sensible al empleado - ponlo")
+
+
+def del_gimnasio(*requisitos: str, problemas: tuple[str, ...] = ()) -> str:
+    return "\n".join(["REQUISITOS", "- Registrar socios y plan de pago -> CUMPLE", *requisitos, "", "PROBLEMAS", *problemas,
+                      "", "VEREDICTO: CAMBIOS NECESARIOS"])
+
+
+class ExigenciasDelEncargo(unittest.TestCase):
+    """m4344: el revisor dio por pedido lo que el propio agente había anotado y el agente cerró con llave pantallas que la
+    persona de recepción tenía que usar."""
+
+    def test_lo_que_solo_esta_en_las_notas_del_agente_no_se_exige(self):
+        texto = revision.sin_inventados(del_gimnasio(INVENTADA[0], problemas=INVENTADA[1:]), GIMNASIO, NOTAS)
+        self.assertNotIn("sensible del negocio -> NO CUMPLE", texto)
+        self.assertNotIn("requiere_rol", texto)
+        self.assertIn("no la implementes", texto)
+        self.assertTrue(revision.aprobada(texto))
+
+    def test_lo_pedido_se_sigue_exigiendo_aunque_este_en_las_notas(self):
+        pedida = "- Marcar la entrada avisando si la cuota está vencida -> NO CUMPLE: no avisa"
+        texto = revision.sin_inventados(del_gimnasio(pedida), GIMNASIO, "que avise si la cuota está vencida al entrar")
+        self.assertEqual(texto, del_gimnasio(pedida))
+
+    def test_lo_que_el_revisor_ve_sin_notas_se_queda(self):
+        visto = "- Copia de seguridad automática nocturna -> NO CUMPLE"
+        self.assertEqual(revision.sin_inventados(del_gimnasio(visto), GIMNASIO, NOTAS), del_gimnasio(visto))
+
+    def test_el_resto_de_problemas_sigue_rechazando(self):
+        real = "- [CRITICO] app.py:40 - la entrada no comprueba la cuota vencida - compruébala"
+        texto = revision.sin_inventados(del_gimnasio(INVENTADA[0], problemas=(INVENTADA[1], real)), GIMNASIO, NOTAS)
+        self.assertIn(real, texto)
+        self.assertNotIn("requiere_rol", texto)
+        self.assertFalse(revision.aprobada(texto))
+
+
 class GeneradoPorTauri(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="agente_gen_"))

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .datos_sin_alta import es_prueba
+from .presume import presume
 from .proyecto import archivos, ignorado
 
 BASE_DE_DATOS = re.compile(r"(?i)(?<![\w-])([a-z_][\w-]*\.(?:db|sqlite3?))(?![\w-]|\.\w)")
@@ -178,7 +179,7 @@ def _cambios_a_medias(raiz: Path, resumen: str) -> list[str]:
 
 def respuesta_miente(raiz: Path, resumen: str, claves=()) -> list[str]:
     """Lo que la respuesta final dice del programa y no es verdad. `claves`: las contraseñas que da el proyecto."""
-    falsos = _cambios_a_medias(raiz, resumen)
+    falsos = _cambios_a_medias(raiz, resumen) + [f"el resumen dice {x}" for x in presume(raiz, resumen)]
     h = _hechos(raiz)
     if not h:
         return falsos
@@ -195,10 +196,11 @@ def respuesta_miente(raiz: Path, resumen: str, claves=()) -> list[str]:
 def readme_miente(raiz: Path, inf, claves=()) -> None:
     readmes = [p for p in sorted(raiz.glob("*.md")) if re.match(r"(?i)(?:readme|leeme|léeme)\b", p.name)]
     h = _hechos(raiz) if readmes else None
-    if not h:
-        return
     for readme in readmes:
         texto = _leer(readme)
+        inf.errores += [f"{readme.name}: dice {x}. Corrige el README, o haz de verdad lo que dice." for x in presume(raiz, texto)]
+        if not h:
+            continue
         if base := _base_que_no_es(raiz, texto, h):
             inf.errores.append(f"{readme.name}: dice que los datos están en «{base}», pero el programa usa «{', '.join(h.usadas[:3])}». "
                                "Quien haga su copia o los borre siguiendo el README toca un archivo que no es: corrige el README.")

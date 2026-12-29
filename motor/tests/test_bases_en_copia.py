@@ -145,6 +145,25 @@ class Protegido(Base):
         self.assertEqual(self.foto(), self.antes, "lo del usuario no se toca")
         return r.stdout.split()
 
+    def test_el_temporal_del_motor_dentro_del_proyecto_es_de_verdad(self):
+        # En una misión TEMP es .agente/tmp: desviado, un programa externo no veía lo que se guardaba ahí
+        self.temporal = self.proyecto / ".agente" / "tmp"
+        self.temporal.mkdir(parents=True)
+        self.antes = self.foto()
+        self.assertEqual(self.correr('''
+            import tempfile
+            leer = ["cmd", "/c", "type"] if os.name == "nt" else ["cat"]
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / "x.txt").write_text("visto")
+                with sqlite3.connect(Path(d) / "x.db") as con:
+                    con.execute("CREATE TABLE t (n)")
+                con.close()
+                print(subprocess.run([*leer, str(Path(d) / "x.txt")], capture_output=True, text=True).stdout)
+                print(subprocess.run([*leer, str(Path(d) / "x.db")], capture_output=True).returncode)
+            (P / "ajustes.json").write_text("cambiado")
+            print((P / "ajustes.json").read_text())
+        '''), ["visto", "0", "cambiado"])
+
     def test_abrir_para_escribir(self):
         self.assertEqual(self.correr('''
             with open(P / "ajustes.json", "w") as f:

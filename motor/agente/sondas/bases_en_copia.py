@@ -134,7 +134,11 @@ class _Copia:
         self.dentro = os.path.realpath(copia)
         self.proyecto = os.path.realpath(original) if original else ""
         self.temporal = os.path.realpath(tempfile.gettempdir())
-        libres = [sys.prefix, sys.base_prefix, sys.exec_prefix, os.environ.get("SONDA_SALIDA"), os.environ.get("SONDA_CAPTURA")]
+        # El temporal del motor dentro del proyecto (.agente/tmp) no guarda datos de nadie: desviado, un programa
+        # externo (git, node) no veía lo que el probado dejaba ahí y la prueba fallaba sola.
+        borrador = bool(self.proyecto) and self.en(self.temporal, os.path.join(self.proyecto, ".agente"))
+        self.borrador = self.temporal if borrador else ""
+        libres =[sys.prefix, sys.base_prefix, sys.exec_prefix, os.environ.get("SONDA_SALIDA"), os.environ.get("SONDA_CAPTURA")]
         try:
             import site
             libres.append(site.getuserbase())
@@ -179,8 +183,12 @@ class _Copia:
             return True
         return any(self.en(real, r) for r in self.libres)
 
+    def a_mano(self, real: str) -> bool:
+        """En la copia o en el temporal del motor: se usa tal cual."""
+        return self.en(real, self.dentro) or self.en(real, self.borrador)
+
     def protegida(self, real: str) -> bool:
-        return not self.en(real, self.dentro) and (self.del_proyecto(real) is not None or not self.libre(real))
+        return not self.a_mano(real) and (self.del_proyecto(real) is not None or not self.libre(real))
 
     def redirige(self, real: str) -> bool:
         """Si escribir en «real» tiene que ir a la copia."""
@@ -648,7 +656,7 @@ class _Copia:
         """La base que se abre en lugar de «ruta» (la misma si ya está en la copia)."""
         def calcular():
             real = os.path.realpath(ruta)
-            if self.en(real, self.dentro) or (self.del_proyecto(real) is None and self.libre(real)):
+            if self.a_mano(real) or (self.del_proyecto(real) is None and self.libre(real)):
                 return ruta
             return self.duplicar(real)
 

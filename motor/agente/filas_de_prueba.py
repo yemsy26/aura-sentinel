@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -69,20 +70,26 @@ def _en_la_base(p: Path, textos: list[str]) -> list[tuple[str, str, int]]:
     return res
 
 
-def filas_de_prueba(raiz: Path) -> list[tuple[str, str, str, int, Path]]:
-    """[(base, tabla, texto, veces, prueba que lo escribe)]. El texto que también está en el programa no cuenta: puede ser suyo."""
-    bases = [p for p in archivos(raiz, ".db", ".sqlite", ".sqlite3") if es_base(relativa(p, raiz))][:TOPE_BASES]
-    if not bases:
-        return []
+def _solo_en_pruebas(raiz: Path, *exts: str) -> dict[str, Path]:
+    """{texto: prueba que lo escribe} de los textos que las pruebas tienen y los archivos `exts` del programa no."""
     de_prueba: dict[str, Path] = {}
     for p in archivos(raiz, ".py"):
         if es_prueba(p, raiz):
             for texto in _literales(p):
                 de_prueba.setdefault(texto, p)
     if not de_prueba:
+        return {}
+    programa = "\n".join(_leer(p) for p in archivos(raiz, *exts) if not es_prueba(p, raiz))
+    return {t: p for t, p in de_prueba.items() if t not in programa}
+
+
+def filas_de_prueba(raiz: Path) -> list[tuple[str, str, str, int, Path]]:
+    """[(base, tabla, texto, veces, prueba que lo escribe)]. El texto que también está en el programa no cuenta: puede ser suyo."""
+    bases = [p for p in archivos(raiz, ".db", ".sqlite", ".sqlite3") if es_base(relativa(p, raiz))][:TOPE_BASES]
+    if not bases:
         return []
-    programa = "\n".join(_leer(p) for p in archivos(raiz, ".py", ".html", ".js", ".sql", ".json", ".csv") if not es_prueba(p, raiz))
-    suyos = sorted(t for t in de_prueba if t not in programa)
+    de_prueba = _solo_en_pruebas(raiz, ".py", ".html", ".js", ".sql", ".json", ".csv")
+    suyos = sorted(de_prueba)
     return [(relativa(p, raiz), tabla, texto, veces, de_prueba[texto]) for p in bases for tabla, texto, veces in _en_la_base(p, suyos)]
 
 
@@ -203,6 +210,80 @@ def correr_vigilando(raiz: Path, cmd: list[str], segundos: int, env: dict, ignor
         return codigo, salida, escritas, a_salvo
     finally:
         shutil.rmtree(aparte, ignore_errors=True)
+
+
+# Los datos que no van en una base: unas pruebas reescribían data/biblioteca.json con su biblioteca de mentira (4.13.73).
+EXT_ARCHIVO = (".json", ".csv", ".txt", ".dat", ".xml", ".pkl", ".pickle", ".xlsx", ".yml", ".yaml")
+CARPETAS_DE_DATOS = {"data", "datos", "instance", "storage", "almacen"}
+NO_ES_DATO = re.compile(r"(?i)(?:^|[_\-.])(?:tests?|pruebas?|tmp|temp|logs?|cache)(?:[_\-.]|$)")
+TOPE_ARCHIVO = 5_000_000
+_HACE_MUCHO = 946_684_800  # año 2000: quien escriba después cambia la hora aunque deje lo mismo dentro
+
+
+def _archivos_de_datos(donde: Path) -> dict[str, Path]:
+    """Donde el programa guarda sus datos: en una carpeta de datos, o con el nombre escrito en su código."""
+    programa = "\n".join(_leer(p) for p in archivos(donde, ".py") if not es_prueba(p, donde))
+    res = {}
+    for p in archivos(donde, *EXT_ARCHIVO):
+        carpetas = [c.lower() for c in p.relative_to(donde).parts[:-1]]
+        if es_prueba(p, donde) or NO_ES_DATO.search(p.stem) or any(c.startswith(".") or NO_ES_DATO.search(c) for c in carpetas):
+            continue
+        if CARPETAS_DE_DATOS.isdisjoint(carpetas) and not re.search(rf"(?<![\w\-]){re.escape(p.name)}(?!\w)", programa):
+            continue
+        try:
+            if p.stat().st_size <= TOPE_ARCHIVO:
+                res[p.relative_to(donde).as_posix()] = p
+        except OSError:
+            pass
+    return res
+
+
+def foto_de_archivos(donde: Path) -> dict[str, bytes]:
+    """{ruta: contenido} de los archivos de datos antes de las pruebas. Les atrasa la hora: `donde` tiene que ser una copia."""
+    foto = {}
+    for nombre, p in _archivos_de_datos(donde).items():
+        try:
+            foto[nombre] = p.read_bytes()
+            os.utime(p, (_HACE_MUCHO, _HACE_MUCHO))
+        except OSError:
+            pass
+    return foto
+
+
+def archivos_escritos(donde: Path, antes: dict[str, bytes]) -> str:
+    """El error para quien programa si las pruebas tocaron los archivos de datos; "" si no los tocaron."""
+    textos = [(t, {t.encode("utf-8", "replace"), json.dumps(t)[1:-1].encode()})  # en JSON los acentos van escapados
+              for t in sorted(_solo_en_pruebas(donde, ".py", ".html", ".js", ".sql"), key=lambda t: (" " not in t, t))]
+
+    def de_prueba(contenido: bytes) -> str | None:
+        """El primer texto de las pruebas que está como dato; como clave («"autor":») no dice nada de quién lo escribió."""
+        return next((t for t, formas in textos
+                     if any(f in contenido and re.search(re.escape(f) + rb"""(?!["']?\s*:)""", contenido) for f in formas)), None)
+
+    tocados = [f"{nombre}: lo borran" for nombre in antes if not (donde / nombre).is_file()]
+    sucio = None
+    for nombre, p in _archivos_de_datos(donde).items():
+        try:
+            contenido, hora = p.read_bytes(), p.stat().st_mtime
+        except OSError:
+            continue
+        era = antes.get(nombre)
+        if era is not None and contenido != era:
+            tocados.append(f"{nombre}: lo reescriben")
+        elif (era is None or abs(hora - _HACE_MUCHO) > 2) and de_prueba(contenido) is not None:
+            tocados.append(f"{nombre}: lo crean" if era is None else f"{nombre}: lo vuelven a escribir")
+        else:
+            continue
+        if sucio is None and era is not None and (texto := de_prueba(era)) is not None:
+            sucio = (nombre, texto)
+    if not tocados:
+        return ""
+    ya = (f" Además, {sucio[0]} ya tenía «{sucio[1]}», un texto que escriben las pruebas: comprueba si es un dato de prueba "
+          "que quedó ahí, y no borres los que no lo sean.") if sucio else ""
+    return (f"Las pruebas escriben en los archivos de datos del programa ({'; '.join(tocados[:4])}). Las corrí sobre una copia, "
+            "así que tus datos no cambiaron, pero cada vez que alguien las ejecute los sobrescribirá. Haz que las pruebas usen "
+            "un archivo aparte: cambia la ruta por una temporal ANTES de que el programa lea o guarde, y comprueba que el "
+            "programa usa esa ruta y no una fija." + ya)
 
 
 def _veces(p: Path, texto: str) -> int | None:

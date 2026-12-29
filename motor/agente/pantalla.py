@@ -16,7 +16,7 @@ from . import app_tauri, config, ecosistemas, llm
 from .cuentas_web import con_que_entrar, cuentas_de_la_base
 from .estilo_web import sin_formato
 from .proteccion import entorno_protegido
-from .proyecto import archivos, cola, correr_texto, ignorado, relativa
+from .proyecto import archivos, cola, copia_de_trabajo, correr_texto, ignorado, importa, relativa
 from .recorrido_web import BOTON_ENTRAR, FRENO_ENTRAR, LOGIN_RUTA, entrar_con_navegador
 from .verificacion import (
     SIN_COPIA,
@@ -24,9 +24,7 @@ from .verificacion import (
     Silencioso,
     accesos_del_proyecto,
     canal_navegador,
-    copia_de_trabajo,
     entrada_python,
-    importa,
     sin_copia,
 )
 

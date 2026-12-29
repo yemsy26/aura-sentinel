@@ -99,6 +99,71 @@ class Registro(Base):
         self.assertEqual(self.quitadas(), [])
 
 
+HUMEDAD = "def test_humedad_reduce_fuego():\n    baja, alta = quemar(0), quemar(1)\n{}\n"
+FUEGO = "FAILED test_fuego.py::test_humedad_reduce_fuego - assert 1 < 1\n1 failed in 0.10s\n"
+PASA = "1 passed in 0.10s\n"
+
+
+class Aflojadas(Base):
+    """m4344: `assert alta < baja` fallaba, se cambió a `<=` y la misión cerró TERMINADO."""
+    anotar = Registro.anotar
+
+    def cambio(self, antes, despues):
+        """Lo que se dice de la prueba tras fallar con `antes`, cambiar a `despues` y pasar."""
+        self.poner(HUMEDAD.format(antes), "test_fuego.py")
+        self.anotar(FUEGO, 1, "python -m pytest -q")
+        self.poner(HUMEDAD.format(despues), "test_fuego.py")
+        self.anotar(PASA, 0, "python -m pytest -q")
+        dichas = pruebas_rotas.aflojadas(self.dir, self.dir / ".agente")
+        pruebas_rotas.olvidar(self.dir / ".agente")
+        for d in dichas:
+            self.assertTrue(d.startswith("test_humedad_reduce_fuego (test_fuego.py): "), d)
+        return "".join(d.split(": ", 1)[1] for d in dichas)
+
+    def test_cambios_que_exigen_menos(self):
+        for antes, despues, que in [
+                ("    assert alta < baja", "    assert alta <= baja", "sean iguales"),
+                ("    assert baja > alta", "    assert baja >= alta", "sean iguales"),
+                ("    assert alta == 3", "    assert alta <= 3", "valor exacto"),
+                ("    assert alta == 200", "    assert alta in (200, 302)", "valor exacto"),
+                ("    assert alta == 3", "    assert alta == 3 or alta == 4", "alternativa"),
+                ("    assert alta < baja", "    assert True", "siempre se cumple"),
+                ("    assert alta < baja\n    assert alta >= 0", "    assert alta >= 0", "menos cosas (2 → 1)"),
+                ("    assert alta < baja", "    pytest.skip('a veces empata')", "se salta")]:
+            with self.subTest(despues=despues):
+                self.assertIn(que, self.cambio(antes, despues))
+
+    def test_cambios_que_no_exigen_menos(self):
+        for antes, despues in [
+                ("    assert alta < baja", "    assert alta < baja"),
+                ("    assert alta == 400", "    assert alta == 302"),  # otro valor esperado, igual de estricto
+                ("    assert alta <= baja", "    assert alta < baja"),
+                ("    assert alta < baja\n    assert alta >= 0", "    assert alta < baja and alta >= 0"),
+                ("    assert alta == 0", "    assert alta == 1\n    assert baja >= 0")]:
+            with self.subTest(despues=despues):
+                self.assertEqual(self.cambio(antes, despues), "")
+
+    def test_devolverla_a_como_estaba(self):
+        self.poner(HUMEDAD.format("    assert alta < baja"), "test_fuego.py")
+        self.anotar(FUEGO, 1, "python -m pytest -q")
+        self.poner(HUMEDAD.format("    assert alta <= baja"), "test_fuego.py")
+        self.anotar(FUEGO, 1, "python -m pytest -q")  # sigue fallando: manda lo que comprobaba la primera vez
+        self.anotar(PASA, 0, "python -m pytest -q")
+        self.assertTrue(pruebas_rotas.aflojadas(self.dir, self.dir / ".agente"))
+        self.poner(HUMEDAD.format("    assert alta < baja"), "test_fuego.py")
+        self.anotar(PASA, 0, "python -m pytest -q")
+        self.assertEqual(pruebas_rotas.aflojadas(self.dir, self.dir / ".agente"), [])
+        self.assertEqual(pruebas_rotas._leer(self.dir / ".agente"), {})  # arreglada de verdad, se olvida
+
+    def test_registro_de_una_version_anterior(self):
+        self.poner(DOS)
+        (self.dir / ".agente").mkdir()
+        (self.dir / ".agente" / pruebas_rotas.ARCHIVO).write_text('{"test_taller::test_entregar_orden": 1}', encoding="utf-8")
+        self.assertEqual(pruebas_rotas.aflojadas(self.dir, self.dir / ".agente"), [])
+        self.poner(ALTA)
+        self.assertEqual(pruebas_rotas.quitadas(self.dir, self.dir / ".agente"), QUITADA)
+
+
 class ConHerramientas(Base):
     def setUp(self):
         super().setUp()
@@ -115,6 +180,14 @@ class ConHerramientas(Base):
         self.assertEqual(self.h.pruebas_quitadas(), QUITADA)
         self.h.nueva_tarea(texto="haz otra cosa")
         self.assertEqual(self.h.pruebas_quitadas(), [])
+
+    def test_aflojarla_se_dice_sin_esperar_a_correrla(self):
+        self.poner(DOS.replace("(400, 302)", "(int('400'), 302)"))
+        self.h.ejecutar(CORRER)
+        self.h.escribir("test_taller.py", DOS.replace("assertEqual(400, 302)", "assertLessEqual(int('400'), 999)"))
+        self.assertIn("has aflojado pruebas que fallaban: test_entregar_orden (test_taller.py): ya no exige el valor exacto",
+                      self.h.aviso_quitadas())
+        self.assertEqual(self.h.aviso_quitadas(), "")
 
     def test_verificar_lo_apunta_y_lo_dice(self):
         self.h.escribir("test_taller.py", DOS)  # verificar solo ejecuta lo que ha escrito Aura
@@ -143,6 +216,15 @@ class EnElBucle(Base):
         self.assertIn("has quitado o renombrado pruebas", str(LLMGrabador.recibido))
         self.assertIn("pruebas que fallaban y ya no existen", r)
         self.assertIn("test_entregar_orden", r)
+
+    def test_aflojada_tambien_la_lee_el_usuario(self):
+        afloja = llamada("escribir", ruta="test_taller.py", contenido=DOS.replace("self.assertEqual(400, 302)", "pass"))
+        r = self.correr([self.ESCRIBE, self.CORRE, afloja, self.CORRE, TEXTO, TEXTO, TEXTO])
+        self.assertIn("has aflojado pruebas que fallaban", str(LLMGrabador.recibido))
+        self.assertIn("pruebas que fallaban y se aflojaron: test_entregar_orden", r)
+        r = self.correr([self.ESCRIBE, self.CORRE, afloja, *[self.OTRA] * 5])
+        self.assertIn("Detenido", r)
+        self.assertIn("pruebas que fallaban y se aflojaron: test_entregar_orden", r)
 
     def test_tambien_si_se_corta(self):
         r = self.correr([self.ESCRIBE, self.CORRE, self.QUITA, *[self.OTRA] * 5])

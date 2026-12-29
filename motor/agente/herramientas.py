@@ -83,6 +83,7 @@ from .proyecto import IGNORAR, VIEJOS, archivos, carpeta_vacia, correr, es_codig
 from .restricciones import Base, mensaje_bloqueo
 from .verificacion import (
     LANZADOR,
+    REPARTE_ARGUMENTOS,
     borrados_fuera,
     chequeo_rapido,
     con_call,
@@ -94,6 +95,7 @@ from .verificacion import (
     ordenes_bat,
     pip_sin_comillas,
     pytest_sin_instalar,
+    repartir_argumentos,
     verificar,
 )
 
@@ -481,6 +483,7 @@ class Herramientas:
         self.memoria = None  # memoria_stratum.Memoria si está activada
         self.sin_hacer: list[tuple[Path, list]] = []  # editar que no encontró su texto, hasta el siguiente paso_hecho
         self.quitadas_avisadas: set[str] = set()  # pruebas quitadas mientras fallaban, ya dichas al modelo
+        self.flojas_avisadas: set[str] = set()
         self.corridos: set[Path] = set()  # los .py que corrieron con exit=0 en la tarea
         self.ofrecidos: set[Path] = set()  # los que ya se le ofreció guardar antes de borrarlos
 
@@ -495,6 +498,7 @@ class Herramientas:
         self.evidencia.clear()
         self.sin_hacer.clear()
         self.quitadas_avisadas.clear()
+        self.flojas_avisadas.clear()
         self.no_existen.clear()
         self.leido_web.clear()
         self.vistas.clear()
@@ -1280,11 +1284,18 @@ class Herramientas:
         """Las pruebas que se quitaron mientras fallaban (pruebas_rotas.py, m4334)."""
         return pruebas_rotas.quitadas(self.raiz, self.dir_agente)
 
+    def pruebas_aflojadas(self) -> list[str]:
+        """Las pruebas que fallaban y ahora exigen menos (pruebas_rotas.py, m4344)."""
+        return pruebas_rotas.aflojadas(self.raiz, self.dir_agente)
+
     def aviso_quitadas(self) -> str:
-        """El aviso al modelo, una vez por prueba quitada."""
+        """El aviso al modelo, una vez por prueba quitada o aflojada."""
         nuevas = [p for p in self.pruebas_quitadas() if p not in self.quitadas_avisadas]
         self.quitadas_avisadas.update(nuevas)
-        return pruebas_rotas.AVISO.format(", ".join(nuevas[:6])) if nuevas else ""
+        flojas = [p for p in self.pruebas_aflojadas() if p not in self.flojas_avisadas]
+        self.flojas_avisadas.update(flojas)
+        return ((pruebas_rotas.AVISO.format(", ".join(nuevas[:6])) if nuevas else "")
+                + (pruebas_rotas.AVISO_FLOJA.format("; ".join(flojas[:6])) if flojas else ""))
 
     def _aviso_venv(self) -> str:
         if not (self.raiz / ".venv" / "Scripts").is_dir() or self._venv():
@@ -1650,7 +1661,13 @@ class Herramientas:
         previo = self.ruta(nombre)
         anterior = previo.read_text(encoding="utf-8", errors="replace") if previo.is_file() else ""
         comandos, conservado = conservar_del_bat(anterior, comandos, self.raiz)
-        lineas = ["@echo off", "setlocal EnableExtensions", "chcp 65001 >nul", 'cd /d "%~dp0"',
+        cambiados = []  # m4341: «python main.py %1» tiraba --ejecutar y --deshacer
+        if not REPARTE_ARGUMENTOS.search("\n".join(map(str, comandos))):
+            pys, carpeta = archivos(self.raiz, ".py"), previo.parent
+            for k, c in enumerate(comandos):
+                comandos[k], perdidos = repartir_argumentos(str(c), carpeta, pys)
+                cambiados += perdidos
+        lineas =["@echo off", "setlocal EnableExtensions", "chcp 65001 >nul", 'cd /d "%~dp0"',
                   'set "PYTHONUTF8=1"',  # tildes y símbolos sin error aunque la salida vaya a un archivo o una tubería
                   f"title {texto_bat(Path(nombre).stem)}", 'set "RC=0"']
         lineas += [f"echo {texto_bat(t)}" for t in str(descripcion or "").splitlines() if t.strip()]
@@ -1706,6 +1723,9 @@ class Herramientas:
             else:
                 aviso = (" OJO: lanza pytest dentro de un entorno virtual y nada lo instala (verificar lo dará como error): "
                          "instálalo en el .bat, con el mismo Python que lo lanza, antes de lanzarlo.")
+        if cambiados:
+            opciones = ", ".join(sorted({o for _, lista in cambiados for o in lista})) or "varios valores"
+            aviso += f" Cambié `%1` por `%*`: el programa acepta más ({opciones}) y con `%1` se perdían."
         if conservado:
             aviso += f" Conservé lo que el anterior ya hacía: {', '.join(conservado)} (si de verdad sobra, quítalo con editar)."
         return (f"OK creado: {self.rel(p)} ({total} pasos{', con .venv' if usar_venv else ''}). "
@@ -2264,10 +2284,10 @@ class Herramientas:
         self.vigia.contestado(pregunta, respuesta)
         return f"Respuesta del usuario: {respuesta}" if respuesta else "El usuario no respondió: elige la opción más razonable."
 
-    def revisar_cmd(self, requisitos: str = "", enfoque: str = "") -> str:
+    def revisar_cmd(self, requisitos: str = "", enfoque: str = "", pedido: str = "") -> str:
         if not self.revisar_cb:
             return "Revisión no disponible (sin conexión con el modelo)."
-        texto, _ = self.revisar_cb(requisitos, enfoque)
+        texto, _ = self.revisar_cb(requisitos, enfoque, pedido)
         return texto
 
     def guia(self, tema: str) -> str:

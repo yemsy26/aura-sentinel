@@ -132,6 +132,7 @@ class Agente:
         if not modelo:
             raise cliente.ErrorLLM("No hay ningún LLM cargado. Ejecuta cargar_modelo.bat (o carga uno en Bionic/LM Studio).")
         self.llm = cliente.LLM(base, modelo, ventana, cfg)
+        self.llm.avisar = lambda texto: self._salida("aviso", texto)
         max_chars = cfg["max_chars_resultado"] or max(2500, min(12000, int(ventana * 0.2)))
         confirmar = (lambda c: True) if not cfg["confirmar_peligrosos"] else self._confirmar if interactivo else None
         self.h = Herramientas(raiz, max_chars, cfg["timeout_comando"], confirmar)
@@ -160,6 +161,7 @@ class Agente:
         self._entorno_avisado = self._sin_probar_avisado = False
         self._respuesta_avisada = False
         self._cifras_avisadas: set[str] = set()  # contradicciones de pruebas ya devueltas al modelo (una vez cada una)
+        self._firmes_avisados: set[str] = set()  # lo que el motor vio al usar el programa, devuelto ya al modelo
         self.revisiones = 0
         self.sin_revisor = False  # el revisor no contestó en esta tarea: el cierre lo dice
         self._nativas = False  # el modelo ya ha hecho alguna llamada nativa
@@ -534,6 +536,7 @@ class Agente:
         else:
             self.requeridos = nuevos
             self._entorno_avisado = self._sin_probar_avisado = self._respuesta_avisada = False
+            self._firmes_avisados = set()
         if max_pasos is None and en_curso.seguimiento(self.ctx.tarea) != "":
             en_curso.guardar(self.h.dir_agente, self.ctx.tarea, self.ctx.anadidos, self.requeridos, self.ctx.lecciones)
         por_aprobar = self.revisar_plan and max_pasos is None and self.responder is not None and not sigue
@@ -780,6 +783,8 @@ class Agente:
         perdidas = previos.perdidas(filas_cambiadas(self.h.raiz, previos.filas))
         quitadas = self.h.pruebas_quitadas()
         ojo = f"[OJO: pruebas que fallaban y ya no existen: {', '.join(quitadas[:4])}.]\n" if quitadas else ""
+        if flojas := self.h.pruebas_aflojadas():
+            ojo += f"[OJO: pruebas que fallaban y se aflojaron: {'; '.join(flojas[:4])}.]\n"
         return self.h.vigia.para_el_cierre(perdidas) + bloque_de_datos({}, perdidas, previos.copias) + ojo
 
     def _datos(self) -> str:
@@ -808,7 +813,8 @@ class Agente:
         return [p for p in (self._hechos_de_pruebas() or {}).get("vaciadas", []) if tocada(p)]
 
     def _sin_probar(self, clave: str = "sin_probar") -> list[str]:
-        """Lo que la última verificación, si está al día, no pudo probar: la venta, un rol, lo de dentro de la web."""
+        """Una lista de hechos de la última verificación, si está al día: lo que no pudo probar (la venta, un rol, lo de dentro
+        de la web) o, con clave «firmes», lo que vio fallar al usar el programa."""
         v = self.h.verificacion
         if v["paso"] < self.h.paso_escritura or v["paso"] < self.inicio_tarea:
             return []
@@ -848,6 +854,9 @@ class Agente:
         if quitadas := self.h.pruebas_quitadas():
             pendientes.append("pruebas que fallaban y ya no existen (quitadas o renombradas), así que lo que comprobaban "
                               "puede seguir roto: " + ", ".join(quitadas[:4]))
+        if flojas := self.h.pruebas_aflojadas():
+            pendientes.append("pruebas que fallaban y ahora exigen menos, así que lo que comprobaban puede seguir roto: "
+                              + "; ".join(flojas[:4]))
         if self.h.paso_escritura >= self.inicio_tarea and self._mtime_codigo() > 0:
             v = self.h.verificacion
             if v["paso"] < self.h.paso_escritura or v["paso"] < self.inicio_tarea:
@@ -856,13 +865,14 @@ class Agente:
                 pendientes.append(f"verificar deja {v['errores']} error(es) sin resolver: " + " | ".join(pendientes_de_verificar(v["informe"])))
             else:
                 bien.append("verificar sin errores")
+            pendientes += self._sin_probar("firmes")[:3]  # aunque el revisor lo diera por bueno
             sin = self._sin_probar()[:4] + self._sin_probar("sin_probar_servidor")[:2]  # lo del servidor se dice, no se rechaza
             pendientes += [f"el motor no pudo probar {x}" for x in sin]
             pruebas = self._hechos_de_pruebas()
             if pruebas:
                 if pruebas.get("fallan"):
                     pendientes.append(f"pruebas: {pruebas['fallan']} fallan y {pruebas.get('pasan', 0)} pasan")
-                elif pruebas.get("corridas") and pruebas.get("pasan"):
+                elif pruebas.get("corridas") and pruebas.get("pasan") and not pruebas.get("ajenas"):
                     con = f" con {c}" if (c := self.h.entorno_usado()) else ""
                     saltan = f" ({s} saltadas, sin comprobar)" if (s := pruebas.get("saltadas")) else ""
                     bien.append((f"{pruebas['pasan']} pruebas pasan{con}" if pruebas["pasan"] != 1 else f"1 prueba pasa{con}") + saltan)
@@ -964,13 +974,15 @@ class Agente:
                           "llama a terminar; si falta algo, complétalo y luego termina.]")
         return aviso
 
-    def _revisar(self, requisitos: str = "", enfoque: str = "") -> tuple[str, bool]:
+    def _revisar(self, requisitos: str = "", enfoque: str = "", pedido: str = "") -> tuple[str, bool]:
         self.revisiones += 1
         self._salida("nota", "(revisión independiente del código en curso...)", "gris")
         parte = self.requisitos_parte and self.requisitos_parte + "".join(  # ctx.peticion ya trae lo añadido
             f"\n\nDESPUÉS EL USUARIO AÑADIÓ: {t[:700]}" for t in self.indicadas[-3:])
-        texto, ok = revisar(self.llm, self.h.raiz, requisitos or parte or self.ctx.peticion(),
-                            self.h.verificacion["informe"], enfoque, self.h.evidencia_texto(),
+        tarea = "\n\nEL USUARIO PIDE REVISAR: ".join(filter(None, (parte or self.ctx.peticion(), pedido)))
+        # lo que escribe el agente (requisitos, enfoque) orienta la revisión; lo exigido es solo lo del usuario
+        texto, ok = revisar(self.llm, self.h.raiz, tarea, self.h.verificacion["informe"],
+                            "\n".join(filter(None, (requisitos, enfoque))), self.h.evidencia_texto(),
                             self.h.veto_borrado(self.autonomo))
         self.sin_revisor = texto == SIN_RESPUESTA
         if not self.sin_revisor:  # una respuesta vacía no queda anotada como revisión aprobada
@@ -1028,6 +1040,11 @@ class Agente:
                 return "RECHAZADO: la verificación automática encontró errores:\n" + informe
         elif escribio and self.h.verificacion["errores"] > 0:
             return "RECHAZADO: la última verificación tiene errores sin corregir:\n" + self.h.verificacion["informe"]
+        if escribio and (vistos := [f for f in self._sin_probar("firmes") if f not in self._firmes_avisados]):
+            self._firmes_avisados.update(vistos)  # una vez: si es así a propósito, la segunda pasa y queda en el estado
+            return ("RECHAZADO: el motor usó el programa y vio esto:\n- " + "\n- ".join(vistos[:3]) + "\nCompruébalo usándolo "
+                    "(ejecutar o ver_pantalla), no leyendo el código. Si es un fallo, arréglalo, verifica y vuelve a llamar a "
+                    "terminar. Si es así a propósito, dilo en el resumen.")
         previa = self._revision_previa()
         # Lo que lee el revisor (también capabilities/*.json o tauri.conf.json) no cambió desde que pidió cambios. Si la
         # revisión es de esta tarea (también un revisar a mano), terminar sin tocar nada la ignoraba.

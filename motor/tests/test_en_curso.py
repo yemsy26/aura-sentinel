@@ -98,6 +98,20 @@ class MismoProceso(Base):
         self.assertIn("Haz un programa. xxx", peticion)
         self.assertIn("añade un botón para salir", peticion)
 
+    def test_lo_que_anota_el_agente_no_se_vuelve_peticion_del_usuario(self):
+        a = self.agente()
+        self.pedir(a, MANDATO, FIN)
+        a.llm.chat = mock.Mock(return_value=APROBADO)
+        (self.dir / "main.py").write_text("print(1)\n", encoding="utf-8")
+        a._revisar("El empleado no puede ver las cuotas", "seguridad de roles", "mira la pantalla de cobros")
+        texto = a.llm.chat.call_args.args[0][1]["content"]
+        peticion, notas = texto.split("FÍJATE ESPECIALMENTE EN", 1)
+        self.assertIn(MANDATO, peticion)
+        self.assertIn("EL USUARIO PIDE REVISAR: mira la pantalla de cobros", peticion)
+        self.assertNotIn("El empleado no puede ver las cuotas", peticion)
+        self.assertIn("NO son requisitos del usuario", notas)
+        self.assertIn("El empleado no puede ver las cuotas\nseguridad de roles", notas)
+
     def test_una_orden_nueva_sustituye_la_tarea(self):
         a = self.agente()
         self.pedir(a, MANDATO, FIN)
