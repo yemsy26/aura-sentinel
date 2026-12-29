@@ -6,6 +6,7 @@ clics enviados, los últimos textos dibujados y si la última pantalla era de un
 Con SONDA_CAPTURA=ruta.png guarda la última pantalla antes de cerrar (y sus colores/brillo en 'captura') y anota el
 texto de Font.render que se dibuja medio fuera de la pantalla ('textos_cortados').
 Con SONDA_BOTONES=1 no juega al azar: pulsa cada botón con el ratón (pygame_botones.py) y lo cuenta en 'botones'."""
+import builtins
 import hashlib
 import json
 import os
@@ -369,6 +370,19 @@ if BOTONES:
     pygame_botones.instalar()
     pygame.draw.rect = _anotando_rect(pygame.draw.rect)
 
+# Menú de consola delante del juego: se elige la primera opción una vez, para poder jugarlo (fuego, m4350).
+_input, _pedidos = builtins.input, []
+
+
+def _entrada_menu(prompt=""):
+    _pedidos.append(str(prompt))
+    if len(_pedidos) == 1 and re.search(r"(?i)opci[oó]n|elig|elij|selecciona|option|choice|choose", str(prompt)):
+        print(f"{prompt}1")
+        return "1"
+    return _input(prompt)  # sin teclado: EOFError
+
+
+builtins.input = _entrada_menu
 resultado = {"error": None}
 try:
     runpy.run_path(destino, run_name="__main__")
@@ -384,7 +398,8 @@ resultado.update(frames=estado["frames"], segundos=round(t, 1), ms_por_frame=rou
                  termino_por_quit=estado["quit_enviado"], captura=estado["captura"], textos_cortados=textos_cortados(),
                  teclas={n: estado["teclas"][n] for n in TECLAS.values() if n in estado["teclas"]}, clics=estado["clics"], textos=list(ULTIMOS_TEXTOS)[-4:],
                  un_color=bool(ultima) and ultima == ultima[:3] * (len(ultima) // 3),
-                 driver=os.environ.get("SDL_VIDEODRIVER"), visto=visto())
+                 driver=os.environ.get("SDL_VIDEODRIVER"), visto=visto(), pide_datos=bool(_pedidos))
 if BOTONES:
     resultado["botones"] = pygame_botones.resultado()
-print("SONDA " + json.dumps(resultado, ensure_ascii=False), flush=True)
+# Línea aparte: un input() deja su texto sin salto de línea y la marca quedaba pegada detrás.
+print("\nSONDA " + json.dumps(resultado, ensure_ascii=False), flush=True)

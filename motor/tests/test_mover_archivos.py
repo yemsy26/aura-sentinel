@@ -424,6 +424,13 @@ for f in sorted(Path(a.origen).rglob("*")):
         self.assertEqual(inf.errores, [])
         self.assertIn("reintentar un deshacer con un archivo en uso", "\n".join(inf.ok))
 
+    def test_deshacer_tras_borrar_las_carpetas_vaciadas(self):
+        crea = "        Path(origen).parent.mkdir(parents=True, exist_ok=True)\n"
+        programa = (ORGANIZADOR % BIEN).replace(crea, crea.replace("Path(origen)", "Path(nuevo)"))
+        errores = "\n".join(self.probar({"main.py": programa}).errores)
+        self.assertIn("carpetas que quedaron vacías", errores)
+        self.assertIn("carpetas vaciadas", "\n".join(self.probar({"main.py": ORGANIZADOR % BIEN}).ok))
+
     def test_guardar_con_temporal_no_es_mover_archivos(self):
         inf = self.probar({"main.py": "from pathlib import Path\ntmp = Path('a.tmp')\ntmp.write_text('x')\n"
                                       "tmp.rename('a.json')\n"})

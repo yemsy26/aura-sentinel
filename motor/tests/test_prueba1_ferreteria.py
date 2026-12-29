@@ -131,6 +131,23 @@ class HoraUtc(unittest.TestCase):
     def test_los_tests_no_cuentan(self):
         self.assertEqual(correr(hora_utc_sin_convertir, {"tests/test_a.py": MODELO_UTC, "templates/v.html": PLANTILLA}), [])
 
+    def test_conversion_que_no_convierte(self):
+        falsa = "<td>{{ v.fecha.replace(tzinfo=none).astimezone().strftime('%H:%M') }}</td>"
+        e = correr(hora_utc_sin_convertir, {"models.py": MODELO_UTC, "templates/v.html": falsa})
+        self.assertEqual(len(e), 1)
+        self.assertIn("no convierte nada", e[0])
+        filtro = MODELO_UTC + "def local(f):\n    return f.replace(tzinfo=None).astimezone()\n"
+        self.assertEqual(len(correr(hora_utc_sin_convertir, {"models.py": filtro, "templates/v.html": PLANTILLA})), 1)
+
+    def test_astimezone_de_un_campo_de_sqlite(self):
+        modelo = MODELO_UTC + 'URI = "sqlite:///datos.db"\n'
+        falsa = "<td>{{ v.fecha.astimezone().strftime('%H:%M') }}</td>"
+        self.assertEqual(len(correr(hora_utc_sin_convertir, {"models.py": modelo, "templates/v.html": falsa})), 1)
+        bien = modelo + "def local(f):\n    return f.replace(tzinfo=timezone.utc).astimezone()\n"
+        self.assertEqual(correr(hora_utc_sin_convertir, {"models.py": bien, "templates/v.html": falsa}), [])
+        ahora = modelo + "def hoy():\n    return datetime.now(timezone.utc).astimezone().date()\n"
+        self.assertEqual(correr(hora_utc_sin_convertir, {"models.py": ahora, "templates/v.html": "<p></p>"}), [])
+
 
 class InterfazDichaSinVer(unittest.TestCase):
     def _con(self, archivos, resumen, vistas):

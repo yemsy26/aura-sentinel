@@ -83,6 +83,7 @@ class ContextoMinimo(unittest.TestCase):
     def preparar(self, detectado, info=None):
         avisos = []
         with mock.patch.object(cargador, "ajustar") as ajustar, mock.patch.object(cargador, "sin_basalt"), \
+                mock.patch.object(cargador, "esperar_basalt", return_value=False), \
                 mock.patch.object(cargador, "info_modelo", return_value=info or {}):
             cargador.preparar(dict(self.CFG), avisos.append, lambda cfg: detectado)
         return ajustar, avisos

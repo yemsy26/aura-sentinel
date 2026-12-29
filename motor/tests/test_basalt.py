@@ -145,5 +145,59 @@ class NoCargarEncima(Servidor):
         ajustar.assert_called_once()
 
 
+class AunCargando(Servidor):
+    """Un pedido mandado con Basalt cargando su modelo ("starting") espera a que termine, no se da por perdido."""
+
+    def cargando(self):
+        f = fila(estado="starting")
+        rutas = {"/v1/models": {"data": [f]}}
+        return self.servir(rutas), f, rutas
+
+    def preparar(self, servidor: str, de_aura: str, al_esperar=None) -> list[str]:
+        avisos = []
+        cfg = {"servidor": servidor, "modelo": "auto", "carga": {"contexto_min": 16384}}
+        with mock.patch.object(llm, "BASALT", de_aura), mock.patch.object(llm, "SERVIDORES", [de_aura]), \
+                mock.patch.object(modelo.time, "sleep", side_effect=al_esperar):
+            modelo.preparar(cfg, avisos.append)
+        return avisos
+
+    def test_espera_a_que_termine_de_cargar(self):
+        for caso in ("el de Aura", "uno en otro puerto"):
+            with self.subTest(caso):
+                base, f, _ = self.cargando()
+                servidor, de_aura = ("auto", base) if caso == "el de Aura" else (base, "http://127.0.0.1:9")
+                avisos = self.preparar(servidor, de_aura, lambda _, f=f: f.update(status={"value": "loaded"}))
+                self.assertEqual(len(avisos), 1)
+                self.assertIn("cargando qwen4-35b-a3b-nvfp4", avisos[0])
+
+    def test_un_tropiezo_al_preguntar_no_corta_la_espera(self):
+        base, f, rutas = self.cargando()
+        respuesta = rutas["/v1/models"]
+
+        def volver():
+            f.update(status={"value": "loaded"})
+            rutas["/v1/models"] = respuesta
+
+        pasos = iter([rutas.clear, volver])
+        self.assertEqual(len(self.preparar("auto", base, lambda _: next(pasos)())), 1)
+
+    def test_si_se_apaga_a_media_carga_no_se_queda_esperando(self):
+        base, _, rutas = self.cargando()
+        with self.assertRaisesRegex(llm.ErrorLLM, "No responde"):
+            self.preparar("auto", base, lambda _: rutas.clear())
+
+    def test_si_no_termina_lo_dice(self):
+        base, _, _ = self.cargando()
+        with mock.patch.object(modelo, "ESPERA_BASALT", 0), self.assertRaisesRegex(llm.ErrorLLM, "sigue cargando"):
+            self.preparar("auto", base)
+
+    def test_si_falla_al_cargar_lo_dice_y_sigue_como_antes(self):
+        base, f, _ = self.cargando()
+        with mock.patch.object(modelo, "ajustar") as ajustar:
+            avisos = self.preparar("auto", base, lambda _: f.update(status={"value": "failed"}))
+        ajustar.assert_called_once()
+        self.assertTrue(any("no pudo cargar" in a for a in avisos), avisos)
+
+
 if __name__ == "__main__":
     unittest.main()

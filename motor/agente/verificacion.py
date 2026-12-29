@@ -758,6 +758,10 @@ def no_finitos_en_terminal(raiz: Path, rutas: list[Path], inf: Informe) -> None:
 
 GUARDA_UTC = re.compile(r"\bdatetime\.utcnow\b|\butcnow\(|\bnow\(\s*(?:tz\s*=\s*)?(?:datetime\.|dt\.)?(?:timezone|tz)\.utc\s*\)|\bCURRENT_TIMESTAMP\b|\bnow\(\s*UTC\s*\)")
 CONVIERTE_HORA = re.compile(r"astimezone|localtime|ZoneInfo|zoneinfo|pytz|tzlocal|dateutil|toLocale|Intl\.DateTimeFormat|babel|arrow|pendulum")
+# Parecen convertir y no cambian nada: una fecha sin zona ya se toma como hora local.
+QUITA_ZONA_Y_CONVIERTE = re.compile(r"replace\(\s*tzinfo\s*=\s*[Nn]one\s*\)\s*\.\s*astimezone\(\s*\)")
+ASTIMEZONE_DE_CAMPO = re.compile(r"\b\w+\.\w+\.astimezone\(\s*\)")
+PONE_ZONA = re.compile(r"tzinfo\s*=\s*(?![Nn]one\b)\w|\blocalize\(")
 
 
 def hora_utc_sin_convertir(raiz: Path, rutas: list[Path], inf: Informe) -> None:
@@ -768,13 +772,105 @@ def hora_utc_sin_convertir(raiz: Path, rutas: list[Path], inf: Informe) -> None:
     if guarda is None:
         return
     plantillas = {h: h.read_text(encoding="utf-8", errors="replace") for h in archivos(raiz, ".html", ".htm", ".jinja", ".j2")}
+    textos = {**py, **plantillas}
+    # SQLite devuelve las fechas sin zona: si además nada se la pone, `campo.astimezone()` no convierte.
+    sin_zona = any("sqlite" in x.lower() for x in py.values()) and not any(PONE_ZONA.search(x) for x in textos.values())
+    falsa = next((p for p, x in textos.items()
+                  if QUITA_ZONA_Y_CONVIERTE.search(x) or (sin_zona and ASTIMEZONE_DE_CAMPO.search(x))), None)
+    if falsa is not None:
+        inf.errores.append(f"{relativa(falsa, raiz)}: ese `astimezone()` no convierte nada: la fecha no lleva zona (se la quitas, o "
+                           f"SQLite la devolvió sin ella) y Python la toma como si ya fuera hora local, así que se sigue viendo la "
+                           f"hora que {relativa(guarda, raiz)} guarda en UTC. Ponle primero la zona: "
+                           "`f.replace(tzinfo=timezone.utc).astimezone().strftime(...)`, en un filtro de Jinja hecho en Python.")
+        return
     muestra = next((h for h, x in plantillas.items() if "strftime(" in x), None)
-    if muestra is None or any(CONVIERTE_HORA.search(x) for x in [*py.values(), *plantillas.values()]):
+    if muestra is None or any(CONVIERTE_HORA.search(x) for x in textos.values()):
         return
     inf.errores.append(f"{relativa(muestra, raiz)}: muestra con strftime una fecha que {relativa(guarda, raiz)} guarda en UTC y nada la "
                        "convierte a la hora local: quien la lee ve la hora de Greenwich (varias horas de diferencia). Convierte al "
                        "mostrar (con SQLite la fecha vuelve sin zona: `f.replace(tzinfo=timezone.utc).astimezone().strftime(...)`, "
                        "mejor en un filtro de Jinja) o guarda con `datetime.now()`.")
+
+
+LADOS_RECT = {"x", "y", "centerx", "centery", "left", "right", "top", "bottom"}
+NOMBRE_DT = re.compile(r"(?i)^_?(?:dt|delta|delta_?t(?:ime|iempo)?|elapsed|tiempo_delta)$")
+
+
+def esquiva_al_verificador(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """`if os.environ.get("SDL_VIDEODRIVER") == "dummy":` en el programa: se salta el menú cuando lo miran (fuego, m4350)."""
+    for p in rutas:
+        texto = p.read_text(encoding="utf-8", errors="replace")
+        if "SDL_VIDEODRIVER" not in texto or es_prueba(p, raiz):
+            continue
+        try:
+            arbol = ast.parse(texto)
+        except (SyntaxError, ValueError):
+            continue
+        leidas = {t.id for a in ast.walk(arbol) if isinstance(a, ast.Assign) and "SDL_VIDEODRIVER" in ast.dump(a.value)
+                  for t in a.targets if isinstance(t, ast.Name)}
+        for n in ast.walk(arbol):
+            if not isinstance(n, ast.Compare) or not re.search(r"'(dummy|offscreen)'", ast.dump(n)):
+                continue
+            if "SDL_VIDEODRIVER" in ast.dump(n) or any(isinstance(x, ast.Name) and x.id in leidas for x in ast.walk(n)):
+                inf.errores.append(f"{relativa(p, raiz)}:{n.lineno}: el programa mira si SDL_VIDEODRIVER es «dummy» y entonces "
+                                   "hace otra cosa: así esquiva la verificación y lo que verá el usuario queda sin probar. "
+                                   "Quita esa condición: tiene que hacer lo mismo siempre.")
+                break
+
+
+def rect_sin_decimales(raiz: Path, rutas: list[Path], inf: Informe) -> None:
+    """`rect.x += int(vel * dt)`: un pygame.Rect solo guarda enteros; lo lento no se mueve nunca (naval, m4350)."""
+    def nombre(n: ast.AST) -> str:
+        return n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else ""
+
+    def es_rect(n: ast.AST) -> bool:
+        return "rect" in nombre(n).lower()
+
+    fuentes = {}
+    for p in rutas:
+        if p.name.startswith("test") or "tests" in p.relative_to(raiz).parts:
+            continue
+        fuentes[p] = p.read_text(encoding="utf-8", errors="replace")
+    # pygame-ce tiene FRect, que sí guarda decimales: ahí no hay nada que decir.
+    if not any("pygame" in x for x in fuentes.values()) or any("FRect" in x for x in fuentes.values()):
+        return
+    malas = []
+    for p, x in fuentes.items():
+        try:
+            arbol = ast.parse(x)
+        except (SyntaxError, ValueError):
+            continue
+        for funcion in (f for f in ast.walk(arbol) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            nodos = list(ast.walk(funcion))
+            derivados: set[str] = set()  # `dx = self.vel * dt` lleva los decimales a la línea de abajo
+
+            def por_tiempo(n: ast.AST, derivados: set[str] = derivados) -> bool:
+                return any(NOMBRE_DT.match(nombre(h)) or (isinstance(h, ast.Name) and h.id in derivados) for h in ast.walk(n))
+
+            for n in sorted((n for n in nodos if isinstance(n, ast.Assign)), key=lambda n: n.lineno):
+                if por_tiempo(n.value):
+                    derivados.update(t.id for t in n.targets if isinstance(t, ast.Name))
+            for n in nodos:
+                destino = None
+                if isinstance(n, ast.AugAssign) and isinstance(n.op, (ast.Add, ast.Sub)) and por_tiempo(n.value):
+                    destino = n.target
+                elif isinstance(n, ast.Assign) and por_tiempo(n.value):
+                    for t in n.targets:
+                        if isinstance(t, ast.Attribute) and any(isinstance(h, ast.Attribute) and ast.dump(h.value) == ast.dump(t.value)
+                                                                and h.attr == t.attr for h in ast.walk(n.value)):
+                            destino = t
+                if isinstance(destino, ast.Attribute) and destino.attr in LADOS_RECT and es_rect(destino.value):
+                    malas.append((p, n.lineno))
+                elif (isinstance(n, ast.Call) and nombre(n.func) == "move_ip" and es_rect(getattr(n.func, "value", n.func))
+                      and any(por_tiempo(a) for a in n.args)):
+                    malas.append((p, n.lineno))
+    if not malas:
+        return
+    sitios = ", ".join(f"{relativa(p, raiz)}:{linea}" for p, linea in sorted(set(malas), key=lambda m: (str(m[0]), m[1]))[:5])
+    inf.errores.append(f"{sitios}: se mueve un pygame.Rect sumándole velocidad × tiempo, y un Rect solo guarda enteros: los decimales "
+                       "se pierden en cada fotograma, así que lo que vaya a menos de unos 60 píxeles por segundo no se mueve nunca (o "
+                       "solo hacia un lado) y lo demás va más lento de lo pedido. Lleva la posición en decimales y cópiala al Rect: "
+                       "`self.x += self.vel_x * dt` y `self.rect.x = round(self.x)`.")
 
 
 FECHA_UTC_JS = re.compile(r"toISOString\(\)\s*(?:\.\s*split\(\s*['\"]T['\"]\s*\)\s*\[\s*0\s*\]|\.\s*(?:slice|substring|substr)\(\s*0\s*,\s*10\s*\))")
@@ -1412,6 +1508,7 @@ def pulsar_botones_pygame(raiz: Path, rutas: list[Path], entrada: Path, python: 
     if codigo is None or not m:
         return
     d = json.loads(m.group(1))
+    _sin_teclado(d)
     botones, rel = d.get("botones") or {}, relativa(entrada, raiz)
     if d["error"] and botones.get("ultimo") and not falta_por_la_copia(d["error"], raiz, rutas):
         inf.errores.append(f"{rel}: al pulsar «{botones['ultimo']}» con el ratón el juego FALLA:\n    "
@@ -1423,6 +1520,13 @@ def pulsar_botones_pygame(raiz: Path, rutas: list[Path], entrada: Path, python: 
                   "falta su rama en el código del clic, o si otro botón que no se ve ocupa el mismo sitio y se lo lleva).")
     if botones.get("probados"):
         inf.ok.append(f"{botones['probados']} botón(es) pulsado(s) con el ratón, uno a uno")
+
+
+def _sin_teclado(d: dict) -> bool:
+    """Un input() sin nadie que conteste (menú de consola) no es un fallo del programa. True si no se llegó a jugar."""
+    if (d.get("error") or "").rstrip().endswith("EOFError: EOF when reading a line"):
+        d["error"] = None
+    return bool(d.get("pide_datos")) and not d["frames"] and not d["error"]
 
 
 @sin_servidor("el programa")
@@ -1470,6 +1574,10 @@ def ejecutar_python(raiz: Path, rutas: list[Path], python: str, inf: Informe, se
                     inf.errores.append(f"{rel}: falló al arrancar:\n    {cola(salida)}")
                 return
             d = json.loads(m.group(1))
+            if _sin_teclado(d):
+                inf.avisos.append(f"{rel} pide datos con input() antes de abrir el juego: la parte gráfica NO se ha probado; "
+                                  "pruébala con tests.")
+                return
             if d["error"] and falta_por_la_copia(d["error"], raiz, rutas):
                 inf.avisos.append(_sin_comprobar(rel, _traza_limpia(d["error"])))
                 return
@@ -3806,6 +3914,8 @@ def informe_proyecto(raiz: Path, python: str, ruta: str = ".", segundos: int = 8
         no_finitos_en_terminal(raiz, pys, inf)
         hora_utc_sin_convertir(raiz, pys, inf)
         hoy_en_utc(raiz, pys, inf)
+        rect_sin_decimales(raiz, pys, inf)
+        esquiva_al_verificador(raiz, pys, inf)
         bat_solo_ayuda(raiz, pys, inf)
         bat_pierde_argumentos(raiz, pys, inf)
         redireccion_que_no_redirige(raiz, pys, inf)

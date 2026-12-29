@@ -492,6 +492,21 @@ def probar_movimientos(raiz: Path, rutas: list[Path], python: str, inf: Informe,
                     errores.append(f"{aqui}: si un archivo está en uso al deshacer, no vuelve y al reintentar ya no hay "
                                    f"cómo (faltan {_lista(faltan)}). Quita del registro solo lo que de verdad volvió y "
                                    "no lo borres mientras quede algo, para poder reintentar.")
+        # 8) las carpetas que quedaron vacías se borran a mano: deshacer tiene que volver a crearlas (m4350).
+        with copia_de_trabajo(raiz) as copia:
+            e, o = ensayo(copia)
+            e.correr(o["ordenar"])
+            origenes = sorted({(e.base / r).parent for r in e.antes}, key=lambda d: len(d.parts), reverse=True)
+            vacias = [d for d in origenes if d != e.carpeta and d.is_dir() and not any(d.iterdir())]
+            for d in vacias:
+                d.rmdir()
+            if vacias:
+                probado.append("deshacer con las carpetas vaciadas ya borradas")
+                e.deshacer(o)
+                if faltan := _sin_volver(e.antes, e.foto()):
+                    errores.append(f"{aqui}: si después de ordenar se borran las carpetas que quedaron vacías, deshacer no "
+                                   f"devuelve sus archivos (faltan {_lista(faltan)}). Antes de devolver cada uno crea la "
+                                   "carpeta de ORIGEN (origen.parent.mkdir(parents=True, exist_ok=True)), no la del destino.")
     inf.errores += errores
     if o["deshacer"] is None and tiene_deshacer:  # callarlo dejaba pasar un deshacer que pisa archivos (m4346)
         inf.aviso_arriba(f"{rel} tiene «deshacer» y NO he podido probarlo: no sé cómo pedírselo. Pruébalo tú en una "

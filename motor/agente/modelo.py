@@ -313,6 +313,36 @@ def sin_basalt() -> None:
                        f"Elige {clave} en el selector de modelo, o apaga Basalt para usar Bionic o LM Studio.")
 
 
+ESPERA_BASALT = 600  # segundos como mucho: un modelo grande tarda minutos en subir a la GPU
+
+
+def esperar_basalt(cfg: dict, avisar=print) -> bool:
+    """Si Basalt todavía está cargando el modelo del agente, espera a que termine. Dice si hubo que esperar."""
+    base = llm.BASALT if cfg["servidor"] == "auto" else cfg["servidor"].rstrip("/")
+    limite, clave, fallos = time.monotonic() + ESPERA_BASALT, None, 0
+    while True:
+        try:
+            estados = {m["key"]: m["estado"] for m in modelos_basalt(base) if cfg["modelo"] in ("auto", m["key"])}
+            fallos = 0
+        except (ErrorLLM, ValueError, AttributeError, KeyError, TypeError):  # apagado, u otro programa en el puerto
+            fallos += 1
+            if clave is None or fallos > 5:  # no hay Basalt, o se apagó a media carga
+                return clave is not None
+            estados = {clave: "starting"}  # contestaba y ahora no: un tropiezo mientras carga
+        if "loaded" in estados.values() or "starting" not in estados.values():
+            break
+        if clave is None:
+            clave = next(k for k, estado in estados.items() if estado == "starting")
+            avisar(f"Basalt está cargando {clave}: espero a que termine (puede tardar unos minutos) ...")
+        if time.monotonic() >= limite:
+            raise ErrorLLM(f"Basalt sigue cargando {clave} después de {ESPERA_BASALT // 60} minutos: "
+                           "apágalo, enciéndelo otra vez y repite la orden.")
+        time.sleep(2)
+    if estados.get(clave) == "failed":
+        avisar(f"Basalt no pudo cargar {clave}.")
+    return clave is not None
+
+
 def ajustar(cfg: dict, pedido: str | None, contexto: int | None) -> int:
     sin_basalt()
     base, _, _ = detectar(dict(cfg, modelo="auto"), carga=True)
@@ -421,6 +451,8 @@ def preparar(cfg: dict, avisar=print, detectar=detectar) -> None:
     """Deja cargado el modelo del agente: el pedido (o, en auto, el que ya haya) con el contexto mínimo del agente.
     Un modelo cargado a mano con poco contexto (LM Studio pone 4096) se recarga con el que quepa en la VRAM."""
     base, cargado, contexto = detectar(cfg)
+    if not cargado and esperar_basalt(cfg, avisar):
+        base, cargado, contexto = detectar(cfg)
     minimo = int(cfg["carga"]["contexto_min"])
     if not cargado:
         sin_basalt()
