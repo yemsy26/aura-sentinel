@@ -5,6 +5,23 @@ Todos los cambios relevantes del proyecto se documentan aquí. Formato: `[versi�
 
 ---
 
+## [4.13.74] — 2026-12-29 (prueba los programas de verdad y caza fallos que antes daba por buenos)
+
+- **Nuevo:** `verificar` prueba sobre archivos inventados los programas que mueven o renombran archivos: que uno no
+  pise a otro, que «deshacer» los devuelva en vez de destruirlos y qué pasa si se corta a medias o un archivo está en uso.
+- **Nuevo:** en juegos hechos con pygame pulsa los botones dibujados y avisa si alguno no hace nada; en simulaciones
+  avisa de los controles que no cambian nada.
+- **Nuevo:** avisa cuando la respuesta final o el README anuncian protecciones que el código no tiene, cuando se
+  aflojan o quitan pruebas que habían fallado, y de los `.bat` que pierden argumentos o no redirigen.
+- **Arreglado:** ahora ve una hora en UTC que no se convierte, objetos que no avanzan por perder los decimales y
+  código escrito para esquivar al verificador.
+- **Arreglado:** una orden ya no se pierde si Basalt todavía está cargando el modelo: Aura espera a que termine.
+- **Arreglado:** si el servidor del modelo falla un momento, se vuelve a pedir la respuesta.
+- **Probado:** pruebas del motor (3018), de la interfaz y de Rust.
+- **Límites:** en las últimas cinco misiones con Qwen4 los programas generados siguieron saliendo con fallos graves,
+  sobre todo en reglas propias de cada programa, que Aura todavía no detecta. El arreglo de los botones tapados se
+  comprobó sobre un juego ya generado, no con una misión nueva.
+
 ## [4.13.73] — 2026-12-27 (avisa de las pruebas que borran tus archivos de datos)
 
 - **Arreglado:** `verificar` solo avisaba de las pruebas que borran una base de datos (`.db`, `.sqlite`). Un programa
