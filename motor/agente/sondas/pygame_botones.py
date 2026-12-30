@@ -15,8 +15,8 @@ SALIR = re.compile(r"\b(salir|quit|exit|cerrar)\b", re.I)
 AJENAS = {".venv", "venv", "env", "__pycache__", ".git", "node_modules", "site-packages"}
 RATON = {"pos": (0, 0), "pulsado": False}
 COLA: list = []  # eventos inventados que el juego aún no ha recogido
-ESCENA = {"rects": [], "textos": []}  # lo que se está dibujando en este frame
-VISTA = {"rects": [], "textos": []}   # el último frame dibujado
+ESCENA = {"rects": [], "textos": [], "tapado": False}  # lo que se está dibujando en este frame
+VISTA = {"rects": [], "textos": [], "tapado": False}   # el último frame dibujado
 EJECUTADAS: set = set()
 REGISTRO: list[dict] = []
 ESTADO = {"ultimo": "", "probados": 0, "fallo": "", "raiz": "", "explorador": None}
@@ -34,11 +34,41 @@ def anotar_texto(texto: str, rect):
     ESCENA["textos"].append((texto.strip(), tuple(rect)))
 
 
-def anotar_rect(rect, color, grosor=0):
+def anotar_rect(rect, color, grosor=0, pantalla=None):
     try:
+        if pantalla and not grosor:  # relleno: tapa lo que hubiera debajo
+            tapar(rect, pantalla)
         ESCENA["rects"].append((tuple(pygame.Rect(rect)), color, grosor))
     except (TypeError, ValueError):
         pass
+
+
+def tapar(donde, pantalla, capa=None):
+    """Lo pintado encima (un velo, un cuadro) quita de la escena lo que queda debajo: ni se ve ni se puede pulsar.
+    Sin esto un botón tapado salía como «NO HACE NADA». `capa` es la superficie pegada; sin ella es un relleno opaco."""
+    zona = pygame.Rect(donde)
+    if zona.w * zona.h * 8 < pantalla[0] * pantalla[1]:  # algo pequeño no es un velo ni un cuadro
+        return
+
+    def debajo(r):
+        r = pygame.Rect(r)
+        if r.w < 5 or r.h < 5 or not zona.contains(r):
+            return False
+        if capa is None:
+            return True
+        d = r.inflate(-4, -4)
+        return all(_opaco(capa, (x - zona.x, y - zona.y)) for x, y in (r.center, d.topleft, (d.right - 1, d.bottom - 1)))
+
+    for clave, sitio in (("rects", 0), ("textos", 1)):  # rects: (rect, color, grosor); textos: (texto, rect)
+        queda = [x for x in ESCENA[clave] if not debajo(x[sitio])]
+        if len(queda) < len(ESCENA[clave]):
+            ESCENA[clave], ESCENA["tapado"] = queda, True
+
+
+def _opaco(capa, punto) -> bool:
+    """¿Ese punto de la capa impide ver lo de debajo? Un tinte suave o un hueco no."""
+    color, entera = capa.get_at(punto), capa.get_alpha()
+    return color != capa.get_colorkey() and color.a * (255 if entera is None else entera) >= 90 * 255
 
 
 # ---- qué líneas del juego se ejecutan con cada clic ----
@@ -228,7 +258,7 @@ def _explorar(superficie):
         yield []
     hechos, caminos, pendientes, sin_hueco, escapadas = set(), {}, {}, set(), set()
     despertar = [pygame.K_RETURN, pygame.K_SPACE]
-    viajes = 0
+    viajes = escapes = 0
     flojos = set()  # no se vio nada: se repiten tras los demás («Modo rampa» ya elegido, «Deshacer» sin nada que deshacer)
 
     def tecla(k):
@@ -241,12 +271,17 @@ def _explorar(superficie):
         ancho, alto = superficie().get_size()
         botones = _botones(ancho)
         if not botones:
-            if not despertar:
+            if despertar:
+                yield tecla(despertar.pop(0))
+            elif VISTA["tapado"] and escapes < 3:  # algo encima: primero esperar (un fundido), luego ESC
+                escapes += 1
+                yield tecla(pygame.K_ESCAPE) if escapes > 1 else []
+            else:
                 return
-            yield tecla(despertar.pop(0))
             for _ in range(10):
                 yield []
             continue
+        escapes = 0
         aqui = _pantalla_de(botones)
         claves = {r: (aqui, _nombre(t), r[0] // 6, r[1] // 6) for r, (t, _c) in botones.items()}
         libres = [(r, t) for r, (t, _c) in botones.items() if claves[r] not in hechos]
@@ -327,9 +362,9 @@ def _explorar(superficie):
 
 def paso(superficie, limite: float) -> list:
     """Los eventos de este frame; al terminar (o al pasar el límite) manda QUIT."""
-    if ESCENA["rects"] or ESCENA["textos"]:
+    if ESCENA["rects"] or ESCENA["textos"] or ESCENA["tapado"]:
         VISTA.update(ESCENA)
-        ESCENA["rects"], ESCENA["textos"] = [], []
+        ESCENA["rects"], ESCENA["textos"], ESCENA["tapado"] = [], [], False
     if superficie() is None:
         return []
     if ESTADO["explorador"] is None:

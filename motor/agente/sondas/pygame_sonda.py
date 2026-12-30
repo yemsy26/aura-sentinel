@@ -160,6 +160,8 @@ class PantallaSonda(pygame.Surface):
         _anotar(self, fuente, destino, area)
         r = super().blit(fuente, destino, area, special_flags)
         _contar(self, r, donde=_sitio(fuente, destino))
+        if BOTONES and self is pantallas["juego"] and area is None and not special_flags and fuente not in TEXTOS:
+            pygame_botones.tapar(_sitio(fuente, destino), self.get_size(), fuente)
         return r
 
     def blits(self, secuencia, doreturn=True):
@@ -175,8 +177,12 @@ class PantallaSonda(pygame.Surface):
         r = super().fill(color, rect, special_flags)
         if rect is not None:
             _contar(self, r, donde=pygame.Rect(rect))
-            if BOTONES and self is pantallas["juego"]:
-                pygame_botones.anotar_rect(rect, color)
+        if BOTONES and self is pantallas["juego"]:
+            tapa = None if special_flags else self.get_size()  # un resalte mezclado no tapa nada
+            if rect is not None:
+                pygame_botones.anotar_rect(rect, color, pantalla=tapa)
+            elif tapa:
+                pygame_botones.tapar(self.get_rect(), tapa)
         return r
 
     if hasattr(pygame.Surface, "fblits"):
@@ -202,7 +208,8 @@ def _anotando_rect(dibujar):
         r = dibujar(*a, **k)
         dado = dict(zip(("surface", "color", "rect", "width"), a), **k)
         if dado.get("surface") is pantallas["juego"]:
-            pygame_botones.anotar_rect(dado.get("rect"), dado.get("color"), dado.get("width", 0))
+            pygame_botones.anotar_rect(dado.get("rect"), dado.get("color"), dado.get("width", 0),
+                                       dado["surface"].get_size())
         return r
     return envuelta
 

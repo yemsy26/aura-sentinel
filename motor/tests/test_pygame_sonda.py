@@ -125,6 +125,38 @@ TAPADO = '        self.botones = {"oculto": pygame.Rect(430, 320, 200, 48), **se
 VOLVER = '        elif nombre == "Volver a Edicion":\n            self.modo = "edicion"\n'
 
 
+def con_capa(dibujo: str) -> str:
+    """«Modo tope» abre algo encima del panel (la comparación de la misión del fuego): tapado, el panel no recibe
+    clics y solo ESC lo cierra."""
+    return (PANEL.format(oculto="        self.capa = False\n", volver=VOLVER)
+            .replace('self.modo = "tope"', "self.capa = True")
+            .replace("                if e.type == pygame.MOUSEBUTTONDOWN:\n",
+                     "                if e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:\n"
+                     "                    self.capa = False\n"
+                     "                if e.type == pygame.MOUSEBUTTONDOWN and not self.capa:\n")
+            .replace("            pygame.display.flip()\n",
+                     "            if self.capa:\n" + dibujo +
+                     '                pantalla.blit(fuente.render("Comparacion", True, (255, 255, 255)), (20, 20))\n'
+                     "            pygame.display.flip()\n"))
+
+
+VELOS = {
+    "velo con transparencia por punto": "                velo = pygame.Surface((640, 480), pygame.SRCALPHA)\n"
+                                        "                velo.fill((0, 0, 0, 200))\n"
+                                        "                pantalla.blit(velo, (0, 0))\n",
+    "velo con transparencia entera": "                velo = pygame.Surface((640, 480))\n"
+                                     "                velo.set_alpha(180)\n"
+                                     "                pantalla.blit(velo, (0, 0))\n",
+    "cuadro de diálogo": "                pygame.draw.rect(pantalla, (30, 30, 30), (200, 5, 440, 470))\n",
+}
+# Un tinte suave con humo encima de todo el panel no tapa nada: los botones se siguen pulsando.
+HUMO = ("            humo = pygame.Surface((640, 480), pygame.SRCALPHA)\n"
+        "            humo.fill((255, 120, 0, 40))\n"
+        "            pygame.draw.circle(humo, (200, 200, 200, 255), (100, 100), 30)\n"
+        "            pantalla.blit(humo, (0, 0))\n"
+        "            pygame.display.flip()\n")
+
+
 @unittest.skipUnless(HAY_PYGAME, "pygame no instalado")
 class TestPantallaFija(unittest.TestCase):
     def setUp(self):
@@ -175,6 +207,18 @@ class TestPantallaFija(unittest.TestCase):
         informe, _errores = self.verificar(PANEL.format(oculto="", volver=VOLVER))
         self.assertNotIn("NO HACE NADA", informe)
         self.assertIn("pulsado(s) con el ratón", informe)
+
+    def test_los_botones_tapados_por_una_capa_no_se_marcan_y_se_pulsan_al_cerrarla(self):
+        for nombre, dibujo in VELOS.items():
+            with self.subTest(nombre):
+                informe, _errores = self.verificar(con_capa(dibujo))
+                self.assertNotIn("NO HACE NADA", informe)
+                self.assertIn("8 botón(es) pulsado(s)", informe)
+
+    def test_un_velo_suave_no_esconde_el_boton_muerto(self):
+        codigo = PANEL.format(oculto="", volver="").replace("            pygame.display.flip()\n", HUMO)
+        informe, _errores = self.verificar(codigo)
+        self.assertEqual(re.findall(r"el botón «([^»]+)»", informe), ["Volver a Edicion"], informe)
 
 
 if __name__ == "__main__":
